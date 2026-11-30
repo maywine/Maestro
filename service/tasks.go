@@ -1,0 +1,399 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type params struct {
+	Preference *struct {
+		Model  string `json:"model"`
+		Effort string `json:"effort,omitempty"`
+	} `json:"preference,omitempty"`
+	ID        string  `json:"id"`
+	Operation string  `json:"operation"`
+	Project   project `json:"project"`
+	Agent     string  `json:"agent"`
+	Native    string  `json:"nativeId"`
+	Turn      string  `json:"turn"`
+	After     int64   `json:"after"`
+	Key       string  `json:"key"`
+	Answer    string  `json:"answer"`
+	Confirmed bool    `json:"confirmed"`
+	Message   struct {
+		Text   string          `json:"text"`
+		Images json.RawMessage `json:"images"`
+	} `json:"message"`
+	Cursor string `json:"cursor,omitempty"`
+}
+type job struct {
+	params
+	Effort      string       `json:"effort,omitempty"`
+	Model       string       `json:"model,omitempty"`
+	CodexStatus *codexStatus `json:"codexStatus,omitempty"`
+	Mode        string       `json:"mode"`
+	NativeTurn  string       `json:"nativeTurn,omitempty"`
+	Inspect     bool         `json:"inspectNative,omitempty"`
+}
+type packet struct {
+	Model       string          `json:"model,omitempty"`
+	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
+	Type        string          `json:"type"`
+	Native      string          `json:"nativeId"`
+	NativeTurn  string          `json:"nativeTurn"`
+	Entry       entry           `json:"entry"`
+	Question    question        `json:"question"`
+	Result      json.RawMessage `json:"result"`
+	Error       string          `json:"error"`
+	Uncertain   bool            `json:"uncertain"`
+}
+type control struct {
+	Type   string `json:"type"`
+	Key    string `json:"key,omitempty"`
+	Answer string `json:"answer,omitempty"`
+}
+type task struct {
+	input  chan control
+	cancel context.CancelFunc
+}
+type server struct {
+	j      *journal
+	worker string
+	mu     sync.Mutex
+	tasks  map[string]*task
+}
+
+func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", sv.worker)
+	data, err := json.Marshal(j)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin = bytes.NewReader(append(data, '\n'))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("协议适配器退出: %w %s", err, stderr.String())
+	}
+	var p packet
+	if err = json.Unmarshal(output, &p); err != nil {
+		return nil, err
+	}
+	if p.Type != "done" {
+		return nil, errors.New(p.Error)
+	}
+	return p.Result, nil
+}
+
+func (sv *server) receipt(id string) (string, string, string, error) {
+	var sid, method, digest string
+	err := sv.j.QueryRow("SELECT session,method,digest FROM operations WHERE id=?", id).Scan(&sid, &method, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", nil
+	}
+	return sid, method, digest, err
+}
+func active(state string) bool {
+	return slices.Contains([]string{"connecting", "waiting", "running", "stopping", "recovering"}, state)
+}
+func (sv *server) mutate(method string, p params) error {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if p.Operation == "" || p.ID == "" {
+		return errors.New("缺少会话或操作 ID")
+	}
+	encoded, _ := json.Marshal(p)
+	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	id, m, d, err := sv.receipt(p.Operation)
+	if err != nil {
+		return err
+	}
+	if id != "" {
+		if id != p.ID || m != method || d != digest {
+			return errors.New("操作 ID 冲突")
+		}
+		return nil
+	}
+	var next job
+	var command control
+	t := sv.tasks[p.ID]
+	err = sv.j.transact(func(tx *sql.Tx) error {
+		s, err := load(tx, p.ID)
+		if errors.Is(err, sql.ErrNoRows) && method == "send" {
+			s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
+		} else if err != nil {
+			return err
+		}
+		if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
+			return errors.New("项目或 Agent 与原会话不同")
+		}
+		if s.Turn != p.Turn {
+			return errors.New("轮次已变化，请查看当前状态")
+		}
+		switch method {
+		case "send":
+			if active(s.State) || t != nil {
+				return errors.New("请等待本轮结束或先停止生成")
+			}
+			if (s.State == "unknown" || s.Imported) && !p.Confirmed {
+				return errors.New("请先检查原任务并确认终端已结束本轮")
+			}
+			if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
+				return errors.New("缺少消息")
+			}
+			s.Project = p.Project
+			s.Turn = p.Operation
+			s.NativeTurn = ""
+			s.State = "connecting"
+			s.Outcome = ""
+			s.Requests = nil
+			if err := add(tx, &s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
+				return err
+			}
+			if p.Preference != nil {
+				s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
+			}
+			next = job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, Model: s.Model, Effort: s.Effort}
+			next.Native = s.Native
+			next.Turn = s.Turn
+		case "answer":
+			if t == nil || s.State != "waiting" {
+				return errors.New("请求已经结束")
+			}
+			i := slices.IndexFunc(s.Requests, func(q question) bool { return q.Key == p.Key })
+			if i < 0 {
+				return errors.New("请求已经处理")
+			}
+			q := s.Requests[i]
+			valid := q.FreeText && len(p.Answer) <= 64000
+			for _, opt := range q.Options {
+				valid = valid || opt.ID == p.Answer
+			}
+			if !valid {
+				return errors.New("请选择有效回答")
+			}
+			s.Requests = slices.Delete(s.Requests, i, i+1)
+			if len(s.Requests) == 0 {
+				s.State = "running"
+			}
+			command = control{Type: "answer", Key: p.Key, Answer: p.Answer}
+		case "stop":
+			if t == nil || s.State == "stopping" {
+				return errors.New("本轮已经结束或正在停止")
+			}
+			s.State = "stopping"
+			s.Requests = nil
+			command = control{Type: "stop"}
+		}
+		if err := recordState(tx, &s); err != nil {
+			return err
+		}
+		if err := save(tx, &s); err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO operations VALUES(?,?,?,?)", p.Operation, p.ID, method, digest)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if next.Mode == "send" {
+		ctx, cancel := context.WithCancel(context.Background())
+		t = &task{input: make(chan control, 32), cancel: cancel}
+		sv.tasks[p.ID] = t
+		go sv.run(ctx, t, next)
+	} else {
+		sv.deliver(t, command)
+	}
+	return nil
+}
+
+func (sv *server) deliver(t *task, c control) {
+	select {
+	case t.input <- c:
+	default:
+		t.cancel()
+	}
+}
+func (sv *server) change(id string, fn func(*sql.Tx, *session) error) error {
+	return sv.j.transact(func(tx *sql.Tx) error {
+		s, err := load(tx, id)
+		if err != nil {
+			return err
+		}
+		if err = fn(tx, &s); err != nil {
+			return err
+		}
+		return save(tx, &s)
+	})
+}
+func (sv *server) process(j job, t *task, p packet) error {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	err := sv.change(j.ID, func(tx *sql.Tx, s *session) error {
+		switch p.Type {
+		case "model":
+			if s.Turn == j.Turn && s.State != "stopping" {
+				s.Model, s.Effort = p.Model, ""
+			}
+		case "codexStatus":
+			if s.Agent == "codex" && s.Turn == j.Turn {
+				s.CodexStatus = p.CodexStatus
+			}
+		case "entry":
+			e := p.Entry
+			if e.Key == "" {
+				e.Key = rand.Text()
+			}
+			e.Key = s.Turn + "/" + e.Key
+			return add(tx, s, e)
+		case "native":
+			if p.Native == "" || (s.Native != "" && s.Native != p.Native) {
+				return errors.New("原生会话 ID 不匹配")
+			}
+			s.Native = p.Native
+			if s.State != "stopping" {
+				s.State = "running"
+			}
+		case "started":
+			s.NativeTurn = p.NativeTurn
+		case "question":
+			if s.State != "stopping" {
+				s.Requests = append(s.Requests, p.Question)
+				s.State = "waiting"
+			}
+		default:
+			return errors.New("未知的适配器事件")
+		}
+		return recordState(tx, s)
+	})
+	if err == nil && p.Type == "native" {
+		sv.deliver(t, control{Type: "ready"})
+	}
+	return err
+}
+func (sv *server) run(ctx context.Context, t *task, j job) {
+	p, err := sv.exchange(ctx, t, j)
+	t.cancel()
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	var lost *session
+	err = sv.change(j.ID, func(tx *sql.Tx, s *session) error {
+		var e entry
+		s.State = "idle"
+		s.Outcome = "completed"
+		switch {
+		case err != nil:
+			s.State = "recovering"
+			lost = s
+			e = entry{Kind: "error", Body: err.Error()}
+		case p.Type == "failure":
+			s.Outcome = "failed"
+			if p.Uncertain {
+				s.State = "recovering"
+				lost = s
+			}
+			e = entry{Kind: "error", Body: p.Error}
+		default:
+			var out struct{ Note string }
+			if err := json.Unmarshal(p.Result, &out); err != nil {
+				return err
+			}
+			if out.Note == "已停止。" {
+				s.Outcome = "interrupted"
+			}
+			if out.Note != "" {
+				e = entry{Kind: "notice", Body: out.Note}
+			}
+		}
+		s.Requests = nil
+		if e.Kind != "" {
+			if err := add(tx, s, e); err != nil {
+				return err
+			}
+		}
+		return recordState(tx, s)
+	})
+	delete(sv.tasks, j.ID)
+	if err != nil {
+		log.Fatalf("保存轮次结果失败: %v", err)
+	}
+	if lost != nil {
+		go sv.reconcile(*lost)
+	}
+}
+func (sv *server) exchange(ctx context.Context, t *task, j job) (packet, error) {
+	cmd := exec.CommandContext(ctx, "node", sv.worker)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return packet{}, err
+	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return packet{}, err
+	}
+	cmd.Stderr = os.Stderr
+	if err = cmd.Start(); err != nil {
+		return packet{}, err
+	}
+	defer func() {
+		input.Close()
+		timer := time.AfterFunc(2*time.Second, t.cancel)
+		cmd.Wait()
+		timer.Stop()
+		t.cancel()
+	}()
+	go func() {
+		encoder := json.NewEncoder(input)
+		if encoder.Encode(j) != nil {
+			t.cancel()
+			return
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case c := <-t.input:
+				if encoder.Encode(c) != nil {
+					t.cancel()
+					return
+				}
+			}
+		}
+	}()
+	reader := json.NewDecoder(bufio.NewReader(output))
+	for {
+		var p packet
+		if err = reader.Decode(&p); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = errors.New("适配器连接已中断，请检查远端任务")
+			}
+			return p, err
+		}
+		if p.Type == "done" || p.Type == "failure" {
+			return p, nil
+		}
+		if err = sv.process(j, t, p); err != nil {
+			return p, err
+		}
+	}
+}

@@ -1,0 +1,50 @@
+{
+  "name": "maestro-workspace",
+  "productName": "Maestro",
+  "version": "0.1.0",
+  "description": "A local workspace for remote Codex and Antigravity sessions",
+  "private": true,
+  "type": "module",
+  "main": "src/desktop/main.mjs",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.mjs",
+    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac zip --x64 --arm64 --publish never",
+    "postinstall": "install-electron"
+  },
+  "devDependencies": {
+    "electron": "43.8.13",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "build": {
+    "appId": "dev.maestro.workspace",
+    "icon": "assets/maestro.svg",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "src/desktop/**",
+      "src/core/**"
+    ],
+    "win": {
+      "target": "zip"
+    },
+    "mac": {
+      "target": "zip",
+      "category": "public.app-category.developer-tools"
+    },
+    "artifactName": "Maestro-${version}-${os}-${arch}.${ext}"
+  }
+}

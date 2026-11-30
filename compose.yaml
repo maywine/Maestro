@@ -1,0 +1,21 @@
+services:
+  sessions:
+    build:
+      context: .
+      args:
+        - HTTP_PROXY
+        - HTTPS_PROXY
+        - NO_PROXY
+        - http_proxy
+        - https_proxy
+        - no_proxy
+    image: maestro-service:local
+    user: "${MAESTRO_UID}:${MAESTRO_GID}"
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HOME: /config
+    volumes:
+      - ${MAESTRO_STATE}:/data
+      - ${MAESTRO_CONFIG}:/config:ro
+      - ${MAESTRO_CONFIG}/passwd:/etc/passwd:ro

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-3 -3 70 70">
+  <title>Maestro</title>
+  <defs>
+    <linearGradient id="lavender" x1="8" y1="2" x2="54" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#dfd9ff"/>
+      <stop offset=".48" stop-color="#c1b5ff"/>
+      <stop offset="1" stop-color="#9887ef"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#lavender)"/>
+  <g fill="#29204e">
+    <path d="M11 46 16.7 23.7C18.2 18 24.1 17.2 27.4 22.6L33.3 32.2 49.4 14.8
+             Q50.7 13.4 51.7 14.1T51.6 16.3L37 38.2C34.7 41.5 30.8 41.4 28.6 37.9
+             L23.3 29.2 19.3 45.2Q18.8 47.2 16.9 47.2H12.1Q10.7 47.2 11 46Z"/>
+    <path d="M38.7 47.2 42.1 37.4 50.4 25Q51.1 24 51.8 24.3T52.2 25.8
+             L47.4 45.5Q47 47.2 45.1 47.2Z"/>
+  </g>
+</svg>

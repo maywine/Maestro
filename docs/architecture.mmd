@@ -1,0 +1,54 @@
+---
+config:
+  theme: base
+  flowchart:
+    curve: linear
+    nodeSpacing: 22
+    rankSpacing: 32
+    subGraphTitleMargin:
+      top: 4
+      bottom: 14
+---
+flowchart TB
+    accTitle: Maestro 首版部署架构（设计稿）
+    accDescr: 桌面通过 SSH 访问远端 Docker 中的 Go 服务。Go 服务独立连接宿主机上的 Codex 和 agy，持久保存事件，供桌面重连后补读。
+
+    subgraph LOCAL["本机 · Windows 10 / 11 或 macOS"]
+        direction LR
+        DESK["Electron + React<br/>多项目会话 · 消息 · 截图"]
+        CACHE[("SQLite 缓存<br/>历史消息 · 已读事件序号")]
+        DESK <--> CACHE
+    end
+
+    subgraph REMOTE["远端 Linux 开发机"]
+        direction LR
+        subgraph CONTAINER["Maestro 服务 · Docker 部署"]
+            direction TB
+            GO["Go 会话服务<br/>调度 CLI · 审批 · 事件回放"]
+            VOL[("挂载的持久卷<br/>原生 ID 映射 · 事件 · 状态")]
+            GO <--> VOL
+        end
+        subgraph HOST["宿主机 · 日常 SSH 登录账号"]
+            direction TB
+            CODEX["Codex<br/>codex app-server"]
+            AGY["Antigravity<br/>agy acp"]
+            DISK[("项目 A / B 的工作目录<br/>各 CLI 的登录态与原生历史")]
+            CODEX <--> DISK
+            AGY <--> DISK
+        end
+        CONTAINER <-->|"② 独立 SSH（提议）"| HOST
+    end
+    LOCAL <-->|"① SSH 隧道访问 Go 服务"| REMOTE
+
+    classDef desktop fill:#e8eefa,stroke:#45648b,color:#192e4c,stroke-width:1.5px;
+    classDef service fill:#393e86,stroke:#303572,color:#ffffff,stroke-width:1.6px;
+    classDef hostproc fill:#e1f2eb,stroke:#40836a,color:#173f31,stroke-width:1.5px;
+    classDef data fill:#fff,stroke:#818a9e,color:#344158,stroke-width:1.2px;
+    class DESK desktop;
+    class GO service;
+    class CODEX,AGY hostproc;
+    class CACHE,VOL,DISK data;
+    style LOCAL fill:#f4f7fd,stroke:#99aac2,color:#263e5c
+    style REMOTE fill:#fafbfe,stroke:#9ba6b9,color:#23314b
+    style CONTAINER fill:#eeedfc,stroke:#afaad5,color:#393e77
+    style HOST fill:#f2f8f5,stroke:#95b6a8,color:#26513f
