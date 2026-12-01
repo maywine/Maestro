@@ -12,7 +12,7 @@ export function toolBody(tool) {
 }
 
 export async function initializeAgy(rpc) {
-  const hello = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maestro', version: '0.1.0' } });
+  const hello = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maestro', version: '0.2.0' } });
   if (hello.protocolVersion !== 1) throw new Error('此版本的 agy 不支持 ACP v1。');
   return hello.agentCapabilities || {};
 }

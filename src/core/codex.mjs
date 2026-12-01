@@ -20,7 +20,7 @@ export function activity(item) {
 }
 
 export async function initializeCodex(rpc) {
-  const result = await rpc.request('initialize', { clientInfo: { name: 'maestro', title: 'Maestro', version: '0.1.0' }, capabilities: {} });
+  const result = await rpc.request('initialize', { clientInfo: { name: 'maestro', title: 'Maestro', version: '0.2.0' }, capabilities: {} });
   rpc.notify('initialized', {});
   return result.userAgent?.match(/^[^/\s]+\/(\d[^\s]*)/)?.[1];
 }
