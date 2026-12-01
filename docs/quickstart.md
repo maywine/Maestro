@@ -12,7 +12,7 @@ Maestro 可以通过 SSH 连接 Linux 开发机，也可以在 Windows 上直接
 
 ## 打开桌面
 
-在 Windows 上解压桌面包，运行 Maestro.exe。在 macOS 上解压对应架构的桌面包，打开 Maestro.app。从源码启动时，请安装 package.json 指定的 Node.js 版本，运行 `npm ci` 和 `npm start`。正式发布包的构建方法见[部署和恢复](service.md#构建与发布服务镜像)。
+在 [GitHub Releases](https://github.com/maywine/Maestro/releases) 下载桌面 ZIP。Windows x64 选择文件名以 `win-x64.zip` 结尾的包，解压后运行 Maestro.exe。Apple 芯片 Mac 选择以 `mac-arm64.zip` 结尾的包，解压后打开 Maestro.app。从源码启动时，请安装 package.json 指定的 Node.js 版本，运行 `npm ci` 和 `npm start`。正式发布包的构建方法见[部署和恢复](service.md#构建与发布服务镜像)。
 
 ## 运行第一轮
 

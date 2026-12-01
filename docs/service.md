@@ -59,4 +59,4 @@ agy 的 ACP 可能把缺少工作区信息的终端会话标记为当前查询�
 
 在源码仓库运行 `npm run dist:service -- amd64` 或 `npm run dist:service -- arm64`，生成可供 `docker load` 导入的镜像、镜像清单和安装包。发布机需要 Docker Buildx。可以分别使用两种架构的原生构建机，也可以使用已配置目标平台模拟器的构建机。镜像和清单位于 `release/service-images/<版本>/`。桌面包独立构建，运行 `npm run dist:win` 或 `npm run dist:mac` 即可。从源码直接部署仅用于开发，在仓库中执行 `./scripts/install-service.sh --build`。
 
-推送与 `package.json` 版本一致的 `v<版本>` 标签会触发 GitHub Actions。流程先运行 CI，在两个架构的 Linux 运行器上分别构建并启动服务，再发布 GHCR 多架构镜像和 GitHub Release。Release 包含两个镜像压缩包、离线安装脚本、镜像清单及 SHA256SUMS。[发布流程](../.github/workflows/service-images.yaml)
+推送与 `package.json` 版本一致的 `v<版本>` 标签会触发 GitHub Actions。流程先运行 CI，在两个架构的 Linux 运行器上分别构建并启动服务，并在 Windows x64 和 Apple 芯片 Mac 上分别打包和验证桌面 ZIP。全部通过后发布 GHCR 多架构镜像和 GitHub Release。Release 中的 `SHA256SUMS` 涵盖桌面 ZIP、服务镜像、镜像清单和离线安装包。[发布流程](../.github/workflows/service-images.yaml)

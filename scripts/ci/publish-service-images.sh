@@ -12,10 +12,15 @@ verify_index() {
     jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' >/dev/null
 }
 release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+desktop=("Maestro-$version-win-x64.zip" "Maestro-$version-mac-arm64.zip")
+for archive in "${desktop[@]}"; do
+  test -s "$dir/$archive"
+done
 if [ "$release" = false ]; then
   verify_index "$registry:$version"
-  for arch in amd64 arm64; do
-    gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "Maestro-service-$version-linux-$arch.tar.gz" >/dev/null
+  assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+  for archive in "${desktop[@]}" "Maestro-service-$version-linux-amd64.tar.gz" "Maestro-service-$version-linux-arm64.tar.gz"; do
+    grep -Fxq "$archive" <<< "$assets"
   done
   exit 0
 fi
@@ -36,7 +41,7 @@ for arch in amd64 arm64; do
 done
 docker buildx imagetools create -t "$registry:$version" "$registry:$version-amd64" "$registry:$version-arm64"
 verify_index "$registry:$version"
-(cd "$dir"; sha256sum *.tar.gz *.json > SHA256SUMS)
+(cd "$dir"; sha256sum *.tar.gz *.json "${desktop[@]}" > SHA256SUMS)
 gh release upload "$tag" "$dir"/* --clobber
 if [[ "$version" == *-* ]]; then
   gh release edit "$tag" --prerelease --draft=false --latest=false

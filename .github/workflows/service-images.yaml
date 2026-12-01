@@ -1,4 +1,4 @@
-name: Publish service images
+name: Publish Maestro release
 on:
   push:
     tags: ['v*']
@@ -38,12 +38,55 @@ jobs:
           if [ "$ARCH" = amd64 ]; then cp "release/Maestro-service-$version-installer.tar.gz" out/; fi
       - uses: actions/upload-artifact@v4
         with:
-          name: service-${{ matrix.arch }}
+          name: release-service-${{ matrix.arch }}
           path: out/
           compression-level: 0
           if-no-files-found: error
+  desktop:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win
+            arch: x64
+            runner: windows-2022
+          - target: mac
+            arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Package and verify the desktop download
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$GITHUB_REF_NAME" = "v$version"
+          if [ "$TARGET" = mac ]; then
+            npm run dist:mac -- --config.mac.identity=-
+          else
+            npm run dist:win
+          fi
+          archive="release/Maestro-$version-$TARGET-$ARCH.zip"
+          node --experimental-strip-types scripts/ci/check-desktop-package.ts "$archive" "$TARGET" "$ARCH" "$version"
+          mkdir out
+          mv "$archive" out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.target }}-${{ matrix.arch }}
+          path: out/*.zip
+          compression-level: 0
+          if-no-files-found: error
   publish:
-    needs: build
+    needs: [build, desktop]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -52,10 +95,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: service-*
+          pattern: release-*
           merge-multiple: true
           path: out/
-      - name: Publish Docker manifest and release downloads
+      - name: Publish desktop downloads and service images
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/publish-service-images.sh out

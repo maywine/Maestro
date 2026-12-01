@@ -12,4 +12,4 @@ docker pull ghcr.io/maywine/maestro:latest
 2. 新建会话，选择 Agent。
 3. 发送文字或粘贴截图。在同一会话中查看结果并续聊。
 
-[首次使用和桌面安装](docs/quickstart.md) · [部署和恢复](docs/service.md) · [下载离线镜像](https://github.com/maywine/Maestro/releases)
+[首次使用和桌面安装](docs/quickstart.md) · [部署和恢复](docs/service.md) · [下载 Windows、Apple 芯片 Mac 桌面包和离线镜像](https://github.com/maywine/Maestro/releases)

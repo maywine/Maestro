@@ -1,7 +1,7 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",
@@ -15,11 +15,12 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "dist:service": "node --experimental-strip-types scripts/package-service-image.ts",
     "dist:win": "npm run build && electron-builder --win zip --x64 --publish never",
-    "dist:mac": "npm run build && electron-builder --mac zip --x64 --arm64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac zip --arm64 --publish never",
     "postinstall": "install-electron",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
