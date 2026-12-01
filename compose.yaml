@@ -1,15 +1,6 @@
 services:
   sessions:
-    build:
-      context: .
-      args:
-        - HTTP_PROXY
-        - HTTPS_PROXY
-        - NO_PROXY
-        - http_proxy
-        - https_proxy
-        - no_proxy
-    image: maestro-service:local
+    image: ${MAESTRO_SERVICE_IMAGE:-maestro-service:local}
     user: "${MAESTRO_UID}:${MAESTRO_GID}"
     restart: unless-stopped
     network_mode: host

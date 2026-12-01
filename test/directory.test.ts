@@ -1,0 +1,142 @@
+import type { Connection } from '../src/core/rpc.ts';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Workspace } from '../src/core/workspace.ts';
+import { Store } from '../src/core/store.ts';
+
+test('连接开发机后浏览登录账号目录，并按所选绝对路径保存项目', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-browse-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'login');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  mkdirSync(home);
+  const name = "研发 'demo' 项目 ";
+  mkdirSync(join(home, name));
+  mkdirSync(join(home, '.hidden'));
+  symlinkSync(name, join(home, 'linked'));
+  writeFileSync(join(home, 'file.txt'), '');
+  writeFileSync(join(bin, 'ssh'), [
+    '#!/bin/sh',
+    'for arg do target=$command; command=$arg; done',
+    '[ "$target" = "test-host" ] || exit 255',
+    'export HOME="$MAESTRO_TEST_LOGIN"',
+    'exec sh -c "$command"',
+  ].join('\n'), { mode: 0o700 });
+  const previousPath = process.env.PATH;
+  const previousLogin = process.env.MAESTRO_TEST_LOGIN;
+  process.env.PATH = bin + ':' + previousPath;
+  process.env.MAESTRO_TEST_LOGIN = home;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    if (previousLogin === undefined) delete process.env.MAESTRO_TEST_LOGIN;
+    else process.env.MAESTRO_TEST_LOGIN = previousLogin;
+  });
+
+  const store = new Store(':memory:');
+  const connections: string[] = [];
+  const workspace = new Workspace(store, ({ target }) => {
+    connections.push(target);
+    return { request: async (method: string) => { assert.equal(method, 'hello'); return 'service-id'; }, close() {} } as Connection;
+  });
+  t.after(async () => { await workspace.shutdown(); store.close(); });
+
+  const browse = (path?: string) => workspace.listDirectories({ target: 'test-host', path });
+  await assert.rejects(workspace.listDirectories({ target: '-invalid' }), /SSH/);
+  await assert.rejects(browse('../relative'), /绝对路径/);
+  await assert.rejects(browse('/first\n/second'), /绝对路径/);
+  assert.deepEqual(connections, []);
+  const listing = await browse();
+  assert.equal(listing.path, home);
+  assert.equal(listing.parent, root);
+  assert.deepEqual(new Set(listing.directories), new Set([name, '.hidden', 'linked']));
+  const selected = await browse(join(listing.path, name));
+  assert.deepEqual(selected, { path: join(home, name), parent: home, directories: [] });
+  assert.equal((await browse(join(home, 'linked'))).path, join(home, 'linked'));
+  await assert.rejects(browse(join(home, 'file.txt')), /目录/);
+  assert.equal((await browse('/')).parent, '/');
+  assert.deepEqual(connections, []);
+  const id = workspace.addProject({ name: 'demo', target: 'test-host', cwd: selected.path });
+  assert.equal(store.project(id).cwd, selected.path);
+});
+
+test('WSL 使用独立的发行版参数，SSH 使用已知主机配置',async()=>{
+  const { hostCommand }=await import('../src/core/transport.ts');
+  assert.deepEqual(hostCommand('wsl:Ubuntu-24.04','id -un'),['wsl.exe',['--distribution','Ubuntu-24.04','--exec','sh','-c','id -un']]);
+  assert.deepEqual(hostCommand('wsl:wine@Debian','id')[1],['--distribution','Debian','--user','wine','--exec','sh','-c','id']);
+  assert.throws(()=>hostCommand('wsl:Ubuntu;echo','id'),/SSH/);
+  assert.equal(hostCommand('dev@build','id')[0],'ssh');
+});
+
+test('开发机管理在旧服务上使用基础检测，保留真正的诊断错误', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-host-status-'));
+  const previousPath = process.env.PATH;
+  writeFileSync(join(root, 'ssh'), [
+    '#!/bin/sh', 'for argument do command=$argument; done',
+    'HOME=$(dirname "$0"); export HOME', 'exec sh -c "$command"',
+  ].join('\n'), { mode: 0o700 });
+  process.env.PATH = root + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const store = new Store(':memory:');
+  const project = { name: '测试', target: 'dev', cwd: '/project', codexBin: '/apps/codex', agyBin: 'agy' };
+  const projectId = store.addProject(project);
+  const unsupported = Object.assign(new Error('未知的服务请求'), { remote: true, code: -32000 });
+  let version: string | Error = unsupported;
+  let diagnosticError: Error | undefined = unsupported;
+  let probeError: Error | undefined;
+  const calls: string[] = [];
+  const workspace = new Workspace(store, () => ({
+    async request(method: string, params: { project?: typeof project }) {
+      calls.push(method);
+      if (method === 'hello') return 'fixture';
+      if (method === 'version') {
+        if (version instanceof Error) throw version;
+        return version;
+      }
+      assert.equal(params.project?.cwd, project.cwd);
+      assert.equal(params.project.codexBin, project.codexBin);
+      if (method === 'diagnostics') {
+        if (diagnosticError) throw diagnosticError;
+        return {user:'fixture'};
+      }
+      assert.equal(method, 'probe');
+      if (probeError) throw probeError;
+      return { codex: true, agy: false };
+    },
+    close() {},
+  } as Connection), {version:'test', archive:'', inspector:'scripts/maintenance.py'});
+  t.after(async () => { await workspace.shutdown(); store.close(); });
+  const status = () => workspace.hostStatus('dev', projectId);
+
+  const old = await status();
+  assert.equal(old.error, '');
+  assert.equal(old.service?.version, '旧版服务');
+  assert.equal(old.service.basicDiagnostics, true);
+  assert.deepEqual(old.service.probe, { codex: true, agy: false });
+  assert.equal(old.service.diagnosticError, '');
+
+  probeError = Object.assign(new Error('找不到项目目录'), {remote:true, code:-32000});
+  assert.equal((await status()).service?.diagnosticError, probeError.message);
+  probeError = Object.assign(new Error('Method not found'), {remote:true, code:-32601});
+  assert.equal((await status()).service?.diagnosticError, '');
+  version = 'test';
+  calls.length = 0;
+  diagnosticError = new Error('SSH 连接超时');
+  const failed = await status();
+  assert.equal(failed.service?.basicDiagnostics, false);
+  assert.equal(failed.service.diagnosticError, diagnosticError.message);
+  assert.ok(!calls.includes('probe'));
+  diagnosticError = undefined;
+  version = new Error('读取版本超时');
+  const partial = await status();
+  assert.equal(partial.service?.agent?.user, 'fixture');
+  assert.equal(partial.service.version, '版本读取失败');
+  assert.equal(partial.service.diagnosticError, version.message);
+  assert.ok(!calls.includes('probe'));
+});

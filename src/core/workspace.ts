@@ -1,0 +1,579 @@
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, SendInput, SyncPage, TurnState, WorkspaceIndex, MessageInput } from './types.ts';
+import { createTree, reviewDiff, reviewFiles } from './git.ts';
+import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
+import type { Store } from './store.ts';
+import type { Connection } from './rpc.ts';
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
+import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
+import { sessionCommand } from './commands.ts';
+
+type Mutation = 'send' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'resumeQueue' | 'acknowledge';
+interface MutationFields {
+  turn?: string;
+  message?: MessageInput;
+  confirmed?: boolean;
+  preference?: ModelPreference;
+  key?: string;
+  answer?: string;
+}
+
+function deletionBlock(state: string | undefined, pending: boolean, queued = 0) {
+  if (queued) return '请先等待队列完成或撤回消息。';
+  if (pending) return '正在核对操作回执，请稍后再删除。';
+  if (['connecting', 'running', 'waiting', 'stopping', 'recovering'].includes(state || '')) return '请先结束当前轮次，再删除会话。';
+  return '';
+}
+
+async function optionalHostRequest<T>(request: Promise<T>): Promise<T | undefined> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof Error && 'remote' in error && error.remote === true && 'code' in error &&
+        (error.code === -32601 || (error.code === -32000 && error.message === '未知的服务请求'))) return undefined;
+    throw error;
+  }
+}
+
+async function readHostService(rpc: Connection, project: ProjectInput) {
+  const [version, diagnostics] = await Promise.allSettled([
+    optionalHostRequest(rpc.request('version', {})),
+    optionalHostRequest(rpc.request('diagnostics', { project }, 45000)),
+  ]);
+  const basicDiagnostics = diagnostics.status === 'fulfilled' && diagnostics.value === undefined;
+  const errors = [version, diagnostics].flatMap(result => result.status === 'rejected'
+    ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
+  let probe: Probe | undefined;
+  if (basicDiagnostics) {
+    try {
+      probe = await optionalHostRequest(rpc.request('probe', { project }, 45000));
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return {
+    version: version.status === 'fulfilled' ? version.value ?? (basicDiagnostics ? '旧版服务' : '版本未提供') : '版本读取失败',
+    agent: diagnostics.status === 'fulfilled' ? diagnostics.value : undefined,
+    basicDiagnostics,
+    probe,
+    diagnosticError: [...new Set(errors)].join(' · '),
+  };
+}
+
+export class Workspace extends EventEmitter {
+  readonly store: Store;
+  private connect: (project: {target: string}) => Connection;
+  connections = new Map<string, { rpc: Connection; hello: Promise<string> }>();
+  private modelReads = new Map<string, Promise<Model[]>>();
+  private commandReads = new Map<string, Promise<Command[]>>();
+  offline = new Map<string, string>();
+  private updates = new Map<string, Promise<void>>();
+  private sending = new Set<string>();
+  nextSync = new Map<string, number>();
+  private timer: NodeJS.Timeout;
+  closed = false;
+  shuttingDown = false;
+
+  private release?: Release;
+  constructor(store: Store, connect: (project: {target: string}) => Connection = connectService, release?: Release) {
+    super();
+    this.release = release;
+    this.store = store;
+    this.connect = connect;
+    this.timer = setInterval(() => this.refresh(), 500);
+    this.timer.unref();
+    this.refresh();
+  }
+
+  change(sessionId?: string) {
+    this.emit('change', { index: true, sessionId });
+  }
+
+  index(): WorkspaceIndex {
+    const sessions = this.store.sessions().map(s => {
+      const replica = this.store.replica(s.id);
+      const meta: Partial<TurnState> = JSON.parse(replica?.meta || '{}');
+      const pending = !!this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(s.id);
+      return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...this.store.modelPreference(s.id), offline: this.offline.get(s.id) || '', pending, worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
+    });
+    const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
+      sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
+    }));
+    return {
+      hosts: this.store.hosts(), worktrees: this.store.worktrees(),
+      inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
+      projects: this.store.projects(),
+      deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
+      sessions,
+    };
+  }
+
+  distributions() { return listDistributions(); }
+  async addHost(target: string) {
+    const host = sshTarget(target);
+    await hostExec(host, 'id -un');
+    this.store.db.prepare('INSERT OR IGNORE INTO hosts VALUES(?)').run(host);
+    this.change();
+    return host;
+  }
+  async hostStatus(target: string, projectId?: string) {
+    const host = sshTarget(target);
+    const configured = projectId ? this.store.project(projectId) : this.store.projects().find(p => p.target === host);
+    if (configured && configured.target !== host) throw new Error('项目属于其他开发机。');
+    const project = configured || {name: host,target: host,cwd:'/',codexBin:'codex',agyBin:'agy'};
+    const [login, maintenance, service] = await Promise.allSettled([
+      hostExec(host,'id -un'), this.release ? maintenanceStatus(host,this.release) : Promise.reject(new Error('缺少安装包。')),
+      this.remote(project).then(({rpc}) => readHostService(rpc, project))
+    ]);
+    const sessions = maintenance.status === 'fulfilled' ? maintenance.value.sessions.map(item => {
+      const local = this.store.sessions().find(s => this.store.project(s.projectId).target === host && this.store.replica(s.id)?.remoteId === item.id);
+      return {...item, localId: local?.id, title: local?.title};
+    }) : [];
+    return {login: login.status === 'fulfilled' ? login.value.trim() : '', desktop:this.release?.version || 'dev',
+      error:[login,maintenance,service].flatMap(r => r.status === 'rejected' ? [String(r.reason)] : []).join(' · '),
+      service:service.status === 'fulfilled' ? service.value : undefined, sessions,
+      update:maintenance.status === 'fulfilled' ? maintenance.value.update : undefined};
+  }
+  async viewHostSession(target: string, remoteId: string) {
+    const host = sshTarget(target);
+    const {rpc,identity} = await this.remote({target:host});
+    const page = await rpc.request('sync',{id:remoteId,after:0});
+    if (page.missing || !page.session.project) throw new Error('服务没有返回此会话。');
+    const project = projectInput({...page.session.project,target:host});
+    const agent = agentName(page.session.agent);
+    const id = this.store.transaction(()=>{
+      const existing = this.store.db.prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?').get(identity,remoteId);
+      if (existing) return String(existing.sessionId);
+      const projects = this.store.projects().filter(p=>p.target===host);
+      const tree = this.store.worktrees().find(w=>w.cwd===project.cwd && projects.some(p=>p.id===w.projectId));
+      const projectId = tree?.projectId || projects.find(p=>p.cwd===project.cwd)?.id || this.store.addProject(project);
+      const local = this.store.createSession(projectId,agent);
+      if(tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(local,tree.id);
+      this.store.bind(local,remoteId,identity);
+      this.store.applyPage(local,page);
+      return local;
+    });
+    await this.update(id);
+    this.change(id);
+    return {id,projectId:this.store.session(id).projectId};
+  }
+
+  async startHost(target: string) {
+    await hostExec(sshTarget(target), 'set -eu; name=maestro-$(id -u)-sessions-1; docker start "$name" >/dev/null', '', 45000);
+  }
+
+  async installHost(target: string) {
+    if (!this.release) throw new Error('桌面端缺少服务安装包。');
+    await scheduleUpdate(sshTarget(target),this.release);
+  }
+
+  addProject(input: ProjectInput) {
+    const id = this.store.addProject(input);
+    this.change();
+    return id;
+  }
+
+  editProject({ id, ...input }: ProjectInput & {id: string}) {
+    const old = this.store.project(id),
+      p = projectInput(input);
+    if (
+      (p.target !== old.target || p.cwd !== old.cwd) &&
+      (this.store.sessions().some((s) => s.projectId === id) || this.store.worktrees().some(w=>w.projectId===id))
+    ) {
+      throw new Error('已有会话使用此地址和目录。请为新位置添加项目。');
+    }
+    this.store.db.prepare('INSERT OR IGNORE INTO hosts VALUES(?)').run(p.target);
+    this.store.db
+      .prepare('UPDATE projects SET name=?,target=?,cwd=?,codexBin=?,agyBin=? WHERE id=?')
+      .run(p.name, p.target, p.cwd, p.codexBin, p.agyBin, id);
+    this.change();
+    return id;
+  }
+
+  async remote(project: {target: string}, expected?: string) {
+    if (this.closed) throw new Error('工作区已关闭。');
+    let channel = this.connections.get(project.target);
+    if (!channel || channel.rpc.error) {
+      const rpc = this.connect(project);
+      channel = { rpc, hello: rpc.request('hello', {}, 15000) };
+      this.connections.set(project.target, channel);
+    }
+    const identity = await channel.hello;
+    if (expected && identity !== expected)
+      throw new Error('服务数据卷或 SSH 账号已改变。请恢复原连接，或添加项目并新建会话。');
+    return { rpc: channel.rpc, identity };
+  }
+
+  async listDirectories({ target, path = '' }: {target: string; path?: string}) {
+    const host = sshTarget(target);
+    const directory = path === '' ? '' : directoryPath(path);
+    return readRemoteDirectory(host, directory);
+  }
+
+  async probe(input: ProjectInput) {
+    const project = projectInput(input);
+    let remote;
+    try {
+      remote = await this.remote(project);
+    } catch (err) {
+      throw new Error('无法通过 SSH 连接 Maestro 服务。' + (err instanceof Error ? err.message : String(err)));
+    }
+    return remote.rpc.request('probe', { project });
+  }
+
+  createSession({ projectId, agent, title }: {projectId: string; agent: Agent; title?: string}) {
+    const id = this.store.createSession(projectId, agent, title);
+    this.change();
+    return id;
+  }
+
+  async createTreeSession({projectId, agent, title, operation}: {projectId: string; agent: Agent; title?: string; operation: string}) {
+    agentName(agent);
+    const project = this.store.project(projectId);
+    const tree = await createTree(project,operation);
+    const id = this.store.transaction(() => {
+      const current = this.store.project(projectId);
+      if (current.target !== project.target || current.cwd !== project.cwd) throw new Error('创建期间项目位置已改变。工作树保留在 '+tree.cwd);
+      this.store.db.prepare('INSERT OR IGNORE INTO worktrees VALUES(?,?,?,?)').run(tree.id,projectId,tree.cwd,tree.branch);
+      const saved = this.store.projectAt(projectId,tree.id);
+      if (saved.cwd !== tree.cwd) throw new Error('工作树目录已改变。');
+      const existing = this.store.db.prepare('SELECT sessionId FROM session_trees WHERE tree=? ORDER BY rowid LIMIT 1').get(tree.id);
+      if (existing) return String(existing.sessionId);
+      const local = this.store.createSession(projectId,agent,title);
+      this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(local,tree.id);
+      return local;
+    });
+    this.change();
+    return id;
+  }
+  reviewFiles(id: string, base = '') { return reviewFiles(this.store.effectiveProject(id),base); }
+  reviewDiff(id: string, base: string, path: string) { return reviewDiff(this.store.effectiveProject(id),base,path); }
+
+  renameSession({ id, title }: {id: string; title: string}) {
+    this.store.session(id);
+    if (!title?.trim()) throw new Error('请输入会话名称。');
+    this.store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(title.trim().slice(0, 100), id);
+    this.change();
+  }
+
+  deleteSession(id: string) {
+    if (!this.store.hasSession(id)) return;
+    const meta: Partial<TurnState> = JSON.parse(this.store.replica(id)?.meta || '{}');
+    const pending = this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id);
+    const blocked = deletionBlock(meta.state, !!pending, meta.queue?.length);
+    if (blocked) throw new Error(blocked);
+    this.store.deleteSession(id);
+    this.nextSync.delete(id);
+    this.offline.delete(id);
+    for (const key of this.modelReads.keys()) {
+      if (JSON.parse(key)[0] === id) this.modelReads.delete(key);
+    }
+    this.change();
+  }
+
+  clearedDrafts(ids: string[]) {
+    this.store.transaction(() => {
+      const remove = this.store.db.prepare('DELETE FROM deleted_session_drafts WHERE id=?');
+      for (const id of ids) remove.run(id);
+    });
+    this.change();
+  }
+
+  async listHistory({ projectId, agent, cursor, treeId }: {projectId: string; agent: Agent; cursor?: string | null; treeId?: string}) {
+    const project = this.store.projectAt(projectId,treeId);
+    const { rpc } = await this.remote(project);
+    return rpc.request('list', { project, agent: agentName(agent), cursor }, 100000);
+  }
+
+  async readCodexStatus(id: string) {
+    const session = this.store.session(id), replica = this.store.replica(id);
+    if (session.agent !== 'codex' || !session.nativeId || !replica) return;
+    const { rpc } = await this.remote(this.store.effectiveProject(id), replica.service);
+    await rpc.request('readCodexStatus', { id: replica.remoteId }, 100000);
+    if (!this.closed && this.store.replica(id)) await this.update(id);
+  }
+
+  async readQuestionChoices(id: string) {
+    const s = this.store.session(id), replica = this.store.replica(id);
+    if (s.agent !== 'codex' || !s.nativeId || !replica) return;
+    const project = this.store.effectiveProject(id);
+    const { rpc } = await this.remote(project, replica.service);
+    const items = await rpc.request('questionHistory', { project, nativeId: s.nativeId, agent: s.agent }, 100000);
+    if (!this.closed && this.store.restoreQuestions(id, items)) this.change(id);
+  }
+
+  agentSource(id: string) {
+    const { agent, projectId } = this.store.session(id);
+    const project = this.store.effectiveProject(id);
+    return { agent, project, scope: JSON.stringify([projectId, project.target, project.cwd, agent, project[`${agent}Bin`]]) };
+  }
+
+  cachedModels(id: string): Model[] {
+    const { scope } = this.agentSource(id);
+    const row = this.store.db.prepare('SELECT models FROM model_catalogs WHERE scope=?').get(scope);
+    return row ? JSON.parse(row.models as string) : [];
+  }
+
+  refreshModels(id: string) {
+    const { agent, project, scope } = this.agentSource(id);
+    const key = JSON.stringify([id, scope]);
+    if (this.modelReads.has(key)) return this.modelReads.get(key)!;
+    const work = this.remote(project, this.store.replica(id)?.service).then(async ({ rpc }) => {
+      const models = await rpc.request('models', { agent, project }, 100000);
+      if (!models?.length) throw new Error('当前 Agent 未返回可用模型。');
+      if (!this.closed) this.store.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES(?,?)').run(scope, JSON.stringify(models));
+      return models;
+    }).catch(error => { this.modelReads.delete(key); throw error; });
+    this.modelReads.set(key, work);
+    return work;
+  }
+
+  commandSource(id: string) {
+    const { agent, project, scope } = this.agentSource(id);
+    return { agent, project, scope: agent === 'agy' ? JSON.stringify([scope, id]) : scope };
+  }
+
+  cachedCommands(id: string): Command[] {
+    const { scope } = this.commandSource(id);
+    const row = this.store.db.prepare('SELECT commands FROM command_catalogs WHERE scope=?').get(scope);
+    return row ? JSON.parse(row.commands as string) : [];
+  }
+
+  refreshCommands(id: string) {
+    const { agent, project, scope } = this.commandSource(id);
+    if (this.commandReads.has(scope)) return this.commandReads.get(scope)!;
+    const replica = this.store.replica(id), remoteId = replica?.remoteId || id;
+    const nativeId = this.store.session(id).nativeId || '';
+    const work = this.remote(project, replica?.service).then(async ({ rpc, identity }) => {
+      const result = await rpc.request('commands', { id: remoteId, project, agent, nativeId }, 100000);
+      if (agent === 'agy' && (this.closed || !this.store.hasSession(id))) return [];
+      if (agent === 'agy' && result.nativeId) {
+        this.store.bind(id, remoteId, identity);
+        await this.update(id);
+      }
+      if (result.error) throw new Error(result.error);
+      if (!Array.isArray(result.commands)) throw new Error('远端没有提供命令列表。');
+      if (!this.closed && (agent !== 'agy' || this.store.hasSession(id))) this.store.db.prepare('INSERT OR REPLACE INTO command_catalogs VALUES(?,?)')
+        .run(scope, JSON.stringify(result.commands));
+      return result.commands;
+    }).finally(() => this.commandReads.delete(scope));
+    this.commandReads.set(scope, work);
+    return work;
+  }
+
+  selectModel({ id, model, effort = '' }: {id: string; model: string; effort?: string}) {
+    const option = this.cachedModels(id).find(m => m.id === model);
+    if (!option || (effort && !option.efforts.includes(effort))) throw new Error('请选择列表中的模型和推理等级。');
+    this.store.db.prepare('INSERT OR REPLACE INTO model_preferences(sessionId,model,effort) VALUES(?,?,?)').run(id, model, effort);
+    this.change(id);
+  }
+
+  async openHistory({ projectId, agent, nativeId, title, treeId }: {projectId: string; agent: Agent; nativeId: string; title?: string; treeId?: string}) {
+    const project = this.store.projectAt(projectId,treeId);
+    agentName(agent);
+    const { rpc, identity } = await this.remote(project);
+    const remoteId = await rpc.request('open', { project, agent, nativeId }, 100000);
+    const existing = this.store.db
+      .prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?')
+      .get(identity, remoteId) as {sessionId: string} | undefined;
+    let id = existing?.sessionId;
+    if (!id) {
+      const legacy = this.store
+        .sessions()
+        .find(
+          (s) =>
+            s.projectId === projectId &&
+            this.store.tree(s.id)?.id === treeId &&
+            s.agent === agent &&
+            s.nativeId === nativeId &&
+            !this.store.replica(s.id),
+        );
+      const pages: SyncPage[] = [];
+      if (legacy) {
+        let after = 0;
+        do {
+          const page = await rpc.request('sync', { id: remoteId, after });
+          if (page.missing) throw new Error('远端会话记录缺失。请检查服务数据卷。');
+          pages.push(page);
+          after = page.events.at(-1)?.seq || after;
+          if (after >= page.session.seq) break;
+        } while (true);
+      }
+      id = this.store.transaction(() => {
+        const duplicate = this.store.db
+          .prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?')
+          .get(identity, remoteId) as {sessionId: string} | undefined;
+        if (duplicate) return duplicate.sessionId;
+        const local = legacy?.id || this.store.createSession(projectId, agent, title);
+        if (treeId) this.store.db.prepare('INSERT OR IGNORE INTO session_trees VALUES(?,?)').run(local,treeId);
+        this.store.bind(local, remoteId, identity);
+        this.store.saveNativeId(local, nativeId);
+        if (legacy) this.store.mergeHistory(local, pages);
+        return local;
+      });
+    }
+    await this.update(id);
+    this.change(id);
+    return { id, projectId: this.store.session(id).projectId };
+  }
+
+  async queue(method: Mutation, id: string, fields: MutationFields) {
+    if (this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
+      throw new Error('请等待上一次操作的回执。');
+    this.sending.add(id);
+    try {
+      if (this.updates.has(id)) await this.updates.get(id);
+      const s = this.store.session(id),
+        project = this.store.effectiveProject(id);
+      const replica = this.store.replica(id);
+      const { identity } = await this.remote(project, replica?.service);
+      const meta: Partial<TurnState> = JSON.parse(replica?.meta || '{}');
+      const payload = {
+        id: replica?.remoteId || id,
+        project,
+        agent: s.agent,
+        nativeId: s.nativeId || '',
+        turn: meta.turn || '',
+        operation: randomUUID(),
+        ...fields,
+      };
+      this.store.transaction(() => {
+        this.store.bind(id, payload.id, identity);
+        if (payload.preference) this.store.db.prepare('UPDATE model_preferences SET operation=? WHERE sessionId=? AND model=? AND effort=?')
+          .run(payload.operation, id, payload.preference.model, payload.preference.effort);
+        this.store.db.prepare('INSERT INTO outbox VALUES(?,?,?)').run(id, method, JSON.stringify(payload));
+      });
+      this.change(id);
+      await this.update(id, true);
+      if ((Object.hasOwn(fields, 'turn')) && this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
+        throw new Error('正在核对发送回执，请在重连后查看本轮记录。');
+    } finally {
+      this.sending.delete(id);
+    }
+  }
+
+  send({ id, text, images, confirmed, steerTurn, expectedTurn }: SendInput) {
+    const message = messageInput({ text, images });
+    const command = sessionCommand(message.text);
+    if (command?.args && (command.name === 'clear' || (command.name === 'compact' && this.store.session(id).agent === 'codex'))) {
+      throw new Error('/' + command.name + ' 请单独发送。');
+    }
+    if (command?.name === 'clear') {
+      const session = this.store.session(id);
+      const settings: Partial<ModelPreference> = this.store.modelPreference(id) || JSON.parse(this.store.replica(id)?.meta || '{}');
+      const newSessionId = this.store.transaction(() => {
+        const next = this.store.createSession(session.projectId, session.agent);
+        const tree = this.store.tree(id);
+        if (tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(next,tree.id);
+        if (settings.model) this.store.db.prepare('INSERT INTO model_preferences(sessionId,model,effort) VALUES(?,?,?)')
+          .run(next, settings.model, settings.effort || '');
+        return next;
+      });
+      this.change();
+      return { newSessionId };
+    }
+    if (steerTurn) {
+      if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
+      return this.queue('steer', id, { turn: steerTurn, message });
+    }
+    return this.queue('send', id, { message, confirmed: !!confirmed, preference: this.store.modelPreference(id),
+      ...(expectedTurn !== undefined ? { turn: expectedTurn } : {}) });
+  }
+  enqueue({id,text,images,expectedTurn}: SendInput) {
+    const message = messageInput({text,images});
+    if (sessionCommand(message.text)) throw new Error('请单独使用会话命令。');
+    return this.queue('enqueue',id,{turn:expectedTurn,message,preference:this.store.modelPreference(id)});
+  }
+  acknowledge(id: string, turn: string) {return this.queue('acknowledge',id,{confirmed:true,turn});}
+  withdraw(id: string, key: string) { return this.queue('withdraw',id,{key}); }
+  resumeQueue(id: string, confirmed: boolean) { return this.queue('resumeQueue',id,{confirmed}); }
+  endChoice(id: string, turn: string, key: string) { return this.queue('stop',id,{turn,key}); }
+  stop(id: string, expectedTurn?: string) {
+    return this.queue('stop', id, expectedTurn === undefined ? {} : { turn: expectedTurn });
+  }
+  answer({ id, key, answer }: {id: string; key: string; answer: string}) {
+    return this.queue('answer', id, { key, answer });
+  }
+
+  refresh() {
+    for (const { sessionId } of this.store.db.prepare('SELECT sessionId FROM replicas').all() as {sessionId: string}[]) {
+      if (!this.sending.has(sessionId) && Date.now() >= (this.nextSync.get(sessionId) || 0))
+        this.update(sessionId);
+    }
+  }
+
+  update(id: string, report = false): Promise<void> {
+    if (this.updates.has(id)) return this.updates.get(id)!;
+    const work = this.pull(id, report).finally(() => this.updates.delete(id));
+    this.updates.set(id, work);
+    return work;
+  }
+
+  async pull(id: string, report: boolean) {
+    const replica = this.store.replica(id);
+    const project = this.store.effectiveProject(id);
+    if (!replica) return;
+    let idle = false;
+    try {
+      const { rpc } = await this.remote(project, replica.service);
+      const op = this.store.db.prepare('SELECT * FROM outbox WHERE sessionId=?').get(id) as {method: Mutation; payload: string} | undefined;
+      if (op) {
+        const p: MutationFields & {id: string; operation: string} = JSON.parse(op.payload);
+        const receipt = await rpc.request('operation', { operation: p.operation });
+        if (receipt.id && (receipt.id !== p.id || receipt.method !== op.method)) throw new Error('远端操作回执不匹配。');
+        if (!receipt.id || receipt.error) {
+          try {
+            if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
+            await rpc.request(op.method, p);
+          } catch (err) {
+            if (!(err instanceof Error && 'remote' in err && err.remote)) throw err;
+            if (/SQLITE_BUSY|database (?:table )?is locked/iu.test(err.message)) {
+              throw new Error('服务正在切换或写入，将重新核对操作回执。');
+            }
+            this.store.transaction(() => {
+              this.store.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+              this.store.entry(id, { kind: 'error', body: err.message });
+            });
+            this.change(id);
+            if (report) throw err;
+          }
+        }
+        this.store.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+        this.change(id);
+      }
+      let after = replica.cursor;
+      while (!this.closed) {
+        const page = await rpc.request('sync', { id: replica.remoteId, after });
+        if (this.closed || !this.store.replica(id)) return;
+        if (page.missing) {
+          if (replica.cursor || replica.meta !== '{}')
+            throw new Error('远端会话记录缺失。请检查服务数据卷。');
+          break;
+        }
+        idle = ['idle', 'unknown'].includes(page.session.state);
+        if (this.store.apply(id, page)) this.change(id);
+        after = page.events.at(-1)?.seq ?? after;
+        if (after >= page.session.seq) break;
+      }
+      this.nextSync.set(id, Date.now() + (idle ? 3500 : 0));
+      if (this.offline.delete(id)) this.change(id);
+    } catch (cause) {
+      const err = cause instanceof Error ? cause : new Error(String(cause));
+      if (this.closed || !this.store.replica(id)) return;
+      this.nextSync.set(id, Date.now() + 3000);
+      if (report && 'remote' in err && err.remote) throw err;
+      if (this.offline.get(id) !== err.message) {
+        this.offline.set(id, err.message);
+        this.change(id);
+      }
+    }
+  }
+
+  async shutdown() {
+    this.closed = true;
+    clearInterval(this.timer);
+    for (const { rpc } of this.connections.values()) rpc.close();
+    await Promise.allSettled(this.updates.values());
+  }
+}

@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+type queuedMessage struct {
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Images int    `json:"images"`
+}
+
+func queued(tx *sql.Tx, id string) ([]queuedMessage, error) {
+	rows, err := tx.Query("SELECT operation,preview,images FROM queued_messages WHERE id=? ORDER BY rowid", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []queuedMessage
+	for rows.Next() {
+		var item queuedMessage
+		if err := rows.Scan(&item.ID, &item.Text, &item.Images); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
+	s.Project = p.Project
+	s.Turn = p.Operation
+	s.NativeTurn = ""
+	s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
+	s.State = "connecting"
+	s.Outcome = ""
+	s.Requests = nil
+	s.QueuePaused = false
+	if err := add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
+		return job{}, err
+	}
+	if p.Preference != nil {
+		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
+	}
+	next := job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, Model: s.Model, Effort: s.Effort}
+	next.Native, next.Turn = s.Native, s.Turn
+	return next, nil
+}
+
+func (sv *server) launch(next job) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]message)}
+	sv.tasks[next.ID] = t
+	go sv.run(ctx, t, next)
+}
+
+func (sv *server) drainLocked(id string) error {
+	if sv.tasks[id] != nil {
+		return nil
+	}
+	var next job
+	err := sv.j.transact(func(tx *sql.Tx) error {
+		s, err := load(tx, id)
+		if err != nil {
+			return err
+		}
+		if s.State != "idle" || s.QueuePaused {
+			return nil
+		}
+		var data []byte
+		err = tx.QueryRow("SELECT payload FROM queued_messages WHERE id=? ORDER BY rowid LIMIT 1", id).Scan(&data)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var p params
+		if err = json.Unmarshal(data, &p); err != nil {
+			return err
+		}
+		next, err = prepareTurn(tx, &s, p)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", id, p.Operation); err != nil {
+			return err
+		}
+		if err = recordState(tx, &s); err != nil {
+			return err
+		}
+		return save(tx, &s)
+	})
+	if err == nil && next.Mode == "send" {
+		sv.launch(next)
+	}
+	return err
+}
+
+func (sv *server) resumeQueues() error {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	rows, err := sv.j.Query("SELECT DISTINCT id FROM queued_messages")
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := sv.drainLocked(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}

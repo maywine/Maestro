@@ -15,8 +15,10 @@ import (
 	"syscall"
 )
 
+var serviceVersion = "dev"
+
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
-	if p.Agent == "agy" && (method == "commands" || method == "send") {
+	if p.Agent == "agy" && (method == "commands" || method == "send" || method == "resumeQueue" || method == "enqueue") {
 		done := make(chan struct{})
 		for {
 			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
@@ -32,6 +34,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
 	}
 	switch method {
+	case "version":
+		return serviceVersion, nil
 	case "hello":
 		return sv.j.identity, nil
 	case "sync":
@@ -45,13 +49,13 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 			receipt["error"], err = sv.steerResult(ctx, p.Operation)
 		}
 		return receipt, err
-	case "list", "probe", "models", "questionHistory":
+	case "list", "probe", "models", "questionHistory", "diagnostics":
 		return sv.inspect(ctx, job{params: p, Mode: method})
 	case "commands":
 		return sv.commandCatalog(ctx, p)
 	case "open":
 		return sv.open(ctx, p)
-	case "send", "stop", "answer", "steer":
+	case "send", "stop", "answer", "steer", "enqueue", "withdraw", "resumeQueue", "acknowledge":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}
@@ -158,10 +162,13 @@ func run() error {
 	defer j.Close()
 	worker := os.Getenv("MAESTRO_WORKER")
 	if worker == "" {
-		worker = "src/service/worker.mjs"
+		worker = "src/service/worker.ts"
 	}
 	sv := &server{j: j, worker: worker, tasks: make(map[string]*task)}
 	if err = sv.recoverTasks(); err != nil {
+		return err
+	}
+	if err = sv.resumeQueues(); err != nil {
 		return err
 	}
 	if err = os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {

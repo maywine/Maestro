@@ -46,31 +46,34 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
-	Compacting  bool         `json:"compacting,omitempty"`
-	Effort      string       `json:"effort,omitempty"`
-	Model       string       `json:"model,omitempty"`
-	CodexStatus *codexStatus `json:"codexStatus,omitempty"`
-	Outcome     string       `json:"outcome,omitempty"`
-	ID          string       `json:"id"`
-	Project     project      `json:"project"`
-	Agent       string       `json:"agent"`
-	Native      string       `json:"nativeId"`
-	State       string       `json:"state"`
-	Turn        string       `json:"turn"`
-	NativeTurn  string       `json:"nativeTurn"`
-	Requests    []question   `json:"requests"`
-	Seq         int64        `json:"seq"`
-	Imported    bool         `json:"imported"`
+	QueuePaused bool            `json:"queuePaused,omitempty"`
+	Queue       []queuedMessage `json:"queue,omitempty"`
+	Compacting  bool            `json:"compacting,omitempty"`
+	Effort      string          `json:"effort,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
+	Outcome     string          `json:"outcome,omitempty"`
+	ID          string          `json:"id"`
+	Project     project         `json:"project"`
+	Agent       string          `json:"agent"`
+	Native      string          `json:"nativeId"`
+	State       string          `json:"state"`
+	Turn        string          `json:"turn"`
+	NativeTurn  string          `json:"nativeTurn"`
+	Requests    []question      `json:"requests"`
+	Seq         int64           `json:"seq"`
+	Imported    bool            `json:"imported"`
 }
 type entry struct {
-	Questions json.RawMessage `json:"questions,omitempty"`
-	Key       string          `json:"key"`
-	Kind      string          `json:"kind"`
-	Label     string          `json:"label,omitempty"`
-	Body      string          `json:"body"`
-	Append    bool            `json:"append,omitempty"`
-	Images    json.RawMessage `json:"images,omitempty"`
-	Time      int64           `json:"time"`
+	FileChanges json.RawMessage `json:"fileChanges,omitempty"`
+	Questions   json.RawMessage `json:"questions,omitempty"`
+	Key         string          `json:"key"`
+	Kind        string          `json:"kind"`
+	Label       string          `json:"label,omitempty"`
+	Body        string          `json:"body"`
+	Append      bool            `json:"append,omitempty"`
+	Images      json.RawMessage `json:"images,omitempty"`
+	Time        int64           `json:"time"`
 }
 type journal struct {
 	*sql.DB
@@ -89,6 +92,8 @@ func openJournal(dir string) (*journal, error) {
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,native TEXT,meta BLOB NOT NULL, UNIQUE(agent,native));
  CREATE TABLE IF NOT EXISTS events(id TEXT,seq INTEGER,entry BLOB NOT NULL,PRIMARY KEY(id,seq));
  CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT NOT NULL,method TEXT NOT NULL,digest TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS queued_messages(id TEXT NOT NULL, operation TEXT PRIMARY KEY, payload BLOB NOT NULL, preview TEXT NOT NULL, images INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS queued_session ON queued_messages(id);
  CREATE TABLE IF NOT EXISTS steer_results(operation TEXT PRIMARY KEY,error TEXT);
  UPDATE steer_results SET error='服务重启前未收到追加回执，请核对原会话。' WHERE error IS NULL;`)
 	if err == nil {
@@ -172,6 +177,10 @@ func (j *journal) sync(id string, after int64) (any, error) {
 	err := j.transact(func(tx *sql.Tx) error {
 		var err error
 		s, err = load(tx, id)
+		if err != nil {
+			return err
+		}
+		s.Queue, err = queued(tx, id)
 		if err != nil {
 			return err
 		}

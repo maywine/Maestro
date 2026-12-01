@@ -2,6 +2,26 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
+if [ "${1:-}" = "--build" ]; then
+  export MAESTRO_SERVICE_IMAGE=maestro-service:local
+  docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
+    --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy -t "$MAESTRO_SERVICE_IMAGE" .
+elif [ -z "${MAESTRO_SERVICE_IMAGE:-}" ]; then
+  version=$(awk -F'"' '/"version":/{print $4;exit}' package.json)
+  arch=$(docker version --format '{{.Server.Arch}}')
+  export MAESTRO_SERVICE_IMAGE="maestro-service:$version-$arch"
+  if ! docker image inspect "$MAESTRO_SERVICE_IMAGE" >/dev/null 2>&1; then
+    export MAESTRO_SERVICE_IMAGE="ghcr.io/maywine/maestro:$version"
+    if ! docker image inspect "$MAESTRO_SERVICE_IMAGE" >/dev/null 2>&1 && ! docker pull --platform "linux/$arch" "$MAESTRO_SERVICE_IMAGE"; then
+      echo "也可以运行 docker load -i Maestro-service-$version-linux-$arch.tar.gz 后重试。" >&2
+      exit 1
+    fi
+  fi
+  if [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.version"}}' "$MAESTRO_SERVICE_IMAGE")" != "linux/$arch $version" ]; then
+    echo "服务镜像的平台或版本与本次安装不符。" >&2
+    exit 1
+  fi
+fi
 export MAESTRO_UID="$(id -u)" MAESTRO_GID="$(id -g)"
 export MAESTRO_STATE="$HOME/.local/state/maestro" MAESTRO_CONFIG="$HOME/.config/maestro"
 install -d -m 700 "$MAESTRO_CONFIG" "$MAESTRO_STATE"
@@ -51,7 +71,7 @@ CONFIG
 fi
 getent passwd "$MAESTRO_UID" > "$MAESTRO_CONFIG/passwd"
 project="maestro-$MAESTRO_UID"
-docker compose -p "$project" up --build -d
+docker compose -p "$project" up --no-build --pull never -d
 tmp=$(mktemp "$HOME/.local/bin/.maestro.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
 docker compose -p "$project" cp sessions:/usr/local/bin/maestro "$tmp"

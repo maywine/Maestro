@@ -1,0 +1,317 @@
+import type { Agent, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
+import { patchFiles } from './diffs.ts';
+import { readAnswers, questionItemKey } from './questions.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { agentName, projectInput } from './input.ts';
+
+type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
+type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; changes: string | null };
+export class Store {
+  readonly db: DatabaseSync;
+  private revision: number;
+  private pendingQuestions?: InboxItem[];
+  constructor(file: string) {
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
+        codexBin TEXT NOT NULL, agyBin TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), agent TEXT NOT NULL,
+        title TEXT NOT NULL, nativeId TEXT, updatedAt INTEGER NOT NULL, busy INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY, sessionId TEXT NOT NULL REFERENCES sessions(id),
+        msgKey TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, body TEXT NOT NULL,
+        time INTEGER NOT NULL, revision INTEGER NOT NULL, UNIQUE(sessionId, msgKey)
+      );
+      CREATE TABLE IF NOT EXISTS hosts(target TEXT PRIMARY KEY);
+      INSERT OR IGNORE INTO hosts SELECT DISTINCT target FROM projects;
+      CREATE TABLE IF NOT EXISTS worktrees(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), cwd TEXT NOT NULL, branch TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS session_trees(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, tree TEXT NOT NULL REFERENCES worktrees(id));
+      CREATE TABLE IF NOT EXISTS message_changes(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, changes TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS messages_revision ON messages(sessionId, revision);
+      CREATE TABLE IF NOT EXISTS images (
+        id TEXT PRIMARY KEY, messageId INTEGER NOT NULL REFERENCES messages(id),
+        name TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS images_message ON images(messageId);
+      CREATE TABLE IF NOT EXISTS replicas (
+        sessionId TEXT PRIMARY KEY REFERENCES sessions(id), remoteId TEXT NOT NULL,
+        service TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, meta TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS remote_session ON replicas(service,remoteId);
+      CREATE TABLE IF NOT EXISTS outbox (
+        sessionId TEXT PRIMARY KEY REFERENCES sessions(id), method TEXT NOT NULL, payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS deleted_session_drafts (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS model_catalogs (scope TEXT PRIMARY KEY, models TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS command_catalogs (scope TEXT PRIMARY KEY, commands TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS message_questions (messageId INTEGER PRIMARY KEY REFERENCES messages(id), data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS model_preferences (
+        sessionId TEXT PRIMARY KEY REFERENCES sessions(id), model TEXT NOT NULL, effort TEXT NOT NULL, operation TEXT
+      );
+    `);
+    this.revision = this.db.prepare('SELECT COALESCE(MAX(revision), 0) AS rev FROM messages').get()!.rev as number;
+    this.transaction(() => {
+      for (const { id } of this.db.prepare('SELECT id FROM sessions WHERE busy=1').all() as {id: string}[]) {
+        this.entry(id, { kind: 'notice', body: '上次连接已中断。请在继续前确认远端任务的执行情况。' });
+        this.db.prepare('UPDATE sessions SET busy=0 WHERE id=?').run(id);
+      }
+    });
+  }
+
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  hosts() { return this.db.prepare('SELECT target FROM hosts ORDER BY target').all().map(r => String(r.target)); }
+  worktrees() { return this.db.prepare('SELECT * FROM worktrees ORDER BY rowid').all() as unknown as Worktree[]; }
+  tree(id: string) { return this.db.prepare('SELECT w.* FROM worktrees w JOIN session_trees t ON t.tree=w.id WHERE t.sessionId=?').get(id) as unknown as Worktree | undefined; }
+  projectAt(projectId: string, treeId?: string) {
+    const project = this.project(projectId);
+    if (!treeId) return project;
+    const tree = this.db.prepare('SELECT cwd FROM worktrees WHERE id=? AND projectId=?').get(treeId, projectId);
+    if (!tree) throw new Error('工作树与项目不匹配。');
+    return {...project, cwd: String(tree.cwd)};
+  }
+  effectiveProject(id: string) { return this.projectAt(this.session(id).projectId, this.tree(id)?.id); }
+
+  inbox(): InboxItem[] {
+    if (this.pendingQuestions) return this.pendingQuestions;
+    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data FROM message_questions q JOIN messages m ON m.id=q.messageId ORDER BY m.id`).all();
+    if (!rows.length) return this.pendingQuestions = [];
+    const answered = new Set<string>();
+    for (const row of this.db.prepare("SELECT sessionId,body FROM messages WHERE kind='user' AND body LIKE '<send_user_message_question_reply>%'").all()) {
+      for (const answer of readAnswers(String(row.body))) answered.add(JSON.stringify([row.sessionId,answer.questionItemId]));
+    }
+    return this.pendingQuestions = rows.flatMap(row => {
+      const item = String(row.msgKey).match(/(?:^|\/)ai:([^/]+)$/u)?.[1];
+      const qs: Question[] = JSON.parse(String(row.data));
+      const pending = qs.find((_,i) => !answered.has(JSON.stringify([row.sessionId,questionItemKey(item,i)])));
+      return item && pending ? [{sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title}] : [];
+    });
+  }
+
+  projects() { return this.db.prepare('SELECT * FROM projects ORDER BY rowid').all() as unknown as Project[]; }
+  sessions() { return this.db.prepare('SELECT * FROM sessions ORDER BY updatedAt DESC, rowid DESC').all() as unknown as StoredSession[]; }
+
+  project(id: string): Project {
+    const p = this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+    if (!p) throw new Error('项目不存在。');
+    return p as unknown as Project;
+  }
+
+  session(id: string): StoredSession {
+    const s = this.db.prepare('SELECT * FROM sessions WHERE id=?').get(id);
+    if (!s) throw new Error('会话不存在。');
+    return s as unknown as StoredSession;
+  }
+
+  addProject(input: ProjectInput) {
+    const p = projectInput(input);
+    const id = randomUUID();
+    this.db.prepare('INSERT OR IGNORE INTO hosts VALUES(?)').run(p.target);
+    this.db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)').run(id, p.name, p.target, p.cwd, p.codexBin, p.agyBin);
+    return id;
+  }
+
+  createSession(projectId: string, provider: Agent, name?: string) {
+    this.project(projectId);
+    const agent = agentName(provider);
+    const id = randomUUID();
+    const title = String(name || '').trim().slice(0, 100) || '新会话';
+    this.db.prepare('INSERT INTO sessions (id,projectId,agent,title,updatedAt) VALUES (?,?,?,?,?)')
+      .run(id, projectId, agent, title, Date.now());
+    return id;
+  }
+
+  hasSession(id: string) {
+    return !!this.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id);
+  }
+
+  deleteSession(id: string) {
+    this.pendingQuestions = undefined;
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM images WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+      this.db.prepare('DELETE FROM message_questions WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+      this.db.prepare('DELETE FROM messages WHERE sessionId=?').run(id);
+      this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
+      this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
+      this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
+      this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+      this.db.prepare('INSERT OR IGNORE INTO deleted_session_drafts VALUES(?)').run(id);
+    });
+  }
+
+  saveNativeId(id: string, nativeId: string) {
+    if (typeof nativeId !== 'string' || !nativeId) throw new Error('Agent 未返回原生会话 ID。');
+    this.db.prepare('UPDATE sessions SET nativeId=? WHERE id=?').run(nativeId, id);
+  }
+
+  replica(id: string) {
+    return this.db.prepare('SELECT * FROM replicas WHERE sessionId=?').get(id) as Replica | undefined;
+  }
+
+  modelPreference(id: string) {
+    return this.db.prepare('SELECT model,effort FROM model_preferences WHERE sessionId=?').get(id) as ModelPreference | undefined;
+  }
+
+  bind(id: string, remoteId: string, service: string) {
+    const current = this.replica(id);
+    if (current && (current.service !== service || current.remoteId !== remoteId)) throw new Error('远端服务或账号已改变。请检查项目设置。');
+    this.db.prepare('INSERT OR IGNORE INTO replicas(sessionId,remoteId,service) VALUES (?,?,?)').run(id, remoteId, service);
+    if (!this.replica(id)) throw new Error('该原生会话已在工作区中打开。');
+  }
+
+  mergeHistory(id: string, pages: SyncPage[]) {
+    const merged = new Map<string, SyncPage['events'][number]['entry']>();
+    for (const page of pages) {
+      for (const { entry } of page.events) {
+        const previous = merged.get(entry.key);
+        merged.set(entry.key, { ...entry, body: (entry.append ? previous?.body || '' : '') + entry.body });
+      }
+    }
+    const old = this.history(id).messages;
+    const matches = new Set<string>();
+    let offset = 0;
+    for (const entry of merged.values()) {
+      const found = old.findIndex((m, i) => i >= offset && m.kind === entry.kind && m.body === entry.body);
+      if (found < 0) continue;
+      matches.add(entry.key);
+      this.db.prepare('UPDATE messages SET msgKey=? WHERE id=?').run('remote/' + entry.key, old[found].id);
+      if (entry.questions?.length) this.saveQuestions(old[found].id, entry.questions);
+      if (entry.fileChanges) this.saveChanges(old[found].id,entry.fileChanges);
+      offset = found + 1;
+    }
+    for (const page of pages) this.applyPage(id, page, matches);
+  }
+
+  apply(id: string, page: SyncPage) {
+    return this.transaction(() => this.applyPage(id, page));
+  }
+
+  applyPage(id: string, page: SyncPage, existing?: Set<string>) {
+    const replica = this.replica(id);
+    if (!replica) throw new Error('找不到会话的远端记录。');
+    let cursor = replica.cursor;
+    for (const { seq, entry } of page.events) {
+      if (seq <= cursor) continue;
+      if (seq !== cursor + 1) throw new Error('事件序号不连续。');
+      if (entry.kind === 'state' || existing?.has(entry.key)) { cursor = seq; continue; }
+      const messageId = this.entry(id, { ...entry, key: 'remote/' + entry.key });
+      if (entry.questions?.length) this.saveQuestions(messageId, entry.questions);
+      if (entry.fileChanges) this.saveChanges(messageId, entry.fileChanges);
+      for (const img of entry.images || []) {
+        this.db.prepare('INSERT INTO images VALUES (?,?,?,?,?)')
+          .run(randomUUID(), messageId, img.name, img.mime, Buffer.from(img.data, 'base64'));
+      }
+      if (entry.kind === 'user') {
+        const title = entry.body.replace(/\s+/g, ' ').trim().slice(0,48) || '图片会话';
+        this.db.prepare("UPDATE sessions SET title=? WHERE id=? AND title='新会话'").run(title, id);
+      }
+      this.db.prepare('UPDATE sessions SET updatedAt=? WHERE id=?').run(entry.time, id);
+      cursor = seq;
+    }
+    const s = page.session;
+    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, model: s.model, effort: s.effort });
+    if (s.model && s.turn) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
+    if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
+    const changed = cursor !== replica.cursor || meta !== replica.meta;
+    if (changed) this.db.prepare('UPDATE replicas SET cursor=?,meta=? WHERE sessionId=?').run(cursor, meta, id);
+    return changed;
+  }
+
+  entry(sessionId: string, { key = randomUUID(), kind, label = '', body = '', append = false, time = Date.now() }: Entry) {
+    if (kind === 'user') this.pendingQuestions = undefined;
+    const record = this.db.prepare(`
+      INSERT INTO messages(sessionId,msgKey,kind,label,body,time,revision) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(sessionId,msgKey) DO UPDATE SET label=excluded.label,
+        body=CASE WHEN ? THEN messages.body || excluded.body ELSE excluded.body END, revision=excluded.revision
+      RETURNING id
+    `).get(sessionId, key, kind, label, body, time, ++this.revision, Number(append));
+    return record!.id as number;
+  }
+
+  saveChanges(messageId: number, files: NonNullable<Entry['fileChanges']>) {
+    this.db.prepare('INSERT OR REPLACE INTO message_changes VALUES(?,?)').run(messageId, JSON.stringify(files));
+  }
+
+  saveQuestions(messageId: number, questions: Question[]) {
+    this.pendingQuestions = undefined;
+    this.db.prepare('INSERT OR REPLACE INTO message_questions VALUES(?,?)').run(messageId, JSON.stringify(questions));
+  }
+
+  restoreQuestions(id: string, items: QuestionHistory[]) {
+    return this.transaction(() => {
+      let changed = false;
+      const messages = this.db.prepare(`SELECT id,msgKey FROM messages WHERE sessionId=? AND kind='assistant'
+        AND NOT EXISTS (SELECT 1 FROM message_questions WHERE messageId=messages.id)`).all(id) as {id: number; msgKey: string}[];
+      const questions = new Map(items.map(item => [item.itemId, item.questions]));
+      for (const row of messages) {
+        const key = row.msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
+        const list = key ? questions.get(key) : undefined;
+        if (!list?.length) continue;
+        this.saveQuestions(row.id, list);
+        this.db.prepare('UPDATE messages SET revision=? WHERE id=?').run(++this.revision, row.id);
+        changed = true;
+      }
+      return changed;
+    });
+  }
+
+  history(id: string, after = 0) {
+    this.session(id);
+    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
+      LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND revision>? ORDER BY id`).all(id, after) as unknown as MessageRow[];
+    const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
+    const messages = rows.map(({msgKey, data, changes, ...fields}): Message => {
+      const m: Message = { ...fields, images: images.all(fields.id) as unknown as SavedImage[] };
+      if (changes) m.fileChanges = JSON.parse(changes);
+      else if (m.kind === 'tool' && m.label.startsWith('修改文件')) {
+        const files = patchFiles(m.body);
+        if (files.length) m.fileChanges = files;
+        else {
+          const chunks = m.body.split(/\n(?=[^+ @\-\n][^\n]*\n@@ )/u);
+          m.fileChanges = chunks.flatMap(chunk => {
+            const firstLine = chunk.indexOf('\n');
+            if (firstLine < 1 || !chunk.slice(firstLine+1).startsWith('@@ ')) return [];
+            return [{path:chunk.slice(0,firstLine),diff:chunk.slice(firstLine+1)}];
+          });
+        }
+      }
+      const parts = msgKey.split('/');
+      if (parts[0] === 'remote') m.originTurn = parts[1] === 'history' ? parts[2] : parts[1];
+      if (m.kind === 'assistant') m.itemId = msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
+      if (data) {
+        m.questions = JSON.parse(data);
+        const live = /^remote\/([^/]+)\/ai:/.exec(msgKey);
+        const imported = /^remote\/history\/([^/]+)\/ai:/.exec(msgKey);
+        if (live) m.originTurn = live[1];
+        if (imported) m.originNativeTurn = imported[1];
+      }
+      return m;
+    });
+    return { messages, revision: this.revision };
+  }
+
+  image(id: string) {
+    const row = this.db.prepare('SELECT mime,bytes FROM images WHERE id=?').get(id);
+    if (!row) throw new Error('图片不存在。');
+    return `data:${row.mime};base64,${Buffer.from(row.bytes as Uint8Array).toString('base64')}`;
+  }
+
+  close() { this.db.close(); }
+}

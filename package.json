@@ -1,23 +1,28 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",
-  "main": "src/desktop/main.mjs",
+  "main": "dist/desktop/main.mjs",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node --experimental-strip-types scripts/build.ts",
     "start": "npm run build && electron .",
-    "test": "node --test test/*.test.mjs",
-    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never",
-    "dist:mac": "npm run build && electron-builder --mac zip --x64 --arm64 --publish never",
-    "postinstall": "install-electron"
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "dist:service": "node --experimental-strip-types scripts/package-service-image.ts",
+    "dist:win": "npm run build -- --release && electron-builder --win zip --x64 --publish never",
+    "dist:mac": "npm run build -- --release && electron-builder --mac zip --x64 --arm64 --publish never",
+    "postinstall": "install-electron",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "electron": "43.8.13",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
@@ -25,7 +30,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "typescript": "~5.9.3"
   },
   "build": {
     "appId": "dev.maestro.workspace",
@@ -34,9 +40,10 @@
       "output": "release"
     },
     "files": [
-      "dist/**",
-      "src/desktop/**",
-      "src/core/**"
+      "dist/**"
+    ],
+    "extraResources": [
+      { "from": "release/service-images/${version}", "to": "service-images", "filter": ["*.tar.gz", "*.tar.gz.json"] }
     ],
     "win": {
       "target": "zip"

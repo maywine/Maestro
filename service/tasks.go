@@ -88,7 +88,7 @@ type server struct {
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", sv.worker)
+	cmd := exec.CommandContext(ctx, "node", "--experimental-strip-types", sv.worker)
 	data, err := json.Marshal(j)
 	if err != nil {
 		return nil, err
@@ -171,7 +171,7 @@ func (sv *server) mutate(method string, p params) error {
 		if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
 			return errors.New("项目或 Agent 与原会话不同")
 		}
-		if s.Turn != p.Turn {
+		if method != "withdraw" && s.Turn != p.Turn {
 			return errors.New("轮次已变化，请查看当前状态")
 		}
 		switch method {
@@ -185,22 +185,69 @@ func (sv *server) mutate(method string, p params) error {
 			if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
 				return errors.New("缺少消息")
 			}
-			s.Project = p.Project
-			s.Turn = p.Operation
-			s.NativeTurn = ""
-			s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
-			s.State = "connecting"
-			s.Outcome = ""
-			s.Requests = nil
-			if err := add(tx, &s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
+			var count int
+			if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
 				return err
 			}
-			if p.Preference != nil {
-				s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
+			if count > 0 {
+				return errors.New("请先继续或撤回已排队的消息")
 			}
-			next = job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, Model: s.Model, Effort: s.Effort}
-			next.Native = s.Native
-			next.Turn = s.Turn
+			next, err = prepareTurn(tx, &s, p)
+			if err != nil {
+				return err
+			}
+		case "enqueue":
+			if s.State == "unknown" || (s.Imported && !active(s.State) && !p.Confirmed) {
+				return errors.New("请先核对远端任务")
+			}
+			var images []json.RawMessage
+			if len(p.Message.Images) > 0 {
+				if err := json.Unmarshal(p.Message.Images, &images); err != nil {
+					return err
+				}
+			}
+			if strings.TrimSpace(p.Message.Text) == "" && len(images) == 0 {
+				return errors.New("缺少消息")
+			}
+			preview := []rune(p.Message.Text)
+			if len(preview) > 200 {
+				preview = append(preview[:200], '…')
+			}
+			if _, err := tx.Exec("INSERT INTO queued_messages VALUES(?,?,?,?,?)", s.ID, p.Operation, encoded, string(preview), len(images)); err != nil {
+				return err
+			}
+		case "withdraw":
+			result, err := tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", s.ID, p.Key)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return errors.New("此消息已开始或已撤回")
+			}
+		case "acknowledge":
+			if !p.Confirmed || s.State != "unknown" {
+				return errors.New("请先检查远端任务")
+			}
+			s.State = "idle"
+			s.Outcome = "checked"
+			if err := add(tx, &s, entry{Kind: "notice", Body: "已手动核对远端任务。"}); err != nil {
+				return err
+			}
+		case "resumeQueue":
+			if s.Imported && !p.Confirmed {
+				return errors.New("请先核对原生会话")
+			}
+			if s.State != "idle" && !(s.State == "unknown" && p.Confirmed) {
+				return errors.New("请先核对远端轮次")
+			}
+			if s.State == "unknown" {
+				s.State = "idle"
+			}
+			s.QueuePaused = false
 		case "steer":
 			if t == nil || s.Agent != "codex" || s.NativeTurn == "" || s.Compacting || (s.State != "running" && s.State != "waiting") {
 				return errors.New("此轮已结束或尚不能追加消息")
@@ -237,6 +284,10 @@ func (sv *server) mutate(method string, p params) error {
 			if t == nil || s.State == "stopping" {
 				return errors.New("本轮已经结束或正在停止")
 			}
+			if p.Key != "" && !slices.ContainsFunc(s.Requests, func(q question) bool { return q.Key == p.Key && q.Picker }) {
+				return errors.New("该选择已结束")
+			}
+			s.QueuePaused = true
 			s.State = "stopping"
 			s.Requests = nil
 			command = control{Type: "stop"}
@@ -254,11 +305,10 @@ func (sv *server) mutate(method string, p params) error {
 		return err
 	}
 	if next.Mode == "send" {
-		ctx, cancel := context.WithCancel(context.Background())
-		t = &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]message)}
-		sv.tasks[p.ID] = t
-		go sv.run(ctx, t, next)
-	} else {
+		sv.launch(next)
+	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" {
+		return sv.drainLocked(p.ID)
+	} else if method != "acknowledge" {
 		if method == "steer" {
 			t.steers[p.Operation] = p.Message
 		}
@@ -387,6 +437,9 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			}
 		}
 		s.Requests = nil
+		if s.Outcome != "completed" || s.State != "idle" {
+			s.QueuePaused = true
+		}
 		if e.Kind != "" {
 			if err := add(tx, s, e); err != nil {
 				return err
@@ -400,10 +453,12 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 	}
 	if lost != nil {
 		go sv.reconcile(*lost)
+	} else if err := sv.drainLocked(j.ID); err != nil {
+		log.Printf("处理排队消息: %v", err)
 	}
 }
 func (sv *server) exchange(ctx context.Context, t *task, j job) (packet, error) {
-	cmd := exec.CommandContext(ctx, "node", sv.worker)
+	cmd := exec.CommandContext(ctx, "node", "--experimental-strip-types", sv.worker)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return packet{}, err

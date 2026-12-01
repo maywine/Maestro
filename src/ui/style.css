@@ -277,3 +277,18 @@ form input.mono,form select.mono { font-size:13px; }
 .command-menu small { display:block; padding:5px 10px; }
 .composer:has(textarea[aria-controls]) .send-hint { visibility:hidden; }
 .command-menu .command-keys { border-top:1px solid var(--line); }
+
+.workspace-actions,.host-link,.activity-row {display:flex;align-items:center;gap:.5rem}
+.workspace-actions {padding:12px;flex-wrap:wrap}
+.host-group {margin-bottom:10px}
+.host-link {color:var(--muted,#aaa);background:none;border:0;font:inherit;font-size:12px;max-width:100%;overflow-wrap:anywhere}
+.host-detail dl {display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:8px 14px}
+.host-detail dd {margin:0;overflow-wrap:anywhere}
+.activity-row {justify-content:space-between;padding:8px 0}
+.activity-row span {min-width:0;overflow-wrap:anywhere}
+.activity-row small {display:block}
+.review-diff {overflow:auto;max-height:38vh;margin:12px 0;background:#181b24}
+.review-diff label {display:flex;align-items:baseline;gap:8px;margin:0;min-width:max-content}
+.review-diff pre {margin:0;font:13px/1.5 monospace;white-space:pre}
+.review-diff input {width:auto}.review-diff code {min-width:6ch;text-align:right}
+.review-diff .added {background:#203c36}.review-diff .removed {background:#453037}

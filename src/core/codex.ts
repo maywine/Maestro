@@ -1,0 +1,271 @@
+import { patchFiles } from './diffs.ts';
+import type { AgentContext, CodexItem, CodexTurn, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
+import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
+import type { CodexStatus, ImageData } from './types.ts';
+import { unsupported } from './rpc.ts';
+import { readGitBranch } from './ssh.ts';
+import { codexModels } from './models.ts';
+import { chooseInvocation, chooseItem, chooseModel, sessionCommand, splitInvocation } from './commands.ts';
+
+const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本次' }];
+
+export function activity(item: CodexItem): [string, string] | null {
+  switch (item.type) {
+    case 'contextCompaction': return ['压缩上下文', ''];
+    case 'commandExecution':
+      return ['执行命令', [item.command, item.aggregatedOutput].filter(Boolean).join('\n')];
+    case 'fileChange':
+      return ['修改文件', (item.changes || []).map(c => [c.path, c.diff].filter(Boolean).join('\n')).join('\n')];
+    case 'mcpToolCall': return ['调用工具', [item.server, item.tool].filter(Boolean).join(' / ')];
+    case 'dynamicToolCall': return ['调用工具', item.tool || ''];
+    case 'webSearch': return ['搜索', item.query || ''];
+    default: return null;
+  }
+}
+
+export async function initializeCodex(rpc: Rpc) {
+  const result = await rpc.request('initialize', { clientInfo: { name: 'maestro', title: 'Maestro', version: '0.2.1' }, capabilities: {} });
+  rpc.notify('initialized', {});
+  return result.userAgent?.match(/^[^/\s]+\/(\d[^\s]*)/)?.[1];
+}
+
+export function threadStatus(response: ThreadResponse, version?: string): CodexStatus {
+  const { thread } = response;
+  return {
+    model: response.model ?? thread.model,
+    effort: Object.hasOwn(response, 'reasoningEffort') ? response.reasoningEffort : thread.reasoningEffort,
+    cwd: response.cwd ?? thread.cwd,
+    branch: thread.gitInfo?.branch,
+    version,
+  };
+}
+
+function weeklyLimit(snapshot?: RateLimits) {
+  if (!snapshot || (snapshot.limitId && snapshot.limitId !== 'codex')) return;
+  const window = [snapshot.primary, snapshot.secondary].find(w => w?.windowDurationMins === 7 * 24 * 60);
+  if (window && Number.isFinite(window.usedPercent) && window.usedPercent >= 0 && window.usedPercent <= 100)
+    return { remaining: 100 - window.usedPercent, resetsAt: window.resetsAt };
+}
+
+export async function readWeeklyLimit(rpc: Rpc, timeout: number) {
+  const result = await rpc.request('account/rateLimits/read', {}, timeout);
+  return weeklyLimit(result.rateLimitsByLimitId?.codex ?? result.rateLimits);
+}
+
+type CodexInput =
+  | { type: 'text'; text: string; text_elements: never[] }
+  | { type: 'image'; url: string }
+  | { type: 'skill'; name: string; path: string };
+
+function userInput(text: string | undefined, images: ImageData[]) {
+  const input: CodexInput[] = images.map(img => ({ type: 'image' as const, url: `data:${img.mime};base64,${img.data}` }));
+  if (text) input.unshift({ type: 'text', text, text_elements: [] });
+  return input;
+}
+
+export async function codexSkills(rpc: Rpc, cwd: string) {
+  const { data } = await rpc.request('skills/list', { cwds: [cwd] });
+  return data.filter(group => data.length === 1 || group.cwd === cwd).flatMap(group => group.skills)
+    .filter(s => s.enabled && s.path);
+}
+
+async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; compact?: boolean; text?: string; skills?: Skill[]}> {
+  const { text } = ctx.message;
+  const command = sessionCommand(text);
+  if (command?.name === 'help')
+    return { note: '/model  选择模型\n/compact  压缩当前上下文\n/clear  打开空白会话\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
+  if (command?.name === 'compact') {
+    if (command.args) throw new Error('/compact 请单独发送。');
+    return ctx.session.nativeId ? { compact: true } : { note: '当前会话还没有可压缩的上下文。' };
+  }
+  if (command?.name === 'model') {
+    const models = await codexModels(rpc);
+    const model = await chooseModel(ctx, models, command.args, ctx.session.model || ctx.previousStatus?.model);
+    if (model == null) return { note: '已停止。' };
+    ctx.setModel(model);
+    return { note: '下轮使用模型 ' + model };
+  }
+  const skillCommand = command && ['skill', 'skills'].includes(command.name);
+  if (command && !skillCommand) throw new Error('此 Codex 命令尚未接入。输入 / 查看可用命令。');
+  const mentions = new Set(Array.from(text.matchAll(/(?:^|[\s(（，,])\$([\p{L}\p{N}_:-]+(?:\.[\p{L}\p{N}_:-]+)*)/gu), m => m[1]));
+  if (!skillCommand && !mentions.size) return { text };
+  const skills = await codexSkills(rpc, ctx.project.cwd);
+  if (skillCommand) {
+    const { name, task } = splitInvocation(command.args);
+    const selection = await chooseInvocation(ctx, skills, name, task, '$', '选择 Codex 技能');
+    return selection ? { text: selection.text, skills: [selection.picked] } : { note: '已停止。' };
+  }
+  const selected = [];
+  for (const name of mentions) {
+    if (!skills.some(s => s.name === name)) continue;
+    const skill = await chooseItem(ctx, skills, name, '$', '选择同名技能');
+    if (!skill) return { note: '已停止。' };
+    selected.push(skill);
+  }
+  return { text, skills: selected };
+}
+
+export async function runCodex(ctx: AgentContext) {
+  let threadId: string, turnId: string, accepting = false;
+  let status: CodexStatus, weeklyRevision = 0;
+  const earlyUsage = new Map<string, TokenUsage>();
+  function updateStatus(patch: Partial<CodexStatus>) {
+    const next = { ...status, ...patch };
+    if (JSON.stringify(next) !== JSON.stringify(status)) ctx.codexStatus(next);
+    status = next;
+  }
+  function updateUsage(usage: TokenUsage) {
+    const tokens = usage?.last?.totalTokens, window = usage?.modelContextWindow;
+    if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0)
+      updateStatus({ context: { tokens, window: typeof window === 'number' && Number.isSafeInteger(window) && window > 0 ? window : undefined } });
+  }
+  let completed!: (turn: CodexTurn) => void, compactStarted: ((id: string) => void) | null;
+  const completion = new Promise<CodexTurn>(resolve => { completed = resolve; });
+  const earlyCompletions = new Map<string, CodexTurn>();
+  const commands = new Map<string, string>();
+  const detailsByItem = new Map<string, string>();
+  const notify: NotificationHandler = (...[method, p]) => {
+    if (method === 'account/rateLimits/updated' && accepting) {
+      const weekly = weeklyLimit(p.rateLimits);
+      if (weekly) { weeklyRevision++; updateStatus({ weekly }); }
+      return;
+    }
+    if (!accepting || p.threadId !== threadId || (turnId && p.turnId && p.turnId !== turnId)) return;
+    if (method === 'turn/started' && compactStarted) {
+      compactStarted(p.turn.id);
+    } else if (method === 'thread/tokenUsage/updated') {
+      if (turnId) updateUsage(p.tokenUsage);
+      else earlyUsage.set(p.turnId, p.tokenUsage);
+    } else if (method === 'thread/settings/updated') {
+      const { model, effort, cwd } = p.threadSettings;
+      updateStatus({ model, effort, cwd, branch: cwd === status.cwd ? status.branch : undefined,
+        context: model === status.model ? status.context : undefined });
+    } else if (method === 'model/rerouted') {
+      updateStatus({ model: p.toModel, context: undefined });
+    } else if (method === 'turn/diff/updated') {
+      ctx.entry({key:'turn-diff',kind:'tool',label:'本轮累计变更',body:p.diff,fileChanges:patchFiles(p.diff)});
+    } else if (method === 'turn/completed') {
+      if (!turnId) earlyCompletions.set(p.turn.id, p.turn);
+      else if (p.turn.id === turnId) completed(p.turn);
+    } else if (method === 'error' && p.willRetry) {
+      ctx.entry({ key: 'retry', kind: 'notice', body: 'Codex 正在重试。' + (p.error?.message || '') });
+    } else if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
+      ctx.entry({ key: 'ai:' + p.itemId, kind: 'assistant', body: p.delta, append: true });
+    } else if (method === 'item/commandExecution/outputDelta') {
+      const key = 'tool:' + p.itemId;
+      commands.set(key, (commands.get(key) || '') + p.delta);
+      ctx.entry({ key, kind: 'tool', label: '执行命令 · 运行中', body: p.delta, append: true });
+    } else if (method === 'item/started' || method === 'item/completed') {
+      const item = p.item;
+      const done = method === 'item/completed';
+      if (item.type === 'agentMessage' || item.type === 'plan') {
+        if (done && (item.text || item.questions?.length)) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text || '', questions: item.questions || undefined });
+        return;
+      }
+      const desc = activity(item);
+      if (!desc) return;
+      const key = 'tool:' + item.id;
+      const failed = item.status === 'failed' || item.status === 'declined';
+      const status = done ? (failed ? '未完成' : '已结束') : '运行中';
+      const output = item.type === 'commandExecution' && !item.aggregatedOutput ? commands.get(key) : '';
+      ctx.entry({ key, kind: 'tool', fileChanges: item.type === 'fileChange' && done && !failed ? item.changes : undefined, label: desc[0] + ' · ' + status, body: [desc[1], output].filter(Boolean).join('\n') });
+      if (done) { commands.delete(key); detailsByItem.delete(item.id); }
+      else detailsByItem.set(item.id, desc[1]);
+    }
+  };
+
+  const request: RequestHandler = async (...[method, p, id]) => {
+    if (!accepting || p.threadId !== threadId) throw unsupported(method);
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'item/permissions/requestApproval') {
+      const grant = method === 'item/permissions/requestApproval';
+      const details = [p.command || detailsByItem.get(p.itemId), p.cwd, p.grantRoot, p.reason, grant && JSON.stringify(p.permissions, null, 2)].filter(Boolean).join('\n');
+      const answer = await ctx.ask(id, { title: 'Codex 请求操作权限', details, options: choices });
+      if (grant) return { permissions: answer === 'yes' ? p.permissions : {}, scope: 'turn' };
+      return { decision: answer === 'yes' ? 'accept' : 'decline' };
+    }
+    if (method === 'item/tool/requestUserInput') {
+      const answers: Record<string, {answers: string[]}> = {};
+      for (const question of p.questions) {
+        const answer = await ctx.ask(id, { title: question.header || 'Codex 提问', details: question.question,
+          options: (question.options || []).map(o => ({ id: o.label, label: o.label, description: o.description })),
+          freeText: question.isOther || !question.options?.length });
+        answers[question.id] = { answers: answer == null ? [] : [answer] };
+      }
+      return { answers };
+    }
+    throw unsupported(method);
+  };
+
+  const rpc = ctx.connect(notify, request);
+  const version = await initializeCodex(rpc);
+  const invocation = await codexInput(ctx, rpc);
+  if (invocation.note) return invocation.note;
+  const settings: {cwd: string; model?: string; config?: {model_reasoning_effort: string}} = { cwd: ctx.project.cwd, model: ctx.session.model || undefined };
+  if (ctx.session.effort) settings.config = { model_reasoning_effort: ctx.session.effort };
+  let thread;
+  if (ctx.session.nativeId) {
+    try {
+      thread = await rpc.request('thread/resume', { threadId: ctx.session.nativeId, ...settings, excludeTurns: true });
+    } catch (error) {
+      throw new Error('无法恢复 Codex 会话。' + (error instanceof Error ? error.message : String(error)) + '。请检查开发机账号和历史，或新建会话。');
+    }
+  } else {
+    thread = await rpc.request('thread/start', { ...settings, ephemeral: false });
+  }
+  threadId = thread.thread.id;
+  await ctx.ready(threadId);
+  const initial = threadStatus(thread, version);
+  updateStatus({ ...initial, context: initial.model && initial.model === ctx.previousStatus?.model ? ctx.previousStatus.context : undefined });
+  accepting = true;
+  if (!initial.branch && initial.cwd === ctx.project.cwd) {
+    readGitBranch(ctx.project).then(branch => {
+      if (accepting && branch && status.cwd === initial.cwd) updateStatus({ branch });
+    }).catch(() => {});
+  }
+  const revision = weeklyRevision;
+  readWeeklyLimit(rpc, 0).then(weekly => {
+    if (weekly && weeklyRevision === revision) updateStatus({ weekly });
+  }).catch(() => {});
+  if (invocation.compact) {
+    const started = new Promise<string>(resolve => { compactStarted = resolve; });
+    let timer;
+    try {
+      await rpc.request('thread/compact/start', { threadId });
+      turnId = await Promise.race([started, rpc.closed.then(err => { throw err; }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Codex 尚未确认压缩轮次，请检查原生会话。')), 45000); })]);
+    } finally { clearTimeout(timer); compactStarted = null; }
+  } else {
+    const input = userInput(invocation.text, ctx.message.images);
+    for (const { name, path } of invocation.skills || []) input.push({ type: 'skill', name, path });
+    const response = await rpc.request('turn/start', { threadId, input, effort: ctx.session.effort || undefined });
+    turnId = response.turn.id;
+  }
+  if (earlyUsage.has(turnId)) updateUsage(earlyUsage.get(turnId)!);
+  earlyUsage.clear();
+  if (!invocation.compact) ctx.setSteer(async (expectedTurnId, operation, message) => {
+    if (!accepting || expectedTurnId !== turnId) throw new Error('轮次已变化。');
+    let timer;
+    try {
+      const result = await Promise.race([
+        rpc.request('turn/steer', { threadId, expectedTurnId, clientUserMessageId: operation, input: userInput(message.text, message.images) }, 0),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('请核对原会话中的追加消息。')), 15000); }),
+      ]);
+      if (result.turnId !== expectedTurnId) throw new Error('回执轮次不匹配。');
+    } finally { clearTimeout(timer); }
+  });
+  ctx.started(turnId);
+  ctx.setInterrupt(() => rpc.request('turn/interrupt', { threadId, turnId }, 5000));
+  const turn = earlyCompletions.get(turnId) || await Promise.race([
+    completion, rpc.closed.then(err => { throw err; }),
+  ]);
+  accepting = false;
+  if (turn.status === 'failed') {
+    const reason = turn.error?.message || 'Codex 执行失败。';
+    if (/workspace routing discovery failed/i.test(reason)) {
+      throw new Error('Codex 工作区路由查询失败。请检查开发机访问模型服务的网络和代理。' + reason);
+    }
+    throw new Error(reason);
+  }
+  if (turn.status === 'interrupted') return '已停止。';
+  if (invocation.compact) return '上下文压缩完成。';
+}

@@ -5,6 +5,7 @@ GOFMT="$(go env GOROOT)/bin/gofmt"
 test -z "$("$GOFMT" -l service)"
 go vet ./...
 go test ./...
+npm run typecheck
 npm run build
 npm test
 python3 - <<'PY'

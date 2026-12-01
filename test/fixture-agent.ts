@@ -1,0 +1,320 @@
+import type { CodexTurn } from '../src/core/protocol.ts';
+import { createInterface } from 'node:readline';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const agent = args.includes('acp') ? 'agy' : 'codex';
+const cwd = process.cwd();
+if (args.includes('--version')) {process.stdout.write('fixture 1.2.3\n');process.exit(0);}
+if (args.includes('models')) {
+  appendFileSync(join(cwd, '.catalog-reads'), 'agy\n');
+  process.stdout.write('fixture-model\tFixture\nsecond-model-low\tSecond (Low)\nsecond-model-high\tSecond (High)\n');
+  process.exit(0);
+}
+const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id + '.json');
+const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
+let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
+let timer: NodeJS.Timeout | undefined;
+let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string};
+type InputBlock = {type: string; text?: string; url?: string; data?: string; mimeType?: string; name?: string; path?: string};
+let model = 'fixture-model';
+let effort = 'medium';
+const configOptions = () => [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
+  options: ['fixture-model', 'second-model'].map(value => ({ value, name: value })) },
+  { id: 'thinking', type: 'select', category: 'thought_level', currentValue: effort,
+    options: ['low', 'high'].map(value => ({ value, name: value })) }];
+const event = (method: string, params: object) => send({ method, params });
+const update = (u: object) => event('session/update', { sessionId: nativeId, update: u });
+const codex = (method: string, fields: object) => event(method, { threadId: nativeId, turnId: turn, ...fields });
+function persist() {
+  writeFileSync(record(nativeId), JSON.stringify(history));
+}
+function finish(stopped = false) {
+  clearTimeout(timer);
+  let body = (resumed ? '续聊' : '首轮') + '完成';
+  if (text === '延迟' || text === '离线审批') body = 'B';
+  if (text === 'pwd') body = cwd;
+  if (text.startsWith('记住 ')) body = history.value = text.slice(3);
+  if (text === '取回') body = history.value ?? '';
+  const t = history.turns.at(-1)!;
+  t.status = stopped ? 'interrupted' : 'completed';
+  if (!stopped) t.items.push({ type: 'agentMessage', id: 'ai', text: body });
+  persist();
+  if (agent === 'agy') {
+    if (!stopped)
+      update({
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'ai',
+        content: { type: 'text', text: body },
+      });
+    send({ id: promptId, result: { stopReason: stopped ? 'cancelled' : 'end_turn' } });
+  } else {
+    if (!stopped) {
+      codex('item/agentMessage/delta', { itemId: 'ai', delta: body });
+      codex('item/completed', { item: { type: 'agentMessage', id: 'ai', text: body } });
+    }
+    codex('turn/completed', { turn: { id: turn, status: t.status } });
+  }
+}
+function ask() {
+  if (agent === 'agy')
+    send({
+      method: 'session/request_permission',
+      id: 92,
+      params: {
+        sessionId: nativeId,
+        toolCall: { title: '允许读取？', rawInput: { command: 'pwd' } },
+        options: [
+          { optionId: 'allow', name: '允许本次' },
+          { optionId: 'deny', name: '拒绝' },
+        ],
+      },
+    });
+  else
+    send({
+      method: 'item/commandExecution/requestApproval',
+      id: 92,
+      params: { threadId: nativeId, turnId: turn, command: 'pwd' },
+    });
+}
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params: p, result: answer } = JSON.parse(line);
+  const reply = (result: unknown) => send({ id, result });
+  const error = (message: string) => send({ id, error: { code: -32602, message } });
+  if (method === 'initialize') {
+    reply(
+      agent === 'agy'
+        ? {
+            protocolVersion: 1,
+            agentCapabilities: {
+              promptCapabilities: { image: true },
+              loadSession: true,
+              sessionCapabilities: { list: {}, ...(args.includes('load') ? {} : { resume: {} }) },
+            },
+          }
+        : { userAgent: 'maestro/1.2.3 (fixture)' },
+    );
+  } else if (method === 'initialized') continue;
+  else if (method === 'thread/list' || method === 'session/list') {
+    if (method === 'session/list' && !p.cursor) {
+      reply({
+        sessions: [{ sessionId: 'another-session', cwd: join(cwd, 'other-project'), title: '其他项目' }],
+        nextCursor: 'current-directory',
+      });
+      continue;
+    }
+    const rows = readdirSync(cwd)
+      .filter((n) => n.startsWith('.maestro-fixture-' + agent + '-') && n.endsWith('.json'))
+      .map((n) => JSON.parse(readFileSync(join(cwd, n), 'utf8')));
+    reply(
+      agent === 'agy'
+        ? {
+            sessions: rows.map((h) => ({
+              cwd,
+              sessionId: h.id,
+              title: h.name,
+              updatedAt: new Date().toISOString(),
+            })),
+          }
+        : { data: rows.map((h) => ({ id: h.id, cwd, name: h.name, updatedAt: Date.now() / 1000 })) },
+    );
+  } else if (method === 'model/list') {
+    if (!p.cursor) appendFileSync(join(cwd, '.catalog-reads'), 'codex\n');
+    reply({ data: [{ model: p.cursor ? 'second-model' : model, displayName: p.cursor ? 'Second' : 'First',
+      supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
+      defaultReasoningEffort: p.cursor ? 'low' : null }], nextCursor: p.cursor ? null : 'next' });
+  } else if (method === 'skills/list') {
+    reply({ data: [{ cwd, skills: [{ name: 'demo', enabled: true, path: join(cwd, 'SKILL.md') }, { name: 'hidden', enabled: false, path: '/disabled' }] }] });
+  } else if (method === 'session/set_config_option') {
+    if (p.sessionId !== nativeId || !['agent-model', 'thinking'].includes(p.configId)) { error('invalid model settings'); continue; }
+    if (p.configId === 'thinking') effort = p.value;
+    else model = p.value;
+    reply({ configOptions: configOptions() });
+  } else if (method === 'account/rateLimits/read') {
+    reply({ rateLimits: { limitId: 'codex', secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 1900000000 } } });
+  } else if (method === 'thread/read') {
+    if (!existsSync(record(p.threadId))) {
+      error('原生历史不存在');
+      continue;
+    }
+    reply({ thread: JSON.parse(readFileSync(record(p.threadId), 'utf8')) });
+  } else if (
+    ['session/new', 'session/load', 'session/resume', 'thread/start', 'thread/resume'].includes(method)
+  ) {
+    if (p.cwd !== cwd) {
+      error('wrong working directory');
+      continue;
+    }
+    resumed = !['session/new', 'thread/start'].includes(method);
+    nativeId = p.sessionId || p.threadId || randomUUID();
+    if (resumed && !existsSync(record(nativeId))) {
+      error('原生历史不存在');
+      continue;
+    }
+    history = resumed
+      ? JSON.parse(readFileSync(record(nativeId), 'utf8'))
+      : { id: nativeId, cwd, name: '终端会话', turns: [] };
+    persist();
+    if (method === 'session/new' && existsSync(join(cwd, '.delay-command-catalog'))) {
+      writeFileSync(join(cwd, '.opening-session'), nativeId);
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    if (method === 'session/load')
+      for (const t of history.turns)
+        for (const item of t.items) {
+          const user = item.type === 'userMessage';
+          update({
+            sessionUpdate: user ? 'user_message_chunk' : 'agent_message_chunk',
+            messageId: t.id + item.id,
+            content: { type: 'text', text: user ? item.content?.[0].text : item.text },
+          });
+        }
+    if (agent === 'agy') {
+      const availableCommands = [{ name: 'demo', description: 'Demo' }];
+      if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
+      update({ sessionUpdate: 'available_commands_update', availableCommands });
+    }
+    model = p.model ?? model;
+    effort = p.config?.model_reasoning_effort ?? effort;
+    reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, reasoningEffort: 'medium',
+      thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
+  } else if (method === 'thread/compact/start') {
+    if (nativeId !== p.threadId || !resumed) { error('wrong thread for compact'); continue; }
+    turn = randomUUID();
+    history.turns.push({ id: turn, status: 'inProgress', items: [{ id: 'compact', type: 'contextCompaction' }] });
+    persist();
+    codex('turn/started', { turn: { id: turn } });
+    reply({});
+    timer = setTimeout(() => {
+      history.turns.at(-1)!.status = 'completed';
+      persist();
+      codex('item/completed', { item: { id: 'compact', type: 'contextCompaction' } });
+      codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+    }, 350);
+  } else if (method === 'turn/start' || method === 'session/prompt') {
+    if ((p.sessionId || p.threadId) !== nativeId) {
+      error('wrong prompt session');
+      continue;
+    }
+    const parts: InputBlock[] = p.input || p.prompt;
+    text = parts.find((v) => v.type === 'text')?.text || '';
+    if (text === 'check parameters' && (model !== 'second-model' || effort !== 'high' || (agent === 'codex' && p.effort !== 'high'))) {
+      error('incorrect native model or reasoning effort'); continue;
+    }
+    if (text === '$demo check' || text === '/demo check' || text.startsWith('please use $demo')) {
+      const skills = parts.filter(v => v.type === 'skill');
+      if (model !== 'second-model' || (agent === 'codex' && (skills.length !== 1 || skills[0].name !== 'demo' || skills[0].path !== join(cwd, 'SKILL.md')))) {
+        error('missing native model or skill');
+        continue;
+      }
+    }
+    if (!text || text.includes('图片')) {
+      const img = parts.find((v) => v.type === 'image');
+      if (
+        !(agent === 'agy'
+          ? img?.mimeType === 'image/png' && img.data
+          : img?.url?.startsWith('data:image/png;base64,'))
+      ) {
+        error('missing native image block');
+        continue;
+      }
+    }
+    if (text.includes('断线')) {
+      process.stderr.write('测试连接中断\n');
+      process.exit(1);
+    }
+    turn = randomUUID();
+    promptId = id;
+    history.turns.push({
+      id: turn,
+      status: 'inProgress',
+      items: [{ type: 'userMessage', id: 'user', content: [{ type: 'text', text }] }],
+    });
+    persist();
+    appendFileSync(join(cwd, '.maestro-fixture-starts'), nativeId + '\n');
+    if (agent === 'codex') reply({ turn: { id: turn } });
+    if (agent === 'codex' && text === '底栏') {
+      codex('thread/settings/updated', { threadSettings: { model: 'fixture-model', effort: 'high', cwd } });
+      codex('model/rerouted', { toModel: 'routed-model' });
+      const tokenUsage = { last: { totalTokens: 21000 }, total: { totalTokens: 999000 }, modelContextWindow: 120000 };
+      codex('thread/tokenUsage/updated', { tokenUsage });
+      for (const scope of [{ threadId: 'other-thread' }, { turnId: 'other-turn' }])
+        codex('thread/tokenUsage/updated', { ...scope, tokenUsage: { ...tokenUsage, last: { totalTokens: 1 } } });
+      for (const [limitId, windowDurationMins, usedPercent] of [['codex', 10080, 23], ['other', 10080, 88], ['codex', 300, 75]])
+        event('account/rateLimits/updated', { rateLimits: { limitId, primary: { windowDurationMins, usedPercent, resetsAt: 1900000000 } } });
+    }
+    if (agent === 'codex' && text === '路由重试') {
+      for (const message of ['连接重试 1', '连接重试 2']) codex('error', { error: { message }, willRetry: true });
+      const failed = { id: turn, status: 'failed', error: { message: 'workspace routing discovery failed' } };
+      Object.assign(history.turns.at(-1)!, failed);
+      persist();
+      codex('turn/completed', { turn: failed });
+      continue;
+    }
+    if (text === '异步选择') {
+      const item = { type: 'agentMessage', id: 'call_choices', delivery: 'async', text: '如何测试？\n- 跳过\n- 启用',
+        questions: [{ title: '如何测试？', options: ['跳过', '启用'] }] };
+      history.turns.at(-1)!.items.push(item);
+      persist();
+      codex('item/completed', { item });
+      continue;
+    }
+    if (text === '审阅变更') {
+      if (agent === 'agy') update({sessionUpdate:'tool_call',toolCallId:'edit',status:'completed',content:[{type:'diff',path:'demo.txt',oldText:'first\nbase\n',newText:'first\nchanged\n'}]});
+      else {
+        const diff='@@ -2 +2 @@\n-base\n+changed';
+        const item={type:'fileChange',id:'edit',status:'completed',changes:[{path:'demo.txt',diff}]};
+        history.turns.at(-1)!.items.push(item);
+        codex('item/completed',{item});
+        codex('turn/diff/updated',{diff:'diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n'+diff});
+      }
+    }
+    if (text === '等待') continue;
+    if (agent === 'agy') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'tool', title: '读取文件', status: 'in_progress' });
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tool',
+        status: 'completed',
+        rawInput: { command: 'pwd' },
+      });
+    } else {
+      codex('item/started', { item: { type: 'commandExecution', id: 'tool', command: 'pwd' } });
+      codex('item/commandExecution/outputDelta', { itemId: 'tool', delta: cwd });
+      codex('item/completed', {
+        item: {
+          type: 'commandExecution',
+          id: 'tool',
+          command: 'pwd',
+          aggregatedOutput: cwd,
+          status: 'completed',
+        },
+      });
+    }
+    if (text === '延迟' || text === '离线审批') {
+      if (agent === 'agy')
+        update({
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'first',
+          content: { type: 'text', text: 'A' },
+        });
+      else codex('item/completed', { item: { type: 'agentMessage', id: 'first', text: 'A' } });
+      timer = setTimeout(text === '延迟' ? finish : ask, 1800);
+    } else if (text.includes('审批')) ask();
+    else finish();
+  } else if (method === 'turn/steer') {
+    if (!turn || p.expectedTurnId !== turn || p.threadId !== nativeId || !p.clientUserMessageId) { error('wrong active turn'); continue; }
+    if (p.input[0]?.text === '拒绝追加') { error('turn not steerable'); continue; }
+    appendFileSync(join(cwd, '.maestro-fixture-steers'), JSON.stringify(p) + '\n');
+    history.turns.at(-1)!.items.push({ type: 'userMessage', id: p.clientUserMessageId, content: p.input });
+    persist();
+    reply({ turnId: turn });
+  } else if (!method && id === 92)
+    finish(!(answer?.decision === 'accept' || answer?.outcome?.optionId === 'allow'));
+  else if (method === 'turn/interrupt' || method === 'session/cancel') {
+    if (id != null) reply({});
+    finish(true);
+  } else if (id != null) error('unexpected method ' + method);
+}

@@ -186,6 +186,7 @@ func (sv *server) reconcile(s session) {
 		reason += "\n" + err.Error()
 	}
 	err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
+		current.QueuePaused = true
 		current.State = "unknown"
 		current.Outcome = "unknown"
 		if s.Agent == "codex" && s.NativeTurn != "" {

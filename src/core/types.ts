@@ -1,0 +1,192 @@
+export type Agent = 'codex' | 'agy';
+export type SessionState =
+  'idle' | 'connecting' | 'running' | 'waiting' | 'stopping' | 'recovering' | 'unknown';
+
+export interface ProjectInput {
+  name: string;
+  target: string;
+  cwd: string;
+  codexBin?: string;
+  agyBin?: string;
+}
+export type AgentProject = Required<ProjectInput>;
+export interface Project extends AgentProject {
+  id: string;
+}
+export interface ImageData {
+  name: string;
+  mime: string;
+  data: string;
+}
+export interface SavedImage {
+  id: string;
+  name: string;
+  mime: string;
+}
+export interface MessageInput {
+  text?: string;
+  images?: ImageData[];
+}
+export interface Option {
+  id: string;
+  label: string;
+  description?: string;
+}
+export interface Model extends Option {
+  efforts: string[];
+  defaultEffort?: string | null;
+  isDefault?: boolean;
+}
+export interface Command {
+  name: string;
+  description?: string;
+  shortDescription?: string;
+  path?: string;
+}
+export interface ModelPreference {
+  model: string;
+  effort: string;
+}
+export interface Question {
+  title: string;
+  options?: string[];
+}
+export interface AgentRequest {
+  key: string;
+  title: string;
+  options: Option[];
+  picker?: boolean;
+  freeText?: boolean;
+  details?: string;
+}
+export interface CodexStatus {
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  branch?: string;
+  version?: string;
+  context?: { tokens: number; window?: number };
+  weekly?: { remaining: number; resetsAt?: number };
+}
+export interface StoredSession {
+  id: string;
+  projectId: string;
+  agent: Agent;
+  title: string;
+  nativeId: string | null;
+  updatedAt: number;
+  busy: number;
+}
+export interface Worktree {
+  id: string;
+  projectId: string;
+  cwd: string;
+  branch: string;
+}
+export interface FileChange {
+  path: string;
+  diff?: string;
+  oldText?: string;
+  newText?: string;
+}
+export interface InboxItem {
+  sessionId: string;
+  anchor: string;
+  title: string;
+}
+export interface HostActivity {
+  id: string;
+  agent: string;
+  cwd: string;
+  state: string;
+  request: string;
+  queued: number;
+}
+export interface TurnState {
+  queue?: {id: string; text: string; images: number}[];
+  queuePaused?: boolean;
+  state: SessionState;
+  outcome?: string;
+  turn?: string;
+  nativeTurn?: string;
+  compacting?: boolean;
+  requests: AgentRequest[];
+  imported?: boolean;
+  codexStatus?: CodexStatus;
+  model?: string;
+  effort?: string;
+}
+export interface Session extends StoredSession, TurnState {
+  worktree?: Worktree;
+  pending: boolean;
+  offline: string;
+  deletionBlock: string;
+}
+export interface WorkspaceIndex {
+  hosts: string[];
+  inbox: InboxItem[];
+  worktrees: Worktree[];
+  projects: Project[];
+  sessions: Session[];
+  deletedDrafts: string[];
+}
+export interface SessionLocation {
+  projectId: string;
+  id: string;
+}
+export interface HistoryItem {
+  agent: Agent;
+  nativeId: string;
+  title: string;
+  updatedAt?: number | null;
+}
+export interface HistoryPage {
+  sessions: HistoryItem[];
+  cursor: string | null;
+}
+export interface DirectoryListing {
+  path: string;
+  parent: string;
+  directories: string[];
+}
+export type Probe = Record<Agent, boolean>;
+
+export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
+export interface Entry {
+  key?: string;
+  kind: MessageKind | 'state';
+  body?: string;
+  label?: string;
+  time?: number;
+  append?: boolean;
+  images?: ImageData[];
+  questions?: Question[];
+  fileChanges?: FileChange[];
+}
+export interface Message {
+  id: number;
+  kind: MessageKind;
+  body: string;
+  label: string;
+  time: number;
+  images: SavedImage[];
+  itemId?: string;
+  questions?: Question[];
+  fileChanges?: FileChange[];
+  originTurn?: string;
+  originNativeTurn?: string;
+}
+export interface SyncPage {
+  session: TurnState & { seq: number; nativeId?: string; project?: Omit<AgentProject, 'target'>; agent?: Agent };
+  events: { seq: number; entry: Entry & { key: string; body: string; time: number } }[];
+}
+export interface QuestionHistory {
+  itemId: string;
+  questions: Question[];
+}
+export interface SendInput extends MessageInput {
+  id: string;
+  confirmed?: boolean;
+  steerTurn?: string;
+  expectedTurn?: string;
+}
