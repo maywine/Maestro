@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, normalize, resolve } from 'node:path';
 import { extractFile } from '@electron/asar';
 
 const [file, target, arch, version] = process.argv.slice(2);
@@ -27,7 +27,7 @@ try {
   const asar = join(resources, 'app.asar');
   const application = JSON.parse(extractFile(asar, 'package.json').toString());
   assert.equal(application.version, version);
-  assert.ok(extractFile(asar, application.main).length);
+  assert.ok(extractFile(asar, normalize(application.main)).length);
   if (mac) {
     assert.equal(execFileSync('/usr/bin/lipo', ['-archs', executable], { encoding: 'utf8' }).trim(), arch);
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(destination, 'Maestro.app')]);

@@ -53,7 +53,7 @@ jobs:
             runner: windows-2022
           - target: mac
             arch: arm64
-            runner: macos-15
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -62,19 +62,24 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Package and verify the desktop download
+      - name: Package the desktop download
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
         run: |
-          version=$(node -p 'require("./package.json").version')
-          test "$GITHUB_REF_NAME" = "v$version"
+          node -e 'if (process.env.GITHUB_REF_NAME !== "v" + require("./package.json").version) process.exit(1)'
           if [ "$TARGET" = mac ]; then
             npm run dist:mac -- --config.mac.identity=-
           else
             npm run dist:win
           fi
+      - name: Verify the extracted desktop download
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
           archive="release/Maestro-$version-$TARGET-$ARCH.zip"
           node --experimental-strip-types scripts/ci/check-desktop-package.ts "$archive" "$TARGET" "$ARCH" "$version"
           mkdir out
