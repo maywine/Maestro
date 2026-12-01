@@ -203,7 +203,8 @@ interface HistoryTitle {
 export interface RpcResults {
   hello: string;
   version: string;
-  diagnostics: {user: string; home: string; codex: string; agy: string; gh: string; ghUser: string; ghConfig: string; ghSource: string};
+  agentDiagnostics: {user: string; home: string; codex: string; agy: string};
+  diagnostics: RpcResults['agentDiagnostics'];
   enqueue: unknown;
   acknowledge: unknown;
   withdraw: unknown;

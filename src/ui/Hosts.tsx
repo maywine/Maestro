@@ -103,12 +103,6 @@ function HostDetails({
                 <dd>{agent.codex || '未找到'}</dd>
                 <dt>agy CLI</dt>
                 <dd>{agent.agy || '未找到'}</dd>
-                <dt>GitHub CLI</dt>
-                <dd>
-                  {agent.gh || '未找到'} · {agent.ghUser}
-                  <br />
-                  {agent.ghConfig} · {agent.ghSource}
-                </dd>
               </>
             )}
             {probe && (
@@ -121,7 +115,7 @@ function HostDetails({
             )}
           </dl>
           {status.service?.basicDiagnostics && (
-            <p className="field-note">已连接旧版服务。选择「全部空闲后升级」后，可查看 CLI 版本和 GitHub 登录账号。</p>
+            <p className="field-note">已连接旧版服务。选择「全部空闲后升级」后，可查看 Codex 和 agy 的路径与版本。</p>
           )}
           <ErrorLine>{status.error}</ErrorLine>
           <ErrorLine>{status.service?.diagnosticError}</ErrorLine>

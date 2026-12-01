@@ -49,7 +49,9 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 			receipt["error"], err = sv.steerResult(ctx, p.Operation)
 		}
 		return receipt, err
-	case "list", "probe", "models", "questionHistory", "diagnostics":
+	case "agentDiagnostics", "diagnostics":
+		return sv.inspect(ctx, job{params: p, Mode: "diagnostics"})
+	case "list", "probe", "models", "questionHistory":
 		return sv.inspect(ctx, job{params: p, Mode: method})
 	case "commands":
 		return sv.commandCatalog(ctx, p)

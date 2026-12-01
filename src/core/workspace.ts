@@ -39,7 +39,7 @@ async function optionalHostRequest<T>(request: Promise<T>): Promise<T | undefine
 async function readHostService(rpc: Connection, project: ProjectInput) {
   const [version, diagnostics] = await Promise.allSettled([
     optionalHostRequest(rpc.request('version', {})),
-    optionalHostRequest(rpc.request('diagnostics', { project }, 45000)),
+    optionalHostRequest(rpc.request('agentDiagnostics', { project }, 45000)),
   ]);
   const basicDiagnostics = diagnostics.status === 'fulfilled' && diagnostics.value === undefined;
   const errors = [version, diagnostics].flatMap(result => result.status === 'rejected'

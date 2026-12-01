@@ -99,14 +99,9 @@ for bin do
   version=
   if test -n "$path"; then version=$(timeout 8 "$path" --version 2>/dev/null | head -1); fi
   printf '%s\\000' "$path $version"
-done
-config_dir="$GH_CONFIG_DIR"
-if test -z "$config_dir"; then config_dir="$XDG_CONFIG_HOME"; if test -z "$config_dir"; then config_dir="$HOME/.config"; fi; config_dir="$config_dir/gh"; fi
-if test -n "$GH_TOKEN"; then auth=GH_TOKEN; elif test -n "$GITHUB_TOKEN"; then auth=GITHUB_TOKEN; else auth="gh 配置"; fi
-printf '%s\\000%s\\000' "$config_dir" "$auth"
-gh api --hostname github.com user --jq .login 2>/dev/null || printf '无法验证登录'`;
-  const r = execute('ssh', sshArgs(project,script,[project.codexBin, project.agyBin,'gh']), {timeout: 35000, windowsHide: true});
+done`;
+  const r = execute('ssh', sshArgs(project,script,[project.codexBin, project.agyBin]), {timeout: 35000, windowsHide: true});
   r.child.stdin!.on('error', () => {}); r.child.stdin!.end();
-  const [user,home,codex,agy,gh,ghConfig,ghSource,ghUser] = (await r).stdout.split('\0').map(s => s.trim());
-  return {user,home,codex,agy,gh,ghUser,ghConfig,ghSource};
+  const [user, home, codex, agy] = (await r).stdout.split('\0').map(s => s.trim());
+  return {user, home, codex, agy};
 }

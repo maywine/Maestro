@@ -101,7 +101,7 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
       }
       assert.equal(params.project?.cwd, project.cwd);
       assert.equal(params.project.codexBin, project.codexBin);
-      if (method === 'diagnostics') {
+      if (method === 'agentDiagnostics') {
         if (diagnosticError) throw diagnosticError;
         return {user:'fixture'};
       }

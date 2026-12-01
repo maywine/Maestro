@@ -29,7 +29,7 @@ const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
 const script = (name: string, body: string) => writeFileSync(join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
 before(() => {
   execFileSync('go', ['build', '-o', service, './service']);
-  script('gh', 'case "$1" in --version) echo gh-fixture;; api) echo fixture-login;; esac');
+  script('gh', 'touch .unexpected-gh-call; exit 1');
   script('ssh', 'for arg do last=$arg; done\nexec sh -c "$last"');
   for (const agent of ['codex', 'agy'] as const)
     script(agent, 'exec ' + quote(process.execPath) + ' --experimental-strip-types ' + quote(fixture) + ' load "$@"');
@@ -863,18 +863,18 @@ test('从开发机管理打开其他桌面的等待会话，保留原生请求�
   } finally {rpc.close();}
 });
 
-test('诊断使用运行 Agent 的账号和项目 CLI，GitHub 返回已验证的登录名',async t=>{
+test('开发机诊断只检测 Agent 账号和项目 CLI',async t=>{
   const h=await setup(t);
   const rpc=h.connect();
   try {
     assert.equal(await rpc.request('version',{}),'dev');
-    const info=await rpc.request('diagnostics',{project:h.project});
+    const info=await rpc.request('agentDiagnostics',{project:h.project});
     assert.ok(info.user);
     assert.ok(info.home);
     assert.equal(info.codex,h.project.codexBin+' fixture 1.2.3');
     assert.equal(info.agy,h.project.agyBin+' fixture 1.2.3');
-    assert.match(info.gh,/gh-fixture/u);
-    assert.ok(info.ghConfig);
-    assert.equal(info.ghUser,'fixture-login');
+    assert.deepEqual(Object.keys(info).sort(), ['agy','codex','home','user']);
+    assert.deepEqual(await rpc.request('diagnostics',{project:h.project}), info);
+    assert.equal(existsSync(join(h.project.cwd,'.unexpected-gh-call')), false);
   } finally {rpc.close();}
 });
