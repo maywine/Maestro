@@ -2,7 +2,7 @@
 
 在 Windows 或 macOS 上管理 Linux 项目里的 Codex 和 Antigravity 会话。桌面断开后，开发机继续运行当前任务。
 
-在「开发机管理」中连接 Linux 主机或 WSL 发行版，点击「安装服务」。桌面端会导入对应架构的 Docker 镜像。也可以在开发机上手动拉取镜像。
+在「开发机管理」中连接 Linux 主机或 WSL 发行版，点击「安装服务」。开发机会复用已有的镜像，或按架构从 GHCR 拉取对应版本。也可以在开发机上手动拉取镜像。
 
 ```sh
 docker pull ghcr.io/maywine/maestro:latest

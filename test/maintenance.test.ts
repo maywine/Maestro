@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:net';
@@ -42,11 +41,10 @@ case "$1" in
   image)
     case "$2" in
       ls) if test "$5" = 'reference=ghcr.io/maywine/maestro:test' && test -f "$HOME/pulled"; then echo '${id}'; elif test "$5" = 'reference=${tag}' && test -f "$HOME/loaded"; then echo '${id}'; fi;;
-      inspect) if test "$4" = '{{.Id}}'; then test -f "$HOME/pulled"; echo '${id}'; exit; fi; test -f "$HOME/loaded" || test -f "$HOME/pulled"; echo '${id} linux/amd64 test';;
+      inspect) test -f "$HOME/loaded" || test -f "$HOME/pulled"; echo '${id} linux/amd64 test';;
       *) exit 6;;
     esac;;
   pull) test -f "$HOME/allow-pull"; test "$4" = 'ghcr.io/maywine/maestro:test'; touch "$HOME/pulled";;
-  load) test "$2" = --input; cmp "$3" "$HOME/archive"; echo loaded >> "$HOME/loaded";;
   tag) ;;
   ps) echo "$name";;
   inspect) case "$3" in *Running*) echo true;; *Image*) echo prior-image;; *) echo prior-container;; esac;;
@@ -75,7 +73,7 @@ esac
   t.after(() => service.close());
   const inspector = 'scripts/maintenance.py',
     archive = join(root, 'service.tar.gz'),
-    release = { inspector, archive, version: 'test', imageDir: root };
+    release = { inspector, archive, version: 'test' };
   cpSync(inspector, join(source, inspector));
   writeFileSync(
     join(source, 'scripts/install-service.sh'),
@@ -98,18 +96,7 @@ test ! -f "$HOME/fail"
   };
   assert.equal((await get()).sessions[0].request, '请选择技能');
   await assert.rejects(scheduleUpdate('fixture', release), /docker load -i Maestro-service-test-linux-amd64/);
-  const image = join(root, 'Maestro-service-test-linux-amd64.tar.gz');
-  const bytes = Buffer.from('fixture archive');
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  writeFileSync(image, bytes);
-  writeFileSync(join(fixtureHome, 'archive'), bytes);
-  writeFileSync(
-    image + '.json',
-    JSON.stringify({ tag, id, platform: 'linux/amd64', sha256: 'b'.repeat(64) }),
-  );
-  await assert.rejects(scheduleUpdate('fixture', release));
-  assert.equal(existsSync(marker), false);
-  writeFileSync(image + '.json', JSON.stringify({ tag, id, platform: 'linux/amd64', sha256: digest }));
+  writeFileSync(marker, 'loaded\n');
   await scheduleUpdate('fixture', release);
   await wait('waiting');
   await scheduleUpdate('fixture', release);
@@ -134,7 +121,10 @@ test ! -f "$HOME/fail"
   rmSync(marker);
   rmSync(join(fixtureHome, 'fail'));
   writeFileSync(join(fixtureHome, 'allow-pull'), '');
-  await scheduleUpdate('fixture', { ...release, imageDir: undefined });
+  await scheduleUpdate('fixture', release);
   await wait('done');
   assert.ok(existsSync(join(fixtureHome, 'pulled')));
+  rmSync(join(fixtureHome, 'allow-pull'));
+  await scheduleUpdate('fixture', release);
+  await wait('done');
 });

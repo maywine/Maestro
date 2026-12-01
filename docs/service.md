@@ -4,7 +4,7 @@
 
 ## 安装 Docker 镜像
 
-桌面的「安装服务」和「全部空闲后升级」会使用 Linux 开发机对应的镜像。发布版桌面包自带 amd64 和 arm64 镜像。开发机已有匹配的镜像时直接复用。桌面缺少镜像文件时，可使用已导入的离线镜像，或从 GitHub Container Registry 拉取对应版本。
+桌面的「安装服务」和「全部空闲后升级」会使用 Linux 开发机对应的镜像。开发机优先使用通过 `docker load` 导入或之前拉取的匹配镜像。首次联网安装时，开发机从 GitHub Container Registry 拉取对应版本。离线安装可从 GitHub Release 单独下载镜像。
 
 首次手动部署时，在开发机上下载并解压该版本的 `Maestro-service-<版本>-installer.tar.gz`，进入解压目录后运行 `./scripts/install-service.sh`。脚本从 GitHub 拉取与安装包相同版本的镜像，并为当前账号配置服务。私有包需要先在开发机上用具有包读取权限的账号登录 `ghcr.io`。[下载服务安装包](https://github.com/maywine/Maestro/releases)
 
@@ -57,6 +57,6 @@ agy 的 ACP 可能把缺少工作区信息的终端会话标记为当前查询�
 
 ## 构建与发布服务镜像
 
-在源码仓库运行 `npm run dist:service -- amd64` 或 `npm run dist:service -- arm64`，生成可供 `docker load` 导入的镜像、镜像清单和安装包。发布机需要 Docker Buildx。可以分别使用两种架构的原生构建机，也可以使用已配置目标平台模拟器的构建机。镜像和清单位于 `release/service-images/<版本>/`。将两个架构的文件放入该目录后，运行 `npm run dist:win` 或 `npm run dist:mac` 可生成自带离线镜像的桌面包。从源码直接部署仅用于开发，在仓库中执行 `./scripts/install-service.sh --build`。
+在源码仓库运行 `npm run dist:service -- amd64` 或 `npm run dist:service -- arm64`，生成可供 `docker load` 导入的镜像、镜像清单和安装包。发布机需要 Docker Buildx。可以分别使用两种架构的原生构建机，也可以使用已配置目标平台模拟器的构建机。镜像和清单位于 `release/service-images/<版本>/`。桌面包独立构建，运行 `npm run dist:win` 或 `npm run dist:mac` 即可。从源码直接部署仅用于开发，在仓库中执行 `./scripts/install-service.sh --build`。
 
 推送与 `package.json` 版本一致的 `v<版本>` 标签会触发 GitHub Actions。流程先运行 CI，在两个架构的 Linux 运行器上分别构建并启动服务，再发布 GHCR 多架构镜像和 GitHub Release。Release 包含两个镜像压缩包、离线安装脚本、镜像清单及 SHA256SUMS。[发布流程](../.github/workflows/service-images.yaml)

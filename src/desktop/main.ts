@@ -50,8 +50,11 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.themeSource = 'dark';
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(appIcon);
     store = new Store(join(app.getPath('userData'), 'maestro.sqlite'));
-    workspace = new Workspace(store, undefined, {version: app.getVersion(), archive: fileURLToPath(new URL('./maestro-service.tar.gz',page)), inspector: fileURLToPath(new URL('./maintenance.py',page)),
-      imageDir: app.isPackaged ? join(process.resourcesPath,'service-images') : join(app.getAppPath(),'release','service-images',app.getVersion())});
+    workspace = new Workspace(store, undefined, {
+      version: app.getVersion(),
+      archive: fileURLToPath(new URL('./maestro-service.tar.gz', page)),
+      inspector: fileURLToPath(new URL('./maintenance.py', page)),
+    });
     for (const name of workspaceMethods) {
       handle(name, (...args) => Reflect.apply(workspace![name], workspace, args));
     }

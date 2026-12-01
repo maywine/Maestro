@@ -14,8 +14,8 @@
     "start": "npm run build && electron .",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "dist:service": "node --experimental-strip-types scripts/package-service-image.ts",
-    "dist:win": "npm run build -- --release && electron-builder --win zip --x64 --publish never",
-    "dist:mac": "npm run build -- --release && electron-builder --mac zip --x64 --arm64 --publish never",
+    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac zip --x64 --arm64 --publish never",
     "postinstall": "install-electron",
     "typecheck": "tsc --noEmit"
   },
@@ -41,9 +41,6 @@
     },
     "files": [
       "dist/**"
-    ],
-    "extraResources": [
-      { "from": "release/service-images/${version}", "to": "service-images", "filter": ["*.tar.gz", "*.tar.gz.json"] }
     ],
     "win": {
       "target": "zip"

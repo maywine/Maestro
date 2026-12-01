@@ -1,14 +1,6 @@
 import { packServiceInstaller } from './service-installer.ts';
-import { serviceArchitectures, serviceImage } from '../src/core/serviceImage.ts';
 import { build } from 'esbuild';
-import { access, copyFile, cp, mkdir, readFile } from 'node:fs/promises';
-if (process.argv.includes('--release')) {
-  const {version} = JSON.parse(await readFile('package.json','utf8'));
-  for (const arch of serviceArchitectures) {
-    const file = 'release/service-images/' + version + '/' + serviceImage(version,'linux/'+arch).filename;
-    await Promise.all([access(file),access(file+'.json')]).catch(() => {throw new Error('缺少发布镜像，请先运行 npm run dist:service -- '+arch);});
-  }
-}
+import { copyFile, cp, mkdir } from 'node:fs/promises';
 await mkdir('dist', { recursive: true });
 await build({
   entryPoints: ['src/ui/main.tsx'], outfile: 'dist/app.js', bundle: true,

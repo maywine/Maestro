@@ -1,4 +1,4 @@
-export const serviceArchitectures = ['amd64', 'arm64'] as const;
+const serviceArchitectures = ['amd64', 'arm64'] as const;
 
 export function serviceImage(version: string, platform: string) {
   if (!/^[0-9A-Za-z_][0-9A-Za-z._-]{0,109}$/u.test(version)) throw new Error('服务镜像版本无效。');
