@@ -45,7 +45,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "operation":
 		id, method, _, err := sv.receipt(p.Operation)
 		receipt := map[string]string{"id": id, "method": method}
-		if err == nil && method == "steer" {
+		if err == nil && (method == "steer" || method == "promoteQueued") {
 			receipt["error"], err = sv.steerResult(ctx, p.Operation)
 		}
 		return receipt, err
@@ -57,14 +57,17 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return sv.commandCatalog(ctx, p)
 	case "open":
 		return sv.open(ctx, p)
-	case "send", "stop", "answer", "steer", "enqueue", "withdraw", "resumeQueue", "acknowledge":
+	case "queuedText":
+		item, err := readQueued(sv.j, p.ID, p.Key)
+		return item.Message.Text, err
+	case "editQueued", "promoteQueued", "send", "stop", "answer", "steer", "enqueue", "withdraw", "resumeQueue", "acknowledge":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}
 		if err := sv.mutate(method, p); err != nil {
 			return nil, err
 		}
-		if method == "steer" {
+		if method == "steer" || method == "promoteQueued" {
 			reason, err := sv.steerResult(ctx, p.Operation)
 			if err != nil {
 				return nil, err

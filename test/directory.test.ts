@@ -140,3 +140,45 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
   assert.equal(partial.service.diagnosticError, version.message);
   assert.ok(!calls.includes('probe'));
 });
+
+test('项目命令和只读 PR 查询使用会话的实际工作树', async t => {
+  const {execFileSync} = await import('node:child_process');
+  const {setTimeout: sleep} = await import('node:timers/promises');
+  const root = mkdtempSync(join(tmpdir(),'maestro-actions-')), tree=join(root,"work 'tree");
+  mkdirSync(tree);
+  execFileSync('git',['init','-q','-b','topic',tree]);
+  const path = process.env.PATH;
+  writeFileSync(join(root,'ssh'),'#!/bin/sh\nfor arg do cmd=$arg; done\nexport HOME="$(dirname "$0")"\nexec sh -c "$cmd"\n',{mode:0o700});
+  writeFileSync(join(root,'gh'),`#!/bin/sh
+test "$*" = 'pr view --json number,title,url,state,statusCheckRollup' && test "$(git symbolic-ref --short HEAD)" = topic || exit 1
+if test -f no-pr; then echo "no pull requests found for branch topic" >&2; exit 1; fi
+if test -f auth-error; then echo "gh auth login" >&2; exit 1; fi
+echo '{"number":3,"title":"修复","state":"OPEN","url":"https://example.com/pr","statusCheckRollup":[{"name":"build","conclusion":"FAILURE","detailsUrl":"https://example.com/check"},{"context":"lint","state":"PENDING"}]}'
+`,{mode:0o700});
+  process.env.PATH=root+':'+path;
+  const store=new Store(':memory:'), w=new Workspace(store);
+  t.after(async()=>{ await w.shutdown();store.close();process.env.PATH=path;rmSync(root,{recursive:true,force:true}); });
+  const project=w.addProject({name:'demo',target:'dev',cwd:root});
+  const id=w.createSession({projectId:project,agent:'codex'});
+  store.db.prepare('INSERT INTO worktrees VALUES(?,?,?,?)').run('tree',project,tree,'topic');
+  store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(id,'tree');
+  const [action]=w.saveAction(project,{id:'',name:'本地 CI',command:'pwd; for i in 1 2 3 4 5 6 7 8 9 10; do test -f finish && break; sleep 0.5; done; echo 检查失败 >&2; exit 9'});
+  assert.equal(await w.actionResult(id),null);
+  assert.ok((await w.runAction(id,action.id))?.running);
+  await assert.rejects(w.runAction(id,action.id),/正在运行/);
+  writeFileSync(join(tree,'finish'),'');
+  let result=await w.actionResult(id);
+  for(let i=0;result?.running && i<50;i++){ await sleep(50); result=await w.actionResult(id); }
+  assert.equal(result?.exitCode,9);
+  assert.equal(result.output,tree+'\n检查失败\n');
+  assert.equal(w.saveAction(project,{...action,name:'快速 CI'})[0].name,'快速 CI');
+  assert.deepEqual(w.deleteAction(project,action.id),[]);
+  const pr=await w.pullRequest(id);
+  assert.equal(pr?.number,3);
+  assert.deepEqual(pr?.checks.map(c=>c.state),['FAILURE','PENDING']);
+  assert.equal(pr.checks[0].url,'https://example.com/check');
+  writeFileSync(join(tree,'auth-error'),'');
+  await assert.rejects(w.pullRequest(id),/gh auth login/);
+  writeFileSync(join(tree,'no-pr'),'');
+  assert.equal(await w.pullRequest(id),null);
+});

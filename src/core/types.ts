@@ -117,6 +117,7 @@ export interface TurnState {
   effort?: string;
 }
 export interface Session extends StoredSession, TurnState {
+  handoff?: { sourceId: string | null };
   worktree?: Worktree;
   pending: boolean;
   offline: string;

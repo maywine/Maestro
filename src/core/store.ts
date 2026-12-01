@@ -33,6 +33,11 @@ export class Store {
       INSERT OR IGNORE INTO hosts SELECT DISTINCT target FROM projects;
       CREATE TABLE IF NOT EXISTS worktrees(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), cwd TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS session_trees(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, tree TEXT NOT NULL REFERENCES worktrees(id));
+      CREATE TABLE IF NOT EXISTS session_handoffs(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        sourceId TEXT REFERENCES sessions(id) ON DELETE SET NULL, draft TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_actions(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, command TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS actions_by_project ON project_actions(projectId);
       CREATE TABLE IF NOT EXISTS message_changes(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, changes TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_revision ON messages(sessionId, revision);
       CREATE TABLE IF NOT EXISTS images (

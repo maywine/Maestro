@@ -3,6 +3,8 @@ import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, SavedImage as SavedImageData, Session } from '../core/types.ts';
 import type { DraftImage } from './sessionDraft.ts';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { QueuePanel } from './QueuePanel.tsx';
+import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { CommandInput } from './CommandInput.tsx';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
@@ -136,13 +138,14 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
-  const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id);
+  const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
   const draft = savedDraft ?? emptyDraft;
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
+  const [handoff,setHandoff] = useState(false);
   const focused = useRef(0);
   useEffect(()=>{
     if (!focus || focus.token===focused.current) return;
@@ -296,17 +299,20 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       <div className="native-id">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
     {session.nativeId && <div className="native-id" title={session.nativeId}><MessageSquareText size={11}/> 原生会话 <code>{session.nativeId}</code></div>}
   </>;
+  const sourceId = session.handoff?.sourceId;
   const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
   return <div className="chat">
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
       <div className="chat-heading"><h1>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
       <button className="btn small" disabled={!savedDraft} onClick={()=>setReview(true)}>审阅变更</button>
+      <button className="btn small" onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
       <button className="icon" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
     <div className="feed" data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
       <div className="feed-content">
+        {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
         {!messages.length && !active && !historyError && <div className="empty-chat">
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
@@ -365,12 +371,9 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       <div className="form-actions end"><button className="btn" autoFocus onClick={() => setStopTurn(null)}>继续运行（Esc）</button>
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
-    {review && <ReviewPanel id={id} messages={messages} close={()=>setReview(false)} attach={body=>{change(old=>({...old,text:[old.text,body].filter(Boolean).join('\n\n')}));requestAnimationFrame(()=>input.current?.focus());}}/>}
-    {queueView && <Dialog title="下一轮发送队列" close={()=>setQueueView(false)}>
-      {!session.queue?.length && <p>队列为空。</p>}
-      {session.queue?.map((q,i)=><div className="activity-row" key={q.id}><span>{i+1}. {q.text} {q.images>0 && ' · 图片 '+q.images}</span><button className="btn small" disabled={unavailable} onClick={()=>api.withdraw(id,q.id).catch(e=>setError(explain(e)))}>撤回</button></div>)}
-      {session.queuePaused && needsCheck && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>已核对远端任务</label>}
-      {session.queuePaused && !!session.queue?.length && <button className="btn primary" disabled={unavailable || (needsCheck && !confirmed)} onClick={()=>api.resumeQueue(id,confirmed).then(()=>setQueueView(false)).catch(e=>setError(explain(e)))}>继续队列</button>}<ErrorLine>{error}</ErrorLine></Dialog>}
+    {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
+    {review && <ReviewPanel id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={body=>{change(old=>({...old,text:[old.text,body].filter(Boolean).join('\n\n')}));requestAnimationFrame(()=>input.current?.focus());}}/>}
+    {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;
 }

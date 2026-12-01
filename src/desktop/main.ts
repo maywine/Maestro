@@ -1,7 +1,8 @@
-import type { Requests } from './api.ts';
+import type { Requests, RequestTarget } from './api.ts';
 import { workspaceMethods } from './api.ts';
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell, session as electronSession } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, Notification, nativeTheme, shell, session as electronSession } from 'electron';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from '../core/store.ts';
 import { Workspace } from '../core/workspace.ts';
@@ -13,6 +14,42 @@ let workspace: Workspace | undefined, store: Store, win: BrowserWindow | null, q
 let notifyTimer: NodeJS.Timeout | null;
 let indexChanged = false;
 const changedSessions = new Set<string>();
+
+let openRequest: RequestTarget | null = null;
+const attention = new Map<string, Notification | null>();
+
+function refreshNotifications() {
+  if (!workspace || !Notification.isSupported()) return;
+  const index = workspace.index();
+  const sessions = new Map(index.sessions.map(session => [session.id,session]));
+  const pending = new Set<string>();
+  for (const item of index.inbox) {
+    if (!item.anchor.startsWith('request-') && !item.anchor.startsWith('question-')) continue;
+    const session = sessions.get(item.sessionId);
+    if (!session) continue;
+    const key = JSON.stringify([session.id, item.anchor.startsWith('request-') ? session.turn : '', item.anchor]);
+    pending.add(key);
+    if (attention.has(key) || session.offline) continue;
+    attention.set(key,null);
+    if (win?.isFocused()) continue;
+    const project = index.projects.find(p => p.id === session.projectId);
+    const note = new Notification({title: (project?.name || 'Maestro') + ' · ' + session.title, body: item.title});
+    attention.set(key,note);
+    note.on('click', () => {
+      openRequest = {projectId:session.projectId,sessionId:session.id,anchor:item.anchor};
+      if (!win) openWindow();
+      if (win?.isMinimized()) win.restore();
+      win?.show();
+      win?.focus();
+      win?.webContents.send('maestro:request-ready');
+    });
+    note.show();
+  }
+  for (const [key,note] of attention) if (!pending.has(key)) {
+    note?.close();
+    attention.delete(key);
+  }
+}
 
 function openWindow() {
   win = new BrowserWindow({
@@ -55,6 +92,25 @@ if (!app.requestSingleInstanceLock()) {
       archive: fileURLToPath(new URL('./maestro-service.tar.gz', page)),
       inspector: fileURLToPath(new URL('./maintenance.py', page)),
     });
+    if (process.platform === 'win32' && app.isPackaged) {
+      const appId = 'dev.maestro.workspace';
+      app.setAppUserModelId(appId);
+      app.setToastActivatorCLSID('{DED3EF43-C42F-4308-BA5E-4E37FF1C33AA}');
+      const shortcut = join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','Maestro.lnk');
+      try {
+        const current = existsSync(shortcut) ? shell.readShortcutLink(shortcut) : null;
+        if (!current || (current.appUserModelId === appId && (current.target !== process.execPath ||
+          current.toastActivatorClsid?.toLowerCase() !== app.toastActivatorCLSID.toLowerCase()))) {
+          shell.writeShortcutLink(shortcut, current ? 'update' : 'create', {target:process.execPath, appUserModelId:appId, toastActivatorClsid:app.toastActivatorCLSID});
+        }
+      } catch (error) { console.error('无法注册桌面通知。',error); }
+    }
+    ipcMain.handle('maestro:open-request', event => {
+      if (!win || event.sender !== win.webContents || event.senderFrame?.url !== page.href) return null;
+      const target = openRequest;
+      openRequest = null;
+      return target;
+    });
     for (const name of workspaceMethods) {
       handle(name, (...args) => Reflect.apply(workspace![name], workspace, args));
     }
@@ -65,6 +121,7 @@ if (!app.requestSingleInstanceLock()) {
       if (sessionId) changedSessions.add(sessionId);
       notifyTimer ??= setTimeout(() => {
         if (win && !win.isDestroyed()) win.webContents.send('maestro:change', { index: indexChanged, sessions: [...changedSessions] });
+        if (indexChanged) refreshNotifications();
         changedSessions.clear();
         indexChanged = false;
         notifyTimer = null;

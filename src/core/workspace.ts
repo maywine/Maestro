@@ -1,4 +1,5 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, SendInput, SyncPage, TurnState, WorkspaceIndex, MessageInput } from './types.ts';
+import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
 import type { Store } from './store.ts';
@@ -9,7 +10,7 @@ import { agentName, directoryPath, messageInput, projectInput, sshTarget } from 
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
 import { sessionCommand } from './commands.ts';
 
-type Mutation = 'send' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'send' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
   turn?: string;
   message?: MessageInput;
@@ -17,6 +18,7 @@ interface MutationFields {
   preference?: ModelPreference;
   key?: string;
   answer?: string;
+  previousText?: string;
 }
 
 function deletionBlock(state: string | undefined, pending: boolean, queued = 0) {
@@ -91,11 +93,13 @@ export class Workspace extends EventEmitter {
   }
 
   index(): WorkspaceIndex {
+    const handoffs = new Map(this.store.db.prepare('SELECT sessionId,sourceId FROM session_handoffs').all()
+      .map(row => [String(row.sessionId), {sourceId: row.sourceId as string | null}]));
     const sessions = this.store.sessions().map(s => {
       const replica = this.store.replica(s.id);
       const meta: Partial<TurnState> = JSON.parse(replica?.meta || '{}');
       const pending = !!this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(s.id);
-      return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...this.store.modelPreference(s.id), offline: this.offline.get(s.id) || '', pending, worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
+      return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...this.store.modelPreference(s.id), offline: this.offline.get(s.id) || '', pending, handoff:handoffs.get(s.id), worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
     });
     const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
       sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
@@ -249,6 +253,49 @@ export class Workspace extends EventEmitter {
   }
   reviewFiles(id: string, base = '') { return reviewFiles(this.store.effectiveProject(id),base); }
   reviewDiff(id: string, base: string, path: string) { return reviewDiff(this.store.effectiveProject(id),base,path); }
+
+  pullRequest(id: string) { return pullRequest(this.store.effectiveProject(id)); }
+  projectActions(projectId: string) {
+    return this.store.db.prepare('SELECT id,name,command FROM project_actions WHERE projectId=? ORDER BY rowid').all(projectId) as unknown as ProjectAction[];
+  }
+  saveAction(projectId: string, action: ProjectAction) {
+    this.store.project(projectId);
+    const name = action.name.trim(), command = action.command.trim();
+    if (!name || name.length > 80 || !command || command.length > 16000 || command.includes('\0')) throw new Error('请输入有效的命令名称和内容。');
+    if (action.id) {
+      const result = this.store.db.prepare('UPDATE project_actions SET name=?, command=? WHERE projectId=? AND id=?').run(name,command,projectId,action.id);
+      if (!result.changes) throw new Error('此命令已删除。');
+    } else this.store.db.prepare('INSERT INTO project_actions VALUES(?,?,?,?)').run(randomUUID(),projectId,name,command);
+    return this.projectActions(projectId);
+  }
+  deleteAction(projectId: string, actionId: string) {
+    this.store.db.prepare('DELETE FROM project_actions WHERE projectId=? AND id=?').run(projectId,actionId);
+    return this.projectActions(projectId);
+  }
+  runAction(id: string, actionId: string) {
+    const project = this.store.effectiveProject(id);
+    const action = this.projectActions(project.id).find(item => item.id === actionId);
+    if (!action) throw new Error('此项目命令不存在。');
+    return projectAction(project,id,action);
+  }
+  actionResult(id: string) { return projectAction(this.store.effectiveProject(id),id); }
+
+  createHandoff(id: string, text: string) {
+    const source = this.store.session(id);
+    const draft = messageInput({text}).text;
+    const next = this.store.transaction(() => {
+      const target = this.store.createSession(source.projectId, source.agent === 'codex' ? 'agy' : 'codex', '接续 · ' + source.title);
+      const tree = this.store.tree(id);
+      if (tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(target,tree.id);
+      this.store.db.prepare('INSERT INTO session_handoffs VALUES(?,?,?)').run(target,id,draft);
+      return target;
+    });
+    this.change(next);
+    return next;
+  }
+  handoffDraft(id: string) {
+    return String(this.store.db.prepare('SELECT draft FROM session_handoffs WHERE sessionId=?').get(id)?.draft || '');
+  }
 
   renameSession({ id, title }: {id: string; title: string}) {
     this.store.session(id);
@@ -446,7 +493,7 @@ export class Workspace extends EventEmitter {
       });
       this.change(id);
       await this.update(id, true);
-      if ((Object.hasOwn(fields, 'turn')) && this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
+      if ((Object.hasOwn(fields, 'turn') || method === 'editQueued') && this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
         throw new Error('正在核对发送回执，请在重连后查看本轮记录。');
     } finally {
       this.sending.delete(id);
@@ -485,6 +532,19 @@ export class Workspace extends EventEmitter {
     if (sessionCommand(message.text)) throw new Error('请单独使用会话命令。');
     return this.queue('enqueue',id,{turn:expectedTurn,message,preference:this.store.modelPreference(id)});
   }
+  async queuedText(id: string, key: string) {
+    const replica = this.store.replica(id);
+    if (!replica) throw new Error('远端会话不存在。');
+    const {rpc} = await this.remote(this.store.effectiveProject(id),replica.service);
+    const text = await optionalHostRequest(rpc.request('queuedText', { id: replica.remoteId, key }));
+    if (text === undefined) throw new Error('请更新开发机上的 Maestro 服务后再编辑排队消息。');
+    return text;
+  }
+  editQueued(id: string, key: string, previousText: string, text: string) {
+    if (typeof text !== 'string' || text.length > 200000 || sessionCommand(text.trim())) throw new Error('请输入 20 万字符以内的消息，命令请单独发送。');
+    return this.queue('editQueued',id,{key,previousText,message:{text:text.trim()}});
+  }
+  promoteQueued(id: string, key: string, turn: string) { return this.queue('promoteQueued',id,{turn,key}); }
   acknowledge(id: string, turn: string) {return this.queue('acknowledge',id,{confirmed:true,turn});}
   withdraw(id: string, key: string) { return this.queue('withdraw',id,{key}); }
   resumeQueue(id: string, confirmed: boolean) { return this.queue('resumeQueue',id,{confirmed}); }
@@ -525,7 +585,10 @@ export class Workspace extends EventEmitter {
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
-            await rpc.request(op.method, p);
+            if (op.method === 'editQueued' || op.method === 'promoteQueued') {
+              const result = await optionalHostRequest(rpc.request(op.method, p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再操作排队消息。'), {remote:true});
+            } else await rpc.request(op.method, p);
           } catch (err) {
             if (!(err instanceof Error && 'remote' in err && err.remote)) throw err;
             if (/SQLITE_BUSY|database (?:table )?is locked/iu.test(err.message)) {

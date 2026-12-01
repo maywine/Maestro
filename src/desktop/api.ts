@@ -2,6 +2,8 @@ import type { Workspace } from '../core/workspace.ts';
 import type { Store } from '../core/store.ts';
 
 export const workspaceMethods = [
+  'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
+  'pullRequest', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',
   'index', 'editProject', 'openHistory', 'listHistory', 'readCodexStatus', 'readQuestionChoices',
   'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',
@@ -13,7 +15,9 @@ type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, '
 export type Requests = {
   [K in keyof Handlers]: (...args: Parameters<Handlers[K]>) => Promise<Awaited<ReturnType<Handlers[K]>>>
 };
+export interface RequestTarget { projectId: string; sessionId: string; anchor: string }
 export interface DesktopApi extends Requests {
+  onOpenRequest(callback: (target: RequestTarget) => void): () => void;
   onChange(callback: (change: {index: boolean; sessions: string[]}) => void): () => void;
 }
 declare global {

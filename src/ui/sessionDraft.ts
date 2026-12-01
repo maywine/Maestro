@@ -30,7 +30,7 @@ function openDatabase() {
   return opening;
 }
 
-function sessionDraft(id: string) {
+function sessionDraft(id: string, handoff: boolean) {
   let savedImages: DraftImage[] = [];
   let snapshot: Snapshot = { draft: null, savedImages, error: '' };
   let database: IDBDatabase, loading = false, discarded = false;
@@ -44,6 +44,8 @@ function sessionDraft(id: string) {
     loading = true;
     try {
       database = await openDatabase();
+      if (discarded) return;
+      const seed = handoff ? await window.maestro.handoffDraft(id) : '';
       if (discarded) return;
       const tx = database.transaction('parts');
       const store = tx.objectStore('parts');
@@ -59,7 +61,7 @@ function sessionDraft(id: string) {
           const restored = { text: edits.text, images: savedImages };
           publish(restored, '');
           persist(restored, null);
-        } else publish({ text: text.result ?? '', images: savedImages }, '');
+        } else publish({ text: text.result ?? seed, images: savedImages }, '');
       };
       tx.onabort = readFailed;
     } catch { readFailed(); }
@@ -78,7 +80,7 @@ function sessionDraft(id: string) {
       for (const part of ['text', 'images'] as const) {
         if (draft[part] === previous?.[part]) continue;
         const key = [id, part];
-        if (draft[part].length) store.put(draft[part], key);
+        if (draft[part].length || (handoff && part === 'text')) store.put(draft[part], key);
         else store.delete(key);
       }
       tx.onabort = failed;
@@ -145,8 +147,8 @@ export async function clearSessionDrafts(ids: string[]) {
   }
 }
 
-export function useSessionDraft(id: string) {
-  if (!sessions.has(id)) sessions.set(id, sessionDraft(id));
+export function useSessionDraft(id: string, handoff = false) {
+  if (!sessions.has(id)) sessions.set(id, sessionDraft(id, handoff));
   const record = sessions.get(id)!;
   const snapshot = useSyncExternalStore(record.subscribe, record.snapshot);
   useEffect(() => { record.load(); }, [record]);

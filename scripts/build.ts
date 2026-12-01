@@ -20,3 +20,4 @@ await build({
 
 await copyFile('scripts/maintenance.py', 'dist/maintenance.py');
 packServiceInstaller('dist/maestro-service.tar.gz');
+await copyFile('src/core/project-action.py', 'dist/desktop/project-action.py');

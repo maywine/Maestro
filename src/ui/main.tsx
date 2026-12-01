@@ -1,3 +1,5 @@
+import { ActionSettings } from './ProjectActions.tsx';
+import type { RequestTarget } from '../desktop/api.ts';
 import type { Session } from '../core/types.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -110,6 +112,14 @@ function App() {
     choose(projectId, sessionId);
     if (narrow) setSidebar(false);
   }
+  const openRequest = useRef((target: RequestTarget) => {});
+  openRequest.current = target => {
+    setModal('');
+    setDeleteId(null);
+    select(target.projectId,target.sessionId);
+    setFocus({id:target.sessionId,anchor:target.anchor,token:Date.now()});
+  };
+  useEffect(() => api.onOpenRequest(target => openRequest.current(target)), []);
   function addProject() {
     setTarget(project?.target || '');
     if (project) setModal('project');
@@ -175,7 +185,7 @@ function App() {
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
       {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding saved={projectSaved}/> :
-        session ? <Chat key={session.id} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
+        session ? <Chat key={session.id + (focus?.id === session.id ? focus.token : '')} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
           <div className="remote-path"><Server size={16}/><code>{project.target}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
@@ -190,7 +200,7 @@ function App() {
     </Dialog>}
     {modal === 'project' && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
-    {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/></Dialog>}
+    {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/></Dialog>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id) || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
     {deleteTarget && <DeleteSession key={deleteId} session={deleteTarget} close={() => setDeleteId(null)}/>}
     {modal === 'rename' && session && <Rename session={session} close={close}/>}

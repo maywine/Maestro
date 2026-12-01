@@ -3,17 +3,20 @@ import { filePatch, numberedDiff } from '../core/diffs.ts';
 import type { FileChange, Message } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain } from './shared.tsx';
 
+import { ActionRunner, PullRequest } from './ProjectActions.tsx';
+
 export function ReviewPanel({
   id,
-  messages,
+  messages, projectId, cwd,
   close,
   attach,
 }: {
   id: string;
-  messages: Message[];
+  messages: Message[]; projectId: string; cwd: string;
   close: () => void;
   attach: (body: string) => void;
 }) {
+  const [pageKind,setPageKind] = useState('diff');
   const groups = useMemo(() => {
     const result = new Map<string, { time: number; files: FileChange[]; snapshot: boolean }>();
     for (const m of messages) {
@@ -110,6 +113,10 @@ export function ReviewPanel({
   }
   return (
     <Dialog wide title="审阅变更" close={close}>
+      <nav className="tool-buttons" aria-label="审阅工具">
+        {Object.entries({diff:'代码变更',actions:'项目命令',pr:'PR 与 CI'}).map(([key,title])=><button className="btn small" aria-pressed={pageKind === key} key={key} onClick={()=>setPageKind(key)}>{title}</button>)}
+      </nav>
+      {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd}/> : pageKind === 'pr' ? <PullRequest id={id}/> : <>
       <div className="fields two">
         <label>
           变更范围
@@ -222,6 +229,7 @@ export function ReviewPanel({
           </p>
         )
       )}
+      </>}
     </Dialog>
   );
 }

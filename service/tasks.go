@@ -30,18 +30,19 @@ type params struct {
 		Model  string `json:"model"`
 		Effort string `json:"effort,omitempty"`
 	} `json:"preference,omitempty"`
-	ID        string  `json:"id"`
-	Operation string  `json:"operation"`
-	Project   project `json:"project"`
-	Agent     string  `json:"agent"`
-	Native    string  `json:"nativeId"`
-	Turn      string  `json:"turn"`
-	After     int64   `json:"after"`
-	Key       string  `json:"key"`
-	Answer    string  `json:"answer"`
-	Confirmed bool    `json:"confirmed"`
-	Message   message `json:"message"`
-	Cursor    string  `json:"cursor,omitempty"`
+	ID           string  `json:"id"`
+	Operation    string  `json:"operation"`
+	Project      project `json:"project"`
+	Agent        string  `json:"agent"`
+	Native       string  `json:"nativeId"`
+	Turn         string  `json:"turn"`
+	After        int64   `json:"after"`
+	Key          string  `json:"key"`
+	Answer       string  `json:"answer"`
+	Confirmed    bool    `json:"confirmed"`
+	Message      message `json:"message"`
+	PreviousText string  `json:"previousText,omitempty"`
+	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
 	params
@@ -72,8 +73,12 @@ type control struct {
 	Key        string   `json:"key,omitempty"`
 	Answer     string   `json:"answer,omitempty"`
 }
+type pendingSteer struct {
+	message
+	queuedKey string
+}
 type task struct {
-	steers map[string]message
+	steers map[string]pendingSteer
 	input  chan control
 	cancel context.CancelFunc
 }
@@ -171,8 +176,15 @@ func (sv *server) mutate(method string, p params) error {
 		if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
 			return errors.New("项目或 Agent 与原会话不同")
 		}
-		if method != "withdraw" && s.Turn != p.Turn {
+		if method != "withdraw" && method != "editQueued" && s.Turn != p.Turn {
 			return errors.New("轮次已变化，请查看当前状态")
+		}
+		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
+			for _, pending := range t.steers {
+				if pending.queuedKey == p.Key {
+					return errors.New("此消息正在追加到当前轮次")
+				}
+			}
 		}
 		switch method {
 		case "send":
@@ -209,11 +221,26 @@ func (sv *server) mutate(method string, p params) error {
 			if strings.TrimSpace(p.Message.Text) == "" && len(images) == 0 {
 				return errors.New("缺少消息")
 			}
-			preview := []rune(p.Message.Text)
-			if len(preview) > 200 {
-				preview = append(preview[:200], '…')
+			if _, err := tx.Exec("INSERT INTO queued_messages VALUES(?,?,?,?,?)", s.ID, p.Operation, encoded, queuePreview(p.Message.Text), len(images)); err != nil {
+				return err
 			}
-			if _, err := tx.Exec("INSERT INTO queued_messages VALUES(?,?,?,?,?)", s.ID, p.Operation, encoded, string(preview), len(images)); err != nil {
+		case "editQueued":
+			item, err := readQueued(tx, s.ID, p.Key)
+			if err != nil {
+				return err
+			}
+			if item.Message.Text != p.PreviousText {
+				return errors.New("消息已被修改，请重新打开编辑")
+			}
+			item.Message.Text = strings.TrimSpace(p.Message.Text)
+			if item.Message.Text == "" && (len(item.Message.Images) == 0 || string(item.Message.Images) == "[]" || string(item.Message.Images) == "null") {
+				return errors.New("缺少消息")
+			}
+			payload, err := json.Marshal(item)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE queued_messages SET payload=?,preview=? WHERE id=? AND operation=?", payload, queuePreview(item.Message.Text), s.ID, p.Key); err != nil {
 				return err
 			}
 		case "withdraw":
@@ -248,12 +275,19 @@ func (sv *server) mutate(method string, p params) error {
 				s.State = "idle"
 			}
 			s.QueuePaused = false
-		case "steer":
+		case "steer", "promoteQueued":
 			if t == nil || s.Agent != "codex" || s.NativeTurn == "" || s.Compacting || (s.State != "running" && s.State != "waiting") {
 				return errors.New("此轮已结束或尚不能追加消息")
 			}
 			if len(t.steers) >= cap(t.input) || len(t.input) == cap(t.input) {
 				return errors.New("请等待上一条追加消息的回执")
+			}
+			if method == "promoteQueued" {
+				item, err := readQueued(tx, s.ID, p.Key)
+				if err != nil {
+					return err
+				}
+				p.Message = item.Message
 			}
 			if _, err := tx.Exec("INSERT INTO steer_results(operation) VALUES(?)", p.Operation); err != nil {
 				return err
@@ -306,11 +340,15 @@ func (sv *server) mutate(method string, p params) error {
 	}
 	if next.Mode == "send" {
 		sv.launch(next)
-	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" {
+	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" || method == "editQueued" {
 		return sv.drainLocked(p.ID)
 	} else if method != "acknowledge" {
-		if method == "steer" {
-			t.steers[p.Operation] = p.Message
+		if command.Type == "steer" {
+			pending := pendingSteer{message: p.Message}
+			if method == "promoteQueued" {
+				pending.queuedKey = p.Key
+			}
+			t.steers[p.Operation] = pending
 		}
 		sv.deliver(t, command)
 	}
@@ -348,6 +386,16 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 			if p.Error == "" {
 				if err := add(tx, s, entry{Key: s.Turn + "/steer/" + p.Key, Kind: "user", Body: msg.Text, Images: msg.Images}); err != nil {
+					return err
+				}
+			}
+			if msg.queuedKey != "" {
+				if p.Error != "" {
+					s.QueuePaused = true
+				} else if _, err := tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", s.ID, msg.queuedKey); err != nil {
+					return err
+				}
+				if err := recordState(tx, s); err != nil {
 					return err
 				}
 			}
@@ -403,7 +451,10 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 	defer sv.mu.Unlock()
 	var lost *session
 	err = sv.change(j.ID, func(tx *sql.Tx, s *session) error {
-		for op := range t.steers {
+		for op, pending := range t.steers {
+			if pending.queuedKey != "" {
+				s.QueuePaused = true
+			}
 			if _, updateErr := tx.Exec("UPDATE steer_results SET error=? WHERE operation=? AND error IS NULL", "未收到 Codex 的追加回执，请核对原会话。", op); updateErr != nil {
 				return updateErr
 			}

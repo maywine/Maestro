@@ -878,3 +878,52 @@ test('开发机诊断只检测 Agent 账号和项目 CLI',async t=>{
     assert.equal(existsSync(join(h.project.cwd,'.unexpected-gh-call')), false);
   } finally {rpc.close();}
 });
+
+test('排队编辑保留图片和顺序，追加按回执消费，失败保留原项', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id, agent:'codex'});
+  await h.w.send({id,text:'异步选择'});
+  const live = await h.matches(id,(s,ms)=>s.nativeTurn && ms.some(m=>m.questions?.length) && s);
+  const original = '完整的文字'.repeat(100);
+  await h.w.enqueue({id,text:original,images:[png],expectedTurn:live.turn});
+  await h.w.enqueue({id,text:'拒绝追加',expectedTurn:live.turn});
+  const [first,second] = (await h.matches(id,s=>s.queue?.length === 2 && s.queue));
+  assert.equal(await h.w.queuedText(id,first.id),original);
+  await h.w.editQueued(id,first.id,original,'修改后的说明');
+  await assert.rejects(h.w.editQueued(id,first.id,original,'过期编辑'),/已被修改/);
+  assert.deepEqual((await h.matches(id,s=>s.queue?.length === 2 && s.queue)).map(q=>q.id),[first.id,second.id]);
+  await assert.rejects(h.w.promoteQueued(id,second.id,live.turn!),/turn not steerable/);
+  await h.matches(id,s=>s.queuePaused && s.queue?.length === 2);
+  const rpc = h.connect(); t.after(()=>rpc.close());
+  const promotion = {id,agent:'codex',project:h.project,key:first.id,turn:live.turn,operation:randomUUID()};
+  await Promise.all([rpc.request('promoteQueued',promotion),rpc.request('promoteQueued',promotion)]);
+  const messages = await h.matches(id,(s,ms)=>s.queue?.length === 1 && ms.filter(m=>m.body==='修改后的说明'));
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].images.length,1);
+  assert.equal(await h.w.queuedText(id,second.id),'拒绝追加');
+  await assert.rejects(h.w.editQueued(id,first.id,'修改后的说明','调用过期'),/已开始或已撤回/);
+  await h.w.stop(id,live.turn);
+  await h.matches(id,s=>s.state==='idle');
+});
+
+test('交接使用同一工作树、独立原生 ID 和可恢复的草稿', async t => {
+  const h = await setup(t);
+  const source = h.w.createSession({projectId:h.id,agent:'agy'});
+  h.w.store.db.prepare('INSERT INTO worktrees VALUES(?,?,?,?)').run('tree',h.id,h.project.cwd+'/tree','topic');
+  h.w.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(source,'tree');
+  h.w.store.saveNativeId(source,'source-native');
+  const target = h.w.createHandoff(source,'请检查失败的断言');
+  await h.detach(); h.attach();
+  const session = h.w.index().sessions.find(s=>s.id===target)!;
+  assert.equal(session.agent,'codex');
+  assert.equal(session.nativeId,null);
+  assert.equal(session.handoff?.sourceId,source);
+  assert.equal(h.w.store.tree(target)?.id,'tree');
+  assert.equal(h.w.handoffDraft(target),'请检查失败的断言');
+  assert.equal(h.w.store.history(target).messages.length,0);
+  const back = h.w.createHandoff(target,'复查结果');
+  assert.equal(h.w.store.session(back).agent,'agy');
+  h.w.deleteSession(source);
+  assert.equal(h.w.index().sessions.find(s=>s.id===target)?.handoff?.sourceId,null);
+  assert.equal(h.w.handoffDraft(target),'请检查失败的断言');
+});

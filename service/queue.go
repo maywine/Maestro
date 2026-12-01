@@ -31,6 +31,27 @@ func queued(tx *sql.Tx, id string) ([]queuedMessage, error) {
 	return items, rows.Err()
 }
 
+func queuePreview(text string) string {
+	characters := []rune(text)
+	if len(characters) > 200 {
+		return string(characters[:200]) + "…"
+	}
+	return text
+}
+
+func readQueued(db queryer, id, key string) (params, error) {
+	var item params
+	var payload []byte
+	err := db.QueryRow("SELECT payload FROM queued_messages WHERE id=? AND operation=?", id, key).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, errors.New("此消息已开始或已撤回")
+	}
+	if err == nil {
+		err = json.Unmarshal(payload, &item)
+	}
+	return item, err
+}
+
 func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	s.Project = p.Project
 	s.Turn = p.Operation
@@ -53,7 +74,7 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 
 func (sv *server) launch(next job) {
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]message)}
+	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]pendingSteer)}
 	sv.tasks[next.ID] = t
 	go sv.run(ctx, t, next)
 }

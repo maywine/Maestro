@@ -206,6 +206,9 @@ export interface RpcResults {
   agentDiagnostics: {user: string; home: string; codex: string; agy: string};
   diagnostics: RpcResults['agentDiagnostics'];
   enqueue: unknown;
+  editQueued: unknown;
+  queuedText: string;
+  promoteQueued: unknown;
   acknowledge: unknown;
   withdraw: unknown;
   resumeQueue: unknown;

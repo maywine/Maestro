@@ -3,6 +3,17 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 const call = <K extends keyof Requests>(method: K) => (...args: Parameters<Requests[K]>): ReturnType<Requests[K]> =>
   ipcRenderer.invoke('maestro:' + method, ...args) as ReturnType<Requests[K]>;
 contextBridge.exposeInMainWorld('maestro', {
+  queuedText: call('queuedText'),
+  editQueued: call('editQueued'),
+  promoteQueued: call('promoteQueued'),
+  createHandoff: call('createHandoff'),
+  handoffDraft: call('handoffDraft'),
+  pullRequest: call('pullRequest'),
+  projectActions: call('projectActions'),
+  saveAction: call('saveAction'),
+  deleteAction: call('deleteAction'),
+  runAction: call('runAction'),
+  actionResult: call('actionResult'),
   acknowledge: call('acknowledge'),
   distributions: call('distributions'),
   hostStatus: call('hostStatus'),
@@ -40,6 +51,16 @@ contextBridge.exposeInMainWorld('maestro', {
   answer: call('answer'),
   history: call('history'),
   image: call('image'),
+  onOpenRequest(callback) {
+    let subscribed = true;
+    const read = async () => {
+      const target = await ipcRenderer.invoke('maestro:open-request');
+      if (target && subscribed) callback(target);
+    };
+    ipcRenderer.on('maestro:request-ready', read);
+    void read();
+    return () => { subscribed = false; ipcRenderer.off('maestro:request-ready', read); };
+  },
   onChange(callback) {
     const listener = (_event: Electron.IpcRendererEvent, change: Parameters<typeof callback>[0]) => callback(change);
     ipcRenderer.on('maestro:change', listener);
