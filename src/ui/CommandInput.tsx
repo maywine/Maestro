@@ -35,9 +35,10 @@ function suggestions(agent: Agent, text: string, commands: Command[], active: bo
     .sort((a, b) => Number(b.name.toLowerCase().startsWith(query)) - Number(a.name.toLowerCase().startsWith(query)));
 }
 
-export function CommandInput({ input, text, session, project, active, readOnly, hasImages, canSubmit, onText, onPaste, onSubmit }: {
+export function CommandInput({ input, text, session, project, active, readOnly, hasImages, canSubmit, recalling, onRecall, onText, onPaste, onSubmit }: {
   input: RefObject<HTMLTextAreaElement | null>; text: string; session: Session; project: Project;
   active: boolean; readOnly: boolean; hasImages: boolean; canSubmit: boolean;
+  recalling: boolean; onRecall: (key: 'ArrowUp' | 'ArrowDown') => boolean;
   onText: (text: string) => void; onPaste: ClipboardEventHandler<HTMLTextAreaElement>; onSubmit: () => void;
 }) {
   const listId = useId(), menu = useRef<HTMLDivElement>(null);
@@ -49,7 +50,7 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   const [box, setBox] = useState<CSSProperties | null>(null);
   const { id, agent, offline } = session;
   const scope = JSON.stringify([id, project.target, project.cwd, project[`${agent}Bin`]]);
-  const open = focused && atEnd && !readOnly && !composing && !hasImages && text !== dismissed && text !== '/model' &&
+  const open = focused && atEnd && !readOnly && !recalling && !composing && !hasImages && text !== dismissed && text !== '/model' &&
     (token.test(text) || (!active && skill.test(text)));
   const fetchCatalog = open && !active;
   const version = JSON.stringify([scope, session.turn]);
@@ -101,7 +102,8 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (open && event.key === 'Escape') { event.preventDefault(); setDismissed(text); return; }
-    if (open && options.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const unmodified = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (open && options.length && unmodified) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const next = (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
@@ -110,6 +112,14 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && (chosen || !options.some(o => o.insert.trimEnd() === text)))) {
         event.preventDefault(); select(options[index]); return;
+      }
+    }
+    if (!open && !readOnly && !hasImages && unmodified && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      const field = event.currentTarget;
+      const atHistoryEnd = recalling && field.selectionEnd === field.value.length;
+      if (field.selectionStart === field.selectionEnd && (!text.trim() || atHistoryEnd) && onRecall(event.key)) {
+        event.preventDefault();
+        return;
       }
     }
     if (canSubmit && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(); }

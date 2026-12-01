@@ -7,6 +7,7 @@ import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { CommandInput } from './CommandInput.tsx';
+import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { questionItemKey, readAnswers } from '../core/questions.ts';
 import Markdown from 'react-markdown';
@@ -140,6 +141,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   }, [id, missingChoices, session.nativeId, session.offline]);
   const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
   const draft = savedDraft ?? emptyDraft;
+  const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
+  const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !draft.images.length;
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -171,7 +174,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   }, [localSelection, session.model, session.effort]);
   const modelRef = useRef<HTMLSelectElement>(null);
   const modelCommand = /^\/model(?:\s|$)/u.test(draft.text.trim());
-  const showModels = draft.text.trim() === '/model' && !draft.images.length;
+  const showModels = draft.text.trim() === '/model' && !draft.images.length && !recalling;
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
   const canDeliver = !unavailable && (canSteer || (canSend && !active));
@@ -267,10 +270,23 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       }
     } catch (err) { if (mounted.current) setError(explain(err)); }
   }
+  function recallPrompt(key: 'ArrowUp' | 'ArrowDown') {
+    if (!savedDraft || draft.images.length) return false;
+    const next = stepPromptHistory(messages, draft.text, historyPosition, key);
+    if (!next) return false;
+    const text = next.entries[next.index];
+    setHistoryPosition(next.index ? next : null);
+    if (text !== draft.text) change(old => ({ ...old, text }));
+    return true;
+  }
   async function send(next = false) {
     if (modelCommand) {
       if (draft.images.length) { setError('请先移除图片，再选择模型。'); return; }
-      if (showModels) { modelRef.current?.focus(); return; }
+      if (draft.text.trim() === '/model') {
+        setHistoryPosition(null);
+        requestAnimationFrame(() => modelRef.current?.focus());
+        return;
+      }
       const [, model, effort = '', ...extra] = draft.text.trim().split(/\s+/u);
       if (extra.length) { setError('用法为 /model 模型ID [推理等级]。'); return; }
       await selectModel(model, effort);
@@ -351,8 +367,9 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
             : <span className="attachment-pending" role="status">{draftError ? '待保存' : '保存中…'}</span>}
             <button className="remove" title="移除图片" aria-label={'移除 ' + img.name} onClick={() => change(old => ({ ...old, images: old.images.filter(i => i.key !== img.key) }))}><X size={12}/></button></div>)}</div>}
         <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
+          recalling={recalling} onRecall={recallPrompt}
           readOnly={!savedDraft} hasImages={!!draft.images.length} canSubmit={readyToSend || modelCommand || (active && !unavailable && !!savedDraft)}
-          onText={text => change(old => ({ ...old, text }))} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand)}/>
+          onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand)}/>
         <div className="composer-tools">
           <input className="sr-only" type="file" accept={allowed.join(',')} multiple ref={files} tabIndex={-1} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
           <button className="attach" disabled={!savedDraft || uploading} aria-label="添加图片" onClick={() => files.current?.click()}><ImagePlus size={17}/><span>{uploading ? '读取中…' : '添加图片'}</span></button>
