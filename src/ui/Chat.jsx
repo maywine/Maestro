@@ -1,9 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CommandInput } from './CommandInput.jsx';
+import { AsyncQuestions, questionItemKey, readAnswers } from './AsyncQuestions.jsx';
 import Markdown from 'react-markdown';
 import { ModelPicker, useModelCatalog } from './ModelPicker.jsx';
 import remarkGfm from 'remark-gfm';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
-import { AgentIcon, agents, api, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.jsx';
+import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.jsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.js';
 
 const time = stamp => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(stamp);
@@ -35,16 +37,20 @@ function SavedImage({ image }) {
   }, [image.id]);
   return url ? <img className="sent-image" src={url} alt={image.name} loading="lazy"/> : <span>{error ? '图片读取失败' : '正在载入图片…'}</span>;
 }
-const Message = memo(function Message({ m, agent }) {
+const Message = memo(function Message({ m, agent, children }) {
   if (m.kind === 'tool') return <details className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary><pre>{m.body || m.label}</pre></details>;
   if (m.kind === 'notice' || m.kind === 'error') return <div role={m.kind === 'error' ? 'alert' : 'status'} className={'chat-notice ' + m.kind}><CircleAlert size={16}/><span>{m.body}</span></div>;
   const user = m.kind === 'user';
+  const answers = user ? readAnswers(m.body) : [];
+  const questionText = m.questions?.map(q => [q.title, ...(q.options || []).map(o => '- ' + o)].join('\n')).join('\n\n');
   return <article className={'message ' + (user ? 'user-message' : 'ai-message')}>
     <div className="message-by">{!user && <span className={'agent-mark mini ' + agent}><AgentIcon size={14} agent={agent}/></span>}
       <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body}/>}</div>
     <div className={user ? 'bubble' : 'answer'}>
       {m.images?.length > 0 && <div className="image-row">{m.images.map(i => <SavedImage key={i.id} image={i}/>)}</div>}
-      {user ? m.body && <div className="plain">{m.body}</div> : <Markdown remarkPlugins={[remarkGfm]} components={markdownParts} skipHtml>{m.body}</Markdown>}
+      {user ? m.body && <div className="plain">{answers.length ? answers.map(a => a.question + '\n' + a.answer).join('\n\n') : m.body}</div> :
+        m.body !== questionText && <Markdown remarkPlugins={[remarkGfm]} components={markdownParts} skipHtml>{m.body}</Markdown>}
+      {children}
     </div>
   </article>;
 });
@@ -68,7 +74,7 @@ function AgentQuestion({ q, id, unavailable, report }) {
         <option value="" disabled>请选择…</option>{q.options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
       </select>
       <button className="btn small" disabled={!selected || busy || unavailable}>选择</button>
-    </form> : <div className="options">{(q.options || []).map(o => <button className="btn small" key={o.id} disabled={busy || unavailable} onClick={() => answer(o.id)}>{o.label}</button>)}</div>}
+    </form> : <div className="options">{(q.options || []).map(o => <button className="btn small" key={o.id} disabled={busy || unavailable} onClick={() => answer(o.id)}>{o.label}{o.description && <small>{o.description}</small>}</button>)}</div>}
     {q.picker && selected && <p className="choice-description">{q.options.find(o => o.id === selected)?.description}</p>}
     {q.freeText && <form onSubmit={e => { e.preventDefault(); answer(text); }}><input aria-label="填写回答" value={text} onChange={e => setText(e.target.value)}/><button className="btn small" disabled={!text.trim() || busy || unavailable}>回答</button></form>}
   </section>;
@@ -111,21 +117,31 @@ async function readImage(file) {
   return { key: crypto.randomUUID(), name: file.name || '粘贴的图片', mime: file.type, data: src.split(',')[1], size: file.size };
 }
 
-export function Chat({ session, project, rename, compact }) {
+export function Chat({ session, project, rename, compact, openSession }) {
   const { id, agent, state } = session;
   const [messages, historyError] = useHistory(id);
+  const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
+  const latestQuestion = messages.findLast(m => m.questions?.some((_, index) =>
+    !previousAnswers.has(questionItemKey(m.itemId, index))));
+  const missingChoices = agent === 'codex' && messages.some(m => m.itemId?.startsWith('call_') && !m.questions);
+  useEffect(() => {
+    if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
+  }, [id, missingChoices, session.nativeId, session.offline]);
   const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id);
   const draft = savedDraft ?? emptyDraft;
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
+  const [stopTurn, setStopTurn] = useState(null);
   const scroll = useRef(null), stick = useRef(true), input = useRef(null), files = useRef(null);
+  const pausedForQuestion = useRef(false);
   const locked = useRef(false), reading = useRef(false), mounted = useRef(true);
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
   const needsCheck = session.imported || state === 'unknown';
   const [confirmed, setConfirmed] = useState(false);
   const unavailable = !!session.offline || session.pending;
+  const canStop = !unavailable && ['connecting', 'running', 'waiting'].includes(state) && !!session.turn;
   const canSend = !unavailable && (!needsCheck || confirmed);
   const catalog = useModelCatalog(id, project[agent + 'Bin'], project.target, project.cwd);
   const [localSelection, setLocalSelection] = useState(null);
@@ -137,11 +153,16 @@ export function Chat({ session, project, rename, compact }) {
   const modelRef = useRef(null);
   const modelCommand = /^\/model(?:\s|$)/u.test(draft.text.trim());
   const showModels = draft.text.trim() === '/model' && !draft.images.length;
-  const readyToSend = !!savedDraft && canSend && !active && !sending && !uploading;
+  const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
+  const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
+  const canDeliver = !unavailable && (canSteer || (canSend && !active));
+  const readyToSend = !!savedDraft && (canDeliver || clearCommand) && !sending && !uploading;
   let hint = '';
   if (!savedDraft) hint = draftError ? '请先恢复草稿' : '正在读取草稿…';
+  else if (clearCommand) hint = 'Enter 打开空白会话';
   else if (session.offline) hint = '离线，可编辑草稿';
   else if (session.pending || sending) hint = '正在等待操作回执';
+  else if (canSteer) hint = 'Enter 追加到当前轮次';
   else if (state === 'waiting') hint = '请先处理上方请求，可编辑草稿';
   else if (active) hint = '本轮结束后可发送，当前可编辑草稿';
   else if (!canSend) hint = '请先确认远端任务状态';
@@ -152,9 +173,26 @@ export function Chat({ session, project, rename, compact }) {
     return () => { mounted.current = false; };
   }, []);
   useLayoutEffect(() => {
-    if (stick.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    if (document.activeElement?.closest('.async-questions')) {
+      pauseQuestionFollow();
+    } else if (!pausedForQuestion.current && stick.current && scroll.current) {
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+    }
   }, [messages, state]);
+  function pauseQuestionFollow() {
+    pausedForQuestion.current = true;
+    stick.current = false;
+    setNearBottom(false);
+  }
+  function jumpLatest() {
+    input.current?.focus({ preventScroll: true });
+    pausedForQuestion.current = false;
+    stick.current = true;
+    scroll.current.scrollTop = scroll.current.scrollHeight;
+    setNearBottom(true);
+  }
   function track() {
+    if (pausedForQuestion.current) return;
     const el = scroll.current;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     setNearBottom(stick.current);
@@ -184,8 +222,20 @@ export function Chat({ session, project, rename, compact }) {
   }
   function closeModels() {
     change(old => ({ ...old, text: '' }));
-    input.current?.focus();
+    requestAnimationFrame(() => input.current?.focus());
   }
+  useEffect(() => {
+    if (!canStop || showModels) { setStopTurn(null); return; }
+    function requestStop(event) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') || event.target.closest?.('select')) return;
+      event.preventDefault();
+      setStopTurn(session.turn);
+    }
+    window.addEventListener('keydown', requestStop);
+    return () => window.removeEventListener('keydown', requestStop);
+  }, [canStop, showModels, session.turn]);
   async function selectModel(model, effort) {
     const sent = draft;
     try {
@@ -194,7 +244,7 @@ export function Chat({ session, project, rename, compact }) {
         setLocalSelection({ model, effort });
         setError('');
         change(old => old === sent ? { ...old, text: '' } : old);
-        input.current?.focus();
+        requestAnimationFrame(() => input.current?.focus());
       }
     } catch (err) { if (mounted.current) setError(explain(err)); }
   }
@@ -211,15 +261,18 @@ export function Chat({ session, project, rename, compact }) {
     locked.current = true; setSending(true); setError('');
     const sent = draft;
     try {
-      await api.send({ id, confirmed, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
+      const result = await api.send({ id, confirmed, steerTurn: canSteer && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
       setConfirmed(false);
       change(old => old === sent ? emptyDraft : old);
+      if (result?.newSessionId && mounted.current) openSession(result.newSessionId);
       stick.current = true;
     } catch (err) { if (mounted.current) setError(explain(err)); }
     finally { locked.current = false; if (mounted.current) { setSending(false); input.current?.focus(); } }
   }
-  async function stop() {
-    try { await api.stop(id); } catch (e) { setError(explain(e)); }
+  async function stop(turn) {
+    setStopTurn(null);
+    if (!canStop || turn !== session.turn) return;
+    try { await api.stop(id, turn); } catch (e) { if (mounted.current) setError(explain(e)); }
   }
   const details = <>
     {agent === 'codex' && <CodexFooter session={session} project={project}/>}
@@ -227,6 +280,7 @@ export function Chat({ session, project, rename, compact }) {
       <div className="native-id">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
     {session.nativeId && <div className="native-id" title={session.nativeId}><MessageSquareText size={11}/> 原生会话 <code>{session.nativeId}</code></div>}
   </>;
+  const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
   return <div className="chat">
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
@@ -234,26 +288,35 @@ export function Chat({ session, project, rename, compact }) {
       <button className="icon" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
-    <div className="feed" ref={scroll} onScroll={track}>
+    <div className="feed" data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
       <div className="feed-content">
         {!messages.length && !active && !historyError && <div className="empty-chat">
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
         </div>}
-        {messages.map(m => <Message m={m} agent={agent} key={m.id}/>)}
+        {messages.map(m => <Message m={m} agent={agent} key={m.id}>
+          {m.itemId && m.questions?.length > 0 && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
+            send={(text, turn, steer) => api.send({ id, confirmed, ...(steer ? { steerTurn: turn } : { expectedTurn: turn }), text, images: [] })}/>}
+        </Message>)}
         <ErrorLine>{historyError}</ErrorLine>
         {active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
           {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
       </div>
     </div>
     <div className="compose-area">
-      {!nearBottom && <button className="jump btn small" onClick={() => { scroll.current.scrollTop = scroll.current.scrollHeight; }}><ArrowDown/> 最新消息</button>}
       {session.offline && <div className="chat-notice notice" role="status">离线 · 上次状态为{states[state]}。{session.requests.length > 0 && '重连后可处理请求。'}{session.offline}</div>}
       {session.requests.map(q => <AgentQuestion key={q.key + q.title + q.details} q={q} id={id} unavailable={unavailable} report={setError}/>)}
+      {(!nearBottom || latestQuestion) && <div className="feed-actions">
+        {!nearBottom && <button className="btn small" onClick={jumpLatest}><ArrowDown/> 最新消息</button>}
+      {latestQuestion && <button className="btn small question-link" onClick={() => {
+        const form = document.getElementById('question-' + latestQuestion.id);
+        form?.scrollIntoView({ block: 'center' });
+        form?.focus({ preventScroll: true });
+      }}>查看待回答的提问</button>}</div>}
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
-      {showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>}
+      {!compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       <div className="composer">
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
@@ -261,20 +324,26 @@ export function Chat({ session, project, rename, compact }) {
             ? <img src={`data:${img.mime};base64,${img.data}`} alt={img.name}/>
             : <span className="attachment-pending" role="status">{draftError ? '待保存' : '保存中…'}</span>}
             <button className="remove" title="移除图片" aria-label={'移除 ' + img.name} onClick={() => change(old => ({ ...old, images: old.images.filter(i => i.key !== img.key) }))}><X size={12}/></button></div>)}</div>}
-        <textarea ref={input} aria-label="消息" aria-describedby="send-hint" readOnly={!savedDraft} placeholder={'给 ' + agents[agent] + ' 发消息，或输入 / 查看命令…'} value={draft.text}
-          onPaste={paste} onChange={e => change(old => ({ ...old, text: e.target.value }))}
-          onKeyDown={e => { if ((readyToSend || modelCommand) && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); send(); } }}/>
+        <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
+          readOnly={!savedDraft} hasImages={!!draft.images.length} canSubmit={readyToSend || modelCommand}
+          onText={text => change(old => ({ ...old, text }))} onPaste={paste} onSubmit={send}/>
         <div className="composer-tools">
           <input className="sr-only" type="file" accept={allowed.join(',')} multiple ref={files} tabIndex={-1} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
           <button className="attach" disabled={!savedDraft || uploading} aria-label="添加图片" onClick={() => files.current.click()}><ImagePlus size={17}/><span>{uploading ? '读取中…' : '添加图片'}</span></button>
           <span id="send-hint" className="send-hint">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
-          {active ? <button className="send stop" disabled={unavailable || state === 'stopping' || state === 'recovering'} aria-label="停止生成" title="停止生成" onClick={stop}><Square size={14} fill="currentColor"/></button> :
-            <button className="send" aria-label="发送消息" title="发送消息" disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={send}><ArrowUp size={19}/></button>}
+          {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
+          {(!active || canSteer || clearCommand) && <button className="send" aria-label={clearCommand ? '打开空白会话' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '打开空白会话' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={send}><ArrowUp size={19}/></button>}
         </div>
       </div>
       {compact && (agent === 'codex' || session.model || session.nativeId)
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}
     </div>
+    {canStop && stopTurn === session.turn && <Dialog title="停止当前轮次？" close={() => setStopTurn(null)}>
+      <p>停止「{session.title}」的本轮任务？</p>
+      <div className="form-actions end"><button className="btn" autoFocus onClick={() => setStopTurn(null)}>继续运行（Esc）</button>
+        <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
+    </Dialog>}
+    {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;
 }

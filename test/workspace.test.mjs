@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -538,5 +538,169 @@ for (const agent of ['codex', 'agy']) {
     await h.w.send({ id, text: 'check parameters' });
     await h.matches(id, s => s.outcome === 'completed');
     assert.equal(readFileSync(join(h.project.cwd, '.catalog-reads'), 'utf8'), agent + '\n');
+  });
+}
+
+test('追加使用原生轮次和回执；异步提问保留原生选项并可补读', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.send({ id, text: '异步选择' });
+  const live = await h.matches(id, (s, ms) => s.nativeTurn && ms.some(m => m.questions?.length) && s);
+  const question = h.w.store.history(id).messages.find(m => m.itemId === 'call_choices');
+  assert.deepEqual(question.questions[0].options, ['跳过','启用']);
+  assert.equal(live.state, 'running');
+  assert.equal(question.originTurn, live.turn);
+  const args = { id, turn: live.turn, agent: 'codex', project: h.project, operation: randomUUID(), message: {text: '补充', images: [png]} };
+  const rpc = h.connect();
+  try {
+    await Promise.all([rpc.request('steer', args), rpc.request('steer', args)]);
+    await h.matches(id, (s, ms) => s.turn === live.turn && ms.some(m => m.body === '补充' && m.images.length === 1));
+    const records = readFileSync(join(h.project.cwd, '.maestro-fixture-steers'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].expectedTurnId, live.nativeTurn);
+    assert.equal(records[0].input[1].type, 'image');
+    const refused = {...args, operation: randomUUID(), message:{text:'拒绝追加',images:[]}};
+    await assert.rejects(rpc.request('steer', refused), /turn not steerable/);
+    assert.match((await rpc.request('operation',{operation:refused.operation})).error, /turn not steerable/);
+    await h.w.send({id,steerTurn: live.turn,text:'接着执行'});
+    assert.equal(h.w.store.history(id).messages.filter(m => m.body==='接着执行').length,1);
+    await assert.rejects(h.w.stop(id, 'previous-turn'), /轮次已变化/);
+    assert.equal((await h.matches(id, s => s.state === 'running' && s)).turn, live.turn);
+    await h.w.stop(id, live.turn);
+    await h.matches(id, s => s.state==='idle');
+    await assert.rejects(h.w.send({id,steerTurn:live.turn,text:'过期追加'}), /结束|轮次/);
+    assert.equal(readFileSync(join(h.project.cwd,'.maestro-fixture-starts'),'utf8').trim().split('\n').length,1);
+    await h.w.send({ id, expectedTurn: live.turn, text: '下一轮' });
+    await h.matches(id, s => s.state === 'idle' && s.turn !== live.turn);
+    await assert.rejects(h.w.send({ id, expectedTurn: live.turn, text: '过期回答' }), /轮次已变化/);
+    h.w.store.db.prepare('DELETE FROM message_questions').run();
+    await h.w.readQuestionChoices(id);
+    assert.deepEqual(h.w.store.history(id).messages.find(m=>m.id===question.id).questions,question.questions);
+  } finally { rpc.close(); }
+});
+
+for (const agent of ['codex', 'agy']) {
+  test(agent + ' 输入命令前可读取和缓存当前项目的候选项', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent });
+    const other = h.w.createSession({ projectId: h.id, agent });
+    const reading = h.w.refreshCommands(id);
+    assert.equal(h.w.refreshCommands(id), reading);
+    const commands = await reading;
+    assert.deepEqual(commands.map(c => c.name), ['demo']);
+    assert.deepEqual(h.w.cachedCommands(other), agent === 'codex' ? commands : []);
+    const native = h.w.store.session(id).nativeId;
+    if (agent === 'agy') assert.ok(native);
+    assert.equal(h.w.store.history(id).messages.length, 0);
+    await h.detach(); h.attach();
+    assert.deepEqual(h.w.cachedCommands(id), commands);
+    await h.w.refreshCommands(id);
+    await h.w.send({ id, text: agent === 'codex' ? '/skill demo 查目录' : '/demo 查目录' });
+    const used = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+    if (agent === 'agy') assert.equal(used, native);
+    assert.deepEqual(readFileSync(join(h.project.cwd, '.maestro-fixture-starts'), 'utf8').trim().split('\n'), [used]);
+  });
+}
+
+test('agy 首次读取命令时发送消息，共用一个原生会话', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
+  writeFileSync(join(h.project.cwd, '.delay-command-catalog'), '');
+  const commands = h.w.refreshCommands(id);
+  const marker = join(h.project.cwd, '.opening-session');
+  await until(() => existsSync(marker));
+  await Promise.all([commands, h.w.send({ id, text: '开始' })]);
+  const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+  assert.equal(readFileSync(marker, 'utf8'), native);
+  assert.deepEqual(readdirSync(h.project.cwd).filter(f => f.startsWith('.maestro-fixture-agy-')), ['.maestro-fixture-agy-' + native + '.json']);
+});
+
+test('删除本机会话会清理关联数据并保留远端历史', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const kept = h.w.createSession({ projectId: h.id, agent: 'agy' });
+  await h.w.send({ id, text: '异步选择', images: [png] });
+  const running = await h.matches(id, (s, messages) => messages.some(m => m.questions?.length) && s);
+  assert.throws(() => h.w.deleteSession(id), /结束当前轮次/);
+  await h.w.stop(id);
+  await h.matches(id, s => s.state === 'idle');
+  const attachment = h.w.store.history(id).messages.find(m => m.images.length).images[0];
+  const models = await h.w.refreshModels(id);
+  h.w.selectModel({ id, model: models[0].id });
+  const oldHistory = h.w.store.history(id).messages.map(m => m.body);
+  h.w.deleteSession(id);
+  h.w.deleteSession(id);
+  assert.throws(() => h.w.store.image(attachment.id), /图片不存在/);
+  assert.deepEqual(h.w.index().sessions.map(s => s.id), [kept]);
+  assert.deepEqual(h.w.store.db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(h.w.store.modelPreference(id), undefined);
+  await h.detach(); h.attach();
+  assert.deepEqual(h.w.index().deletedDrafts, [id]);
+  h.w.clearedDrafts([id]);
+  assert.deepEqual(h.w.index().deletedDrafts, []);
+  const reopened = await h.w.openHistory({ projectId: h.id, agent: 'codex', nativeId: running.nativeId });
+  assert.notEqual(reopened.id, id);
+  assert.deepEqual(h.w.store.history(reopened.id).messages.map(m => m.body), oldHistory);
+});
+
+test('离线删除隔离在途同步，保留未获回执的消息', async t => {
+  const db = new Store(':memory:');
+  const sync = Promise.withResolvers(), began = Promise.withResolvers();
+  const w = new Workspace(db, () => ({ request(method) {
+    if (method === 'hello') return Promise.resolve('service');
+    assert.equal(method, 'sync'); began.resolve(); return sync.promise;
+  }, close() {} }));
+  t.after(async () => { await w.shutdown(); db.close(); });
+  const projectId = w.addProject({ target: 'offline', cwd: '/test', name: '测试' });
+  const id = w.createSession({ projectId, agent: 'agy' });
+  db.bind(id, id, 'service');
+  const work = w.update(id);
+  await began.promise;
+  db.db.prepare('INSERT INTO outbox VALUES(?,?,?)').run(id, 'send', '{}');
+  assert.throws(() => w.deleteSession(id), /操作回执/);
+  db.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+  w.deleteSession(id);
+  sync.reject(Error('SSH 已断开'));
+  await work;
+  assert.deepEqual(w.index().sessions, []);
+  assert.equal(w.offline.has(id), false);
+  assert.equal(w.nextSync.has(id), false);
+});
+
+for (const agent of ['codex', 'agy']) {
+  test(agent + ' 压缩原生上下文，clear 创建独立的空白会话', async t => {
+    const h = await setup(t);
+    writeFileSync(join(h.project.cwd, '.compact-available'), '');
+    const id = h.w.createSession({ projectId: h.id, agent });
+    await h.w.refreshModels(id);
+    h.w.selectModel({ id, model: 'second-model', effort: 'high' });
+    await h.w.send({ id, text: '记住 测试编号' });
+    const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+    assert.throws(() => h.w.send({ id, text: '/clear', images: [png] }), /移除图片/);
+    assert.throws(() => h.w.send({ id, text: '/clear 附加文字' }), /单独发送/);
+    if (agent === 'codex') assert.throws(() => h.w.send({ id, text: '/compact 附加文字' }), /单独发送/);
+    await h.w.send({ id, text: '/compact' });
+    if (agent === 'codex') {
+      const active = await h.matches(id, s => s.compacting && s.nativeTurn && s);
+      await assert.rejects(h.w.send({ id, steerTurn: active.turn, text: '补充' }), /不能追加/);
+    }
+    await h.matches(id, s => s.outcome === 'completed');
+    assert.equal(h.w.store.session(id).nativeId, native);
+    const nativeHistory = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-' + agent + '-' + native + '.json')));
+    const last = nativeHistory.turns.at(-1).items[0];
+    if (agent === 'codex') assert.equal(last.type, 'contextCompaction');
+    else {
+      assert.equal(last.content[0].text, '/compact');
+      assert.ok(h.w.store.history(id).messages.some(m => m.body === 'agy 已处理上下文压缩命令。'));
+    }
+    await h.w.send({ id, text: '取回' });
+    await h.matches(id, (s, ms) => s.outcome === 'completed' && ms.some(m => m.kind === 'assistant' && m.body === '测试编号'));
+    const { newSessionId } = h.w.send({ id, text: '/clear' });
+    const blank = h.w.index().sessions.find(s => s.id === newSessionId);
+    assert.deepEqual([blank.agent, blank.projectId, blank.nativeId, blank.model, blank.effort], [agent, h.id, null, 'second-model', 'high']);
+    assert.deepEqual(h.w.store.history(newSessionId).messages, []);
+    assert.ok(!h.w.store.history(id).messages.some(m => m.body === '/clear'));
+    await h.w.send({ id: newSessionId, text: '新的任务' });
+    assert.notEqual(await h.matches(newSessionId, s => s.outcome === 'completed' && s.nativeId), native);
   });
 }

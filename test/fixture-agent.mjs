@@ -152,6 +152,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       ? JSON.parse(readFileSync(record(nativeId)))
       : { id: nativeId, cwd, name: '终端会话', turns: [] };
     persist();
+    if (method === 'session/new' && existsSync(join(cwd, '.delay-command-catalog'))) {
+      writeFileSync(join(cwd, '.opening-session'), nativeId);
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
     if (method === 'session/load')
       for (const t of history.turns)
         for (const item of t.items) {
@@ -162,11 +166,28 @@ for await (const line of createInterface({ input: process.stdin })) {
             content: { type: 'text', text: user ? item.content[0].text : item.text },
           });
         }
-    if (agent === 'agy') update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'demo', description: 'Demo' }] });
+    if (agent === 'agy') {
+      const availableCommands = [{ name: 'demo', description: 'Demo' }];
+      if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
+      update({ sessionUpdate: 'available_commands_update', availableCommands });
+    }
     model = p.model ?? model;
     effort = p.config?.model_reasoning_effort ?? effort;
     reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, reasoningEffort: 'medium',
       thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
+  } else if (method === 'thread/compact/start') {
+    if (nativeId !== p.threadId || !resumed) { error('wrong thread for compact'); continue; }
+    turn = randomUUID();
+    history.turns.push({ id: turn, status: 'inProgress', items: [{ id: 'compact', type: 'contextCompaction' }] });
+    persist();
+    codex('turn/started', { turn: { id: turn } });
+    reply({});
+    timer = setTimeout(() => {
+      history.turns.at(-1).status = 'completed';
+      persist();
+      codex('item/completed', { item: { id: 'compact', type: 'contextCompaction' } });
+      codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+    }, 350);
   } else if (method === 'turn/start' || method === 'session/prompt') {
     if ((p.sessionId || p.threadId) !== nativeId) {
       error('wrong prompt session');
@@ -227,6 +248,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       codex('turn/completed', { turn: failed });
       continue;
     }
+    if (text === '异步选择') {
+      const item = { type: 'agentMessage', id: 'call_choices', delivery: 'async', text: '如何测试？\n- 跳过\n- 启用',
+        questions: [{ title: '如何测试？', options: ['跳过', '启用'] }] };
+      history.turns.at(-1).items.push(item);
+      persist();
+      codex('item/completed', { item });
+      continue;
+    }
     if (text === '等待') continue;
     if (agent === 'agy') {
       update({ sessionUpdate: 'tool_call', toolCallId: 'tool', title: '读取文件', status: 'in_progress' });
@@ -260,6 +289,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       timer = setTimeout(text === '延迟' ? finish : ask, 1800);
     } else if (text.includes('审批')) ask();
     else finish();
+  } else if (method === 'turn/steer') {
+    if (!turn || p.expectedTurnId !== turn || p.threadId !== nativeId || !p.clientUserMessageId) { error('wrong active turn'); continue; }
+    if (p.input[0]?.text === '拒绝追加') { error('turn not steerable'); continue; }
+    appendFileSync(join(cwd, '.maestro-fixture-steers'), JSON.stringify(p) + '\n');
+    history.turns.at(-1).items.push({ type: 'userMessage', id: p.clientUserMessageId, content: p.input });
+    persist();
+    reply({ turnId: turn });
   } else if (!method && id === 92)
     finish(!(answer?.decision === 'accept' || answer?.outcome?.optionId === 'allow'));
   else if (method === 'turn/interrupt' || method === 'session/cancel') {

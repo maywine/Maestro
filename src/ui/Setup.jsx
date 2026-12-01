@@ -38,7 +38,7 @@ function rememberProbe(id, values, result) {
   try { localStorage.setItem('maestro.probe.' + id, JSON.stringify({ location: probeLocation(values), result })); } catch {}
 }
 
-export function ProjectForm({ project, projects = [], currentProject, saved, configureCLI = false }) {
+export function ProjectForm({ project, projects = [], currentProject, saved, addAtNewLocation, configureCLI = false }) {
   const targets = [...new Set(projects.map(p => p.target))];
   const [selectedHost, setSelectedHost] = useState(currentProject?.target || '');
   const [values, setValues] = useState(() => project || { ...blank, ...connectionFields(currentProject) });
@@ -61,25 +61,26 @@ export function ProjectForm({ project, projects = [], currentProject, saved, con
     setSelectedHost(target);
     changeConnection(connectionFields(source));
   }
+  async function probeConnection() {
+    setChecking(true); setProbe(null); setError('');
+    try {
+      const result = await api.probe(values);
+      setProbe(result);
+      if (project && probeLocation(project) === probeLocation(values)) rememberProbe(project.id, values, result);
+    } catch (e) { setError(explain(e)); }
+    finally { setChecking(false); }
+  }
   async function submit(event) {
     event.preventDefault();
+    if (checking || saving) return;
     if (!values.cwd) { setPicking(true); return; }
-    const checkingOnly = event.nativeEvent.submitter?.value === 'probe';
-    setError('');
-    if (checkingOnly) setChecking(true); else setSaving(true);
+    setSaving(true); setError('');
     try {
-      if (checkingOnly) {
-        setProbe(null);
-        const result = await api.probe(values);
-        setProbe(result);
-        if (project && probeLocation(project) === probeLocation(values)) rememberProbe(project.id, values, result);
-      } else {
-        const id = project ? await api.editProject(values) : await api.addProject(values);
-        if (probe) rememberProbe(id, values, probe);
-        saved(id);
-      }
+      const id = project ? await api.editProject(values) : await api.addProject(values);
+      if (probe) rememberProbe(id, values, probe);
+      saved(id);
     } catch (e) { setError(explain(e)); }
-    finally { setChecking(false); setSaving(false); }
+    finally { setSaving(false); }
   }
   function chooseDirectory(cwd) {
     const useFolderName = !values.name || (!project && values.name === folderName(values.cwd, values.target));
@@ -95,10 +96,10 @@ export function ProjectForm({ project, projects = [], currentProject, saved, con
           {targets.map(target => <option key={target} value={target}>{target}</option>)}
           <option value="">连接新开发机…</option>
         </select></label>}
-        {!selectedHost && <label className={targets.length ? 'full-field' : undefined}>SSH 地址<input required className="mono" autoCapitalize="off" spellCheck={false} placeholder="dev@server 或 SSH 别名" value={values.target} onChange={e => changeConnection({ target: e.target.value })}/></label>}
+        {!selectedHost && <label className={targets.length ? 'full-field' : undefined}>SSH 地址<input required readOnly={!!addAtNewLocation} className="mono" autoCapitalize="off" spellCheck={false} placeholder="dev@server 或 SSH 别名" value={values.target} onChange={e => changeConnection({ target: e.target.value })}/></label>}
       </div>}
       {values.cwd && <>
-      {!configureCLI && <div className="selected-directory"><span>远端项目目录</span><div><Folder size={16}/><code>{values.cwd}</code><button type="button" className="btn small" onClick={() => setPicking(true)}>更改目录</button></div></div>}
+      {!configureCLI && <div className="selected-directory"><span>远端项目目录</span><div><Folder size={16}/><code>{values.cwd}</code><button type="button" className="btn small" onClick={addAtNewLocation || (() => setPicking(true))}>{addAtNewLocation ? '用新位置添加项目' : '更改目录'}</button></div></div>}
       <details className="advanced" open={configureCLI || undefined}><summary><ChevronDown size={14}/> 自定义 CLI 路径</summary>
         <div className="fields two">
           <label>Codex<input autoFocus={configureCLI && !probe?.codex} className="mono" value={values.codexBin} placeholder="codex" onChange={e => update({ codexBin: e.target.value })}/></label>
@@ -111,7 +112,7 @@ export function ProjectForm({ project, projects = [], currentProject, saved, con
       {probe && <div className={'probe-result' + (probe.codex && probe.agy ? '' : ' partial')} role="status">SSH 和目录可用 · Codex {probe.codex ? '已找到' : '未找到'} · Antigravity {probe.agy ? '已找到' : '未找到'}</div>}
       <ErrorLine>{error}</ErrorLine>
       <footer className={values.cwd ? "form-actions" : "form-actions end"}>
-        {values.cwd && <button className="btn subtle" type="submit" value="probe">{checking ? <LoaderCircle className="spin"/> : <PlugZap/>} 检测连接</button>}
+        {values.cwd && <button className="btn subtle" type="button" onClick={probeConnection}>{checking ? <LoaderCircle className="spin"/> : <PlugZap/>} 检测连接</button>}
         <button className="btn primary" type="submit" value="save">{!values.cwd ? '连接并选择目录' : project ? '保存设置' : '添加项目'} <ArrowRight/></button>
       </footer>
     </fieldset>

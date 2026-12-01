@@ -27,7 +27,7 @@ export function Dialog({ title, close, children, wide = false }) {
   }, []);
   return <dialog ref={ref} className={wide ? 'dialog wide' : 'dialog'} aria-labelledby={titleId}
     onCancel={e => { e.preventDefault(); e.stopPropagation(); close(); }}>
-    <header className="dialog-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon" aria-label="关闭" onClick={close}><X size={18}/></button></header>
+    <header className="dialog-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon" aria-label="关闭" aria-keyshortcuts="Escape" title="关闭（Esc）" onClick={close}><X size={18}/></button></header>
     {children}
   </dialog>;
 }

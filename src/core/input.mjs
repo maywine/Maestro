@@ -53,7 +53,7 @@ export function messageInput(input) {
   const text = input?.text ?? '';
   if (typeof text !== 'string' || text.length > 200000) throw new Error('单条消息最多 20 万字符。');
   const images = input.images ?? [];
-  if (images.length && /^(?:\/|\/\?|\/help|\/model(?:\s+[\s\S]*)?)$/u.test(text.trim()))
+  if (images.length && /^(?:\/|\/\?|\/help|\/(?:model|clear|compact)(?:\s+[\s\S]*)?)$/u.test(text.trim()))
     throw new Error('请先移除图片，再使用会话管理命令。');
   if (!Array.isArray(images) || images.length > MAX_IMAGES) throw new Error('每条消息最多添加 4 张图片。');
   let totalBytes = 0;

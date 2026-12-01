@@ -28,6 +28,47 @@ type snapshot struct {
 	Status, Error string
 }
 
+func (sv *server) commandCatalog(ctx context.Context, p params) (json.RawMessage, error) {
+	if p.Agent == "codex" {
+		return sv.inspect(ctx, job{params: p, Mode: "commands"})
+	}
+	if p.Agent != "agy" || p.ID == "" {
+		return nil, errors.New("缺少有效的会话或 Agent")
+	}
+	s, err := load(sv.j, p.ID)
+	fresh := errors.Is(err, sql.ErrNoRows)
+	if fresh {
+		s = session{ID: p.ID, Project: p.Project, Agent: p.Agent, Native: p.Native, State: "idle", Imported: p.Native != ""}
+	} else if err != nil {
+		return nil, err
+	}
+	if s.Agent != p.Agent || s.Project.Cwd != p.Project.Cwd {
+		return nil, errors.New("会话所属项目不同")
+	}
+	if active(s.State) {
+		return nil, errors.New("请在当前轮次结束后读取 agy 命令")
+	}
+	p.Native = s.Native
+	data, err := sv.inspect(ctx, job{params: p, Mode: "commands"})
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Native string `json:"nativeId"`
+	}
+	if err = json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	if result.Native == "" || (s.Native != "" && s.Native != result.Native) {
+		return nil, errors.New("原生会话 ID 不匹配")
+	}
+	if fresh || s.Native == "" {
+		s.Native = result.Native
+		err = sv.j.transact(func(tx *sql.Tx) error { return save(tx, &s) })
+	}
+	return data, err
+}
+
 func (sv *server) readCodexStatus(ctx context.Context, id string) error {
 	s, err := load(sv.j, id)
 	if err != nil || s.CodexStatus != nil || s.Agent != "codex" || s.Native == "" || active(s.State) {

@@ -20,6 +20,11 @@ import (
 	"time"
 )
 
+type message struct {
+	Text   string          `json:"text"`
+	Images json.RawMessage `json:"images"`
+}
+
 type params struct {
 	Preference *struct {
 		Model  string `json:"model"`
@@ -35,11 +40,8 @@ type params struct {
 	Key       string  `json:"key"`
 	Answer    string  `json:"answer"`
 	Confirmed bool    `json:"confirmed"`
-	Message   struct {
-		Text   string          `json:"text"`
-		Images json.RawMessage `json:"images"`
-	} `json:"message"`
-	Cursor string `json:"cursor,omitempty"`
+	Message   message `json:"message"`
+	Cursor    string  `json:"cursor,omitempty"`
 }
 type job struct {
 	params
@@ -51,6 +53,7 @@ type job struct {
 	Inspect     bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
+	Key         string          `json:"key"`
 	Model       string          `json:"model,omitempty"`
 	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
 	Type        string          `json:"type"`
@@ -63,19 +66,23 @@ type packet struct {
 	Uncertain   bool            `json:"uncertain"`
 }
 type control struct {
-	Type   string `json:"type"`
-	Key    string `json:"key,omitempty"`
-	Answer string `json:"answer,omitempty"`
+	NativeTurn string   `json:"nativeTurn,omitempty"`
+	Message    *message `json:"message,omitempty"`
+	Type       string   `json:"type"`
+	Key        string   `json:"key,omitempty"`
+	Answer     string   `json:"answer,omitempty"`
 }
 type task struct {
+	steers map[string]message
 	input  chan control
 	cancel context.CancelFunc
 }
 type server struct {
-	j      *journal
-	worker string
-	mu     sync.Mutex
-	tasks  map[string]*task
+	j          *journal
+	worker     string
+	mu         sync.Mutex
+	tasks      map[string]*task
+	agyOpening sync.Map
 }
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
@@ -113,6 +120,25 @@ func (sv *server) receipt(id string) (string, string, string, error) {
 }
 func active(state string) bool {
 	return slices.Contains([]string{"connecting", "waiting", "running", "stopping", "recovering"}, state)
+}
+
+func (sv *server) steerResult(ctx context.Context, op string) (string, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var result sql.NullString
+		if err := sv.j.QueryRowContext(ctx, "SELECT error FROM steer_results WHERE operation=?", op).Scan(&result); err != nil {
+			return "", err
+		}
+		if result.Valid {
+			return result.String, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 func (sv *server) mutate(method string, p params) error {
 	sv.mu.Lock()
@@ -162,6 +188,7 @@ func (sv *server) mutate(method string, p params) error {
 			s.Project = p.Project
 			s.Turn = p.Operation
 			s.NativeTurn = ""
+			s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
 			s.State = "connecting"
 			s.Outcome = ""
 			s.Requests = nil
@@ -174,6 +201,17 @@ func (sv *server) mutate(method string, p params) error {
 			next = job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, Model: s.Model, Effort: s.Effort}
 			next.Native = s.Native
 			next.Turn = s.Turn
+		case "steer":
+			if t == nil || s.Agent != "codex" || s.NativeTurn == "" || s.Compacting || (s.State != "running" && s.State != "waiting") {
+				return errors.New("此轮已结束或尚不能追加消息")
+			}
+			if len(t.steers) >= cap(t.input) || len(t.input) == cap(t.input) {
+				return errors.New("请等待上一条追加消息的回执")
+			}
+			if _, err := tx.Exec("INSERT INTO steer_results(operation) VALUES(?)", p.Operation); err != nil {
+				return err
+			}
+			command = control{Type: "steer", Key: p.Operation, NativeTurn: s.NativeTurn, Message: &p.Message}
 		case "answer":
 			if t == nil || s.State != "waiting" {
 				return errors.New("请求已经结束")
@@ -217,10 +255,13 @@ func (sv *server) mutate(method string, p params) error {
 	}
 	if next.Mode == "send" {
 		ctx, cancel := context.WithCancel(context.Background())
-		t = &task{input: make(chan control, 32), cancel: cancel}
+		t = &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]message)}
 		sv.tasks[p.ID] = t
 		go sv.run(ctx, t, next)
 	} else {
+		if method == "steer" {
+			t.steers[p.Operation] = p.Message
+		}
 		sv.deliver(t, command)
 	}
 	return nil
@@ -250,6 +291,18 @@ func (sv *server) process(j job, t *task, p packet) error {
 	defer sv.mu.Unlock()
 	err := sv.change(j.ID, func(tx *sql.Tx, s *session) error {
 		switch p.Type {
+		case "steered":
+			msg, ok := t.steers[p.Key]
+			if !ok {
+				return nil
+			}
+			if p.Error == "" {
+				if err := add(tx, s, entry{Key: s.Turn + "/steer/" + p.Key, Kind: "user", Body: msg.Text, Images: msg.Images}); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec("UPDATE steer_results SET error=? WHERE operation=?", p.Error, p.Key)
+			return err
 		case "model":
 			if s.Turn == j.Turn && s.State != "stopping" {
 				s.Model, s.Effort = p.Model, ""
@@ -288,6 +341,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 	if err == nil && p.Type == "native" {
 		sv.deliver(t, control{Type: "ready"})
 	}
+	if err == nil && p.Type == "steered" {
+		delete(t.steers, p.Key)
+	}
 	return err
 }
 func (sv *server) run(ctx context.Context, t *task, j job) {
@@ -297,8 +353,14 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 	defer sv.mu.Unlock()
 	var lost *session
 	err = sv.change(j.ID, func(tx *sql.Tx, s *session) error {
+		for op := range t.steers {
+			if _, updateErr := tx.Exec("UPDATE steer_results SET error=? WHERE operation=? AND error IS NULL", "未收到 Codex 的追加回执，请核对原会话。", op); updateErr != nil {
+				return updateErr
+			}
+		}
 		var e entry
 		s.State = "idle"
+		s.Compacting = false
 		s.Outcome = "completed"
 		switch {
 		case err != nil:

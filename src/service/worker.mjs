@@ -14,10 +14,26 @@ process.stdout.on('error', (err) => {
   process.exit(0);
 });
 const write = (packet) => process.stdout.write(JSON.stringify(packet) + '\n');
-let rpc, interrupt, stopping, ready, stopTimer;
+let rpc, interrupt, steer, stopping, ready, stopTimer;
 let nativeReady = false;
 const questions = new Map();
+const supplements = new Set();
+async function supplement(packet) {
+  try {
+    if (!steer || stopping) throw new Error('本轮已结束或正在停止。');
+    await steer(packet.nativeTurn, packet.key, messageInput(packet.message));
+    write({ type: 'steered', key: packet.key });
+  } catch (error) {
+    write({ type: 'steered', key: packet.key, error: '追加消息未获确认。' + error.message });
+  }
+}
 function control(packet) {
+  if (packet.type === 'steer') {
+    const work = supplement(packet);
+    supplements.add(work);
+    work.finally(() => supplements.delete(work));
+    return;
+  }
   if (packet.type === 'ready') ready?.();
   if (packet.type === 'answer') questions.get(packet.key)?.(packet.answer ?? '');
   if (packet.type !== 'stop' || stopping) return;
@@ -64,6 +80,7 @@ async function run(job) {
       nativeReady = true;
     },
     started: (nativeTurn) => write({ type: 'started', nativeTurn }),
+    setSteer: fn => { steer = fn; },
     setInterrupt: (fn) => {
       interrupt = fn;
     },
@@ -84,6 +101,8 @@ async function run(job) {
     },
   };
   const note = await (job.agent === 'codex' ? runCodex(ctx) : runAgy(ctx));
+  steer = null;
+  await Promise.all(supplements);
   return { note };
 }
 let started = false;

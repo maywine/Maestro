@@ -17,18 +17,51 @@ export async function initializeAgy(rpc) {
   return hello.agentCapabilities || {};
 }
 
+export async function openAgySession(rpc, caps, cwd, sessionId) {
+  const params = { cwd, mcpServers: [] };
+  if (!sessionId) return rpc.request('session/new', params);
+  const method = caps.sessionCapabilities?.resume ? 'session/resume' : caps.loadSession ? 'session/load' : null;
+  if (!method) throw new Error('远端 agy 未声明会话恢复能力，请升级 CLI。');
+  try {
+    const opened = await rpc.request(method, { ...params, sessionId });
+    if (opened?.sessionId && opened.sessionId !== sessionId) throw new Error('原生会话 ID 不匹配');
+    return opened;
+  } catch (error) {
+    throw new Error('无法恢复 agy 会话。' + error.message + '。请检查开发机账号和历史，或新建会话。');
+  }
+}
+
+export function agyCommandUpdates() {
+  const bySession = new Map();
+  let onUpdate;
+  return {
+    notify(method, p) {
+      if (method !== 'session/update' || p.update?.sessionUpdate !== 'available_commands_update') return;
+      bySession.set(p.sessionId, p.update.availableCommands);
+      onUpdate?.(p.sessionId);
+    },
+    async read(sessionId, rpc) {
+      if (!bySession.has(sessionId)) {
+        let timer;
+        try {
+          await Promise.race([new Promise(resolve => {
+            onUpdate = id => { if (id === sessionId) resolve(); };
+            timer = setTimeout(resolve, 2500);
+          }), rpc.closed.then(err => { throw err; })]);
+        } finally { clearTimeout(timer); onUpdate = null; }
+      }
+      return bySession.get(sessionId);
+    },
+  };
+}
+
 export async function runAgy(ctx) {
   let sessionId, accepting = false, textKey;
   let sequence = 0;
   const tools = new Map();
-  const commandsBySession = new Map();
-  let commandsReceived;
+  const available = agyCommandUpdates();
   const notify = (method, p) => {
-    if (method === 'session/update' && p.update?.sessionUpdate === 'available_commands_update') {
-      commandsBySession.set(p.sessionId, p.update.availableCommands);
-      if (p.sessionId === sessionId) commandsReceived?.();
-      return;
-    }
+    available.notify(method, p);
     // session/load may replay the entire history before it responds.
     if (!accepting || method !== 'session/update' || p.sessionId !== sessionId) return;
     const u = p.update;
@@ -59,22 +92,8 @@ export async function runAgy(ctx) {
   const rpc = ctx.connect(notify, request);
   const caps = await initializeAgy(rpc);
   if (ctx.message.images.length && !caps.promptCapabilities?.image) throw new Error('远端 agy 未声明图片支持，请升级 CLI。');
-  const params = { cwd: ctx.project.cwd, mcpServers: [] };
-  sessionId = ctx.session.nativeId;
-  let opened;
-  if (sessionId) {
-    const method = caps.sessionCapabilities?.resume ? 'session/resume' : caps.loadSession ? 'session/load' : null;
-    if (!method) throw new Error('远端 agy 未声明会话恢复能力，请升级 CLI。');
-    try {
-      opened = await rpc.request(method, { ...params, sessionId });
-      if (opened?.sessionId && opened.sessionId !== sessionId) throw new Error('原生会话 ID 不匹配');
-    } catch (error) {
-      throw new Error('无法恢复 agy 会话。' + error.message + '。请检查开发机账号和历史，或新建会话。');
-    }
-  } else {
-    opened = await rpc.request('session/new', params);
-    sessionId = opened.sessionId;
-  }
+  const opened = await openAgySession(rpc, caps, ctx.project.cwd, ctx.session.nativeId);
+  sessionId = ctx.session.nativeId || opened.sessionId;
   await ctx.ready(sessionId);
   const command = sessionCommand(ctx.message.text);
   const modelConfig = opened?.configOptions?.find(o => o.type === 'select' && (o.category === 'model' || o.id === 'model'));
@@ -118,16 +137,9 @@ export async function runAgy(ctx) {
   }
   let text = ctx.message.text;
   if (command) {
-    if (!commandsBySession.has(sessionId)) {
-      let timer;
-      try {
-        await Promise.race([new Promise(resolve => { commandsReceived = resolve; timer = setTimeout(resolve, 2500); }),
-          rpc.closed.then(err => { throw err; })]);
-      } finally { clearTimeout(timer); commandsReceived = null; }
-    }
-    const commands = commandsBySession.get(sessionId) || [];
-    if (command.name === 'help') return ['/model  选择模型', '/skills  选择 agy 命令或技能',
-      ...commands.map(c => '/' + c.name)].join('\n');
+    const commands = await available.read(sessionId, rpc) || [];
+    if (command.name === 'help') return ['/model  选择模型', '/clear  打开空白会话', '/skills  选择 agy 命令或技能',
+      ...commands.filter(c => c.name !== 'clear').map(c => '/' + c.name)].join('\n');
     if (['skill', 'skills'].includes(command.name)) {
       const { name, task } = splitInvocation(command.args);
       const selection = await chooseInvocation(ctx, commands, name, task, '/', '选择 agy 命令或技能');
@@ -145,4 +157,5 @@ export async function runAgy(ctx) {
   const result = await rpc.request('session/prompt', { sessionId, prompt }, 0);
   if (result.stopReason === 'cancelled') return '已停止。';
   if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
+  if (command?.name === 'compact' && result.stopReason === 'end_turn') return 'agy 已处理上下文压缩命令。';
 }

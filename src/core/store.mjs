@@ -35,7 +35,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS outbox (
         sessionId TEXT PRIMARY KEY REFERENCES sessions(id), method TEXT NOT NULL, payload TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS deleted_session_drafts (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS model_catalogs (scope TEXT PRIMARY KEY, models TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS command_catalogs (scope TEXT PRIMARY KEY, commands TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS message_questions (messageId INTEGER PRIMARY KEY REFERENCES messages(id), data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS model_preferences (
         sessionId TEXT PRIMARY KEY REFERENCES sessions(id), model TEXT NOT NULL, effort TEXT NOT NULL, operation TEXT
       );
@@ -93,6 +96,23 @@ export class Store {
     return id;
   }
 
+  hasSession(id) {
+    return !!this.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id);
+  }
+
+  deleteSession(id) {
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM images WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+      this.db.prepare('DELETE FROM message_questions WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+      this.db.prepare('DELETE FROM messages WHERE sessionId=?').run(id);
+      this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
+      this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
+      this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
+      this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+      this.db.prepare('INSERT OR IGNORE INTO deleted_session_drafts VALUES(?)').run(id);
+    });
+  }
+
   saveNativeId(id, nativeId) {
     if (typeof nativeId !== 'string' || !nativeId) throw new Error('Agent 未返回原生会话 ID。');
     this.db.prepare('UPDATE sessions SET nativeId=? WHERE id=?').run(nativeId, id);
@@ -129,6 +149,7 @@ export class Store {
       if (found < 0) continue;
       matches.add(entry.key);
       this.db.prepare('UPDATE messages SET msgKey=? WHERE id=?').run('remote/' + entry.key, old[found].id);
+      if (entry.questions?.length) this.saveQuestions(old[found].id, entry.questions);
       offset = found + 1;
     }
     for (const page of pages) this.applyPage(id, page, matches);
@@ -146,6 +167,7 @@ export class Store {
       if (seq !== cursor + 1) throw new Error('事件序号不连续。');
       if (entry.kind === 'state' || existing?.has(entry.key)) { cursor = seq; continue; }
       const messageId = this.entry(id, { ...entry, key: 'remote/' + entry.key });
+      if (entry.questions?.length) this.saveQuestions(messageId, entry.questions);
       for (const img of entry.images || []) {
         this.db.prepare('INSERT INTO images VALUES (?,?,?,?,?)')
           .run(randomUUID(), messageId, img.name, img.mime, Buffer.from(img.data, 'base64'));
@@ -158,7 +180,7 @@ export class Store {
       cursor = seq;
     }
     const s = page.session;
-    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, requests: s.requests || [], imported: s.imported, codexStatus: s.codexStatus, model: s.model, effort: s.effort });
+    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], imported: s.imported, codexStatus: s.codexStatus, model: s.model, effort: s.effort });
     if (s.model) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;
@@ -176,11 +198,43 @@ export class Store {
     return record.id;
   }
 
+  saveQuestions(messageId, questions) {
+    this.db.prepare('INSERT OR REPLACE INTO message_questions VALUES(?,?)').run(messageId, JSON.stringify(questions));
+  }
+
+  restoreQuestions(id, items) {
+    return this.transaction(() => {
+      let changed = false;
+      const messages = this.db.prepare(`SELECT id,msgKey FROM messages WHERE sessionId=? AND kind='assistant'
+        AND NOT EXISTS (SELECT 1 FROM message_questions WHERE messageId=messages.id)`).all(id);
+      const questions = new Map(items.map(item => [item.itemId, item.questions]));
+      for (const row of messages) {
+        const list = questions.get(row.msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1]);
+        if (!list?.length) continue;
+        this.saveQuestions(row.id, list);
+        this.db.prepare('UPDATE messages SET revision=? WHERE id=?').run(++this.revision, row.id);
+        changed = true;
+      }
+      return changed;
+    });
+  }
+
   history(id, after = 0) {
     this.session(id);
-    const messages = this.db.prepare('SELECT id,kind,label,body,time FROM messages WHERE sessionId=? AND revision>? ORDER BY id').all(id, after);
+    const messages = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data FROM messages m
+      LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND revision>? ORDER BY id`).all(id, after);
     const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
     for (const m of messages) {
+      if (m.kind === 'assistant') m.itemId = m.msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
+      if (m.data) {
+        m.questions = JSON.parse(m.data);
+        const live = /^remote\/([^/]+)\/ai:/.exec(m.msgKey);
+        const imported = /^remote\/history\/([^/]+)\/ai:/.exec(m.msgKey);
+        if (live) m.originTurn = live[1];
+        if (imported) m.originNativeTurn = imported[1];
+      }
+      delete m.msgKey;
+      delete m.data;
       m.images = images.all(m.id);
     }
     return { messages, revision: this.revision };

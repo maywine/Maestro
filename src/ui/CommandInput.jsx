@@ -1,0 +1,132 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { agents, api, explain } from './shared.jsx';
+
+const common = [
+  { name: 'model', description: '选择模型和推理等级', insert: '/model' },
+  { name: 'skills', description: '选择技能或命令', insert: '/skills' },
+  { name: 'skill', description: '按名称调用技能或命令', insert: '/skill ' },
+  { name: 'compact', description: '压缩当前会话的上下文', insert: '/compact' },
+  { name: 'clear', description: '打开空白会话，保留原会话', insert: '/clear' },
+  { name: 'help', description: '查看命令帮助', insert: '/help' },
+];
+const token = /^\/[\p{L}\p{N}_.:-]*$/u;
+const skill = /^\/skills? ([\p{L}\p{N}_.:-]*)$/u;
+
+function suggestions(agent, text, commands, active) {
+  const sub = skill.exec(text);
+  const query = (sub ? sub[1] : text.slice(1)).toLowerCase();
+  const options = sub ? [] : common.filter(c => (!active || ['model', 'clear'].includes(c.name)) &&
+    (c.name !== 'compact' || agent === 'codex' || commands.some(cmd => cmd.name === 'compact')));
+  const seen = new Set();
+  if (!active) {
+    for (const { name, description } of commands) {
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      if (!sub && agent === 'agy' && ['clear', 'compact'].includes(name)) continue;
+      const useSkill = !!sub || agent === 'codex' || common.some(c => c.name === name);
+      options.push({ name, description, insert: (useSkill ? '/skill ' : '/') + name + ' ' });
+    }
+  }
+  return options.filter(c => c.name.toLowerCase().includes(query) || c.description?.toLowerCase().includes(query))
+    .sort((a, b) => Number(b.name.toLowerCase().startsWith(query)) - Number(a.name.toLowerCase().startsWith(query)));
+}
+
+export function CommandInput({ input, text, session, project, active, readOnly, hasImages, canSubmit, onText, onPaste, onSubmit }) {
+  const listId = useId(), menu = useRef(null);
+  const [focused, setFocused] = useState(false), [atEnd, setAtEnd] = useState(true);
+  const [dismissed, setDismissed] = useState(null), [chosen, setChosen] = useState(null);
+  const [composing, setComposing] = useState(false);
+  const [catalog, setCatalog] = useState({ commands: [] });
+  const refreshed = useRef(null);
+  const [box, setBox] = useState(null);
+  const { id, agent, offline } = session;
+  const scope = JSON.stringify([id, project.target, project.cwd, project[agent + 'Bin']]);
+  const open = focused && atEnd && !readOnly && !composing && !hasImages && text !== dismissed && text !== '/model' &&
+    (token.test(text) || (!active && skill.test(text)));
+  const fetchCatalog = open && !active;
+  const version = JSON.stringify([scope, session.turn]);
+  useEffect(() => {
+    if (offline) refreshed.current = null;
+    if (!fetchCatalog || (!offline && refreshed.current === version)) return;
+    let current = true;
+    async function load() {
+      try {
+        const cached = await api.cachedCommands(id);
+        if (!current) return;
+        setCatalog({ scope, commands: cached, loading: !offline, error: offline ? '离线，显示本机已保存的命令。' : '' });
+        if (offline) return;
+        const commands = await api.refreshCommands(id);
+        if (current) { refreshed.current = version; setCatalog({ scope, commands }); }
+      } catch (error) {
+        const message = explain(error).includes('未知的服务请求') ? '请更新开发机上的 Maestro 服务以读取远端命令。' : '远端命令未刷新。重新输入 / 可重试。';
+        if (current) setCatalog(old => ({ scope, commands: old.scope === scope ? old.commands : [], error: message }));
+      }
+    }
+    load();
+    return () => { current = false; };
+  }, [fetchCatalog, scope, version, id, offline]);
+  const options = open ? suggestions(agent, text, catalog.scope === scope ? catalog.commands : [], active) : [];
+  const index = Math.max(0, options.findIndex(c => c.insert === chosen));
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rect = input.current.getBoundingClientRect();
+      setBox({ left: rect.left, width: rect.width, bottom: window.innerHeight - rect.top + 5, maxHeight: Math.max(40, Math.min(256, rect.top - 16)) });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(input.current.closest('.compose-area'));
+    window.addEventListener('resize', place);
+    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
+  }, [open, input]);
+  useLayoutEffect(() => {
+    menu.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [index, open]);
+  function select(option) {
+    onText(option.insert);
+    setChosen(null);
+    setDismissed(option.insert === '/skill ' ? null : option.insert);
+    input.current.focus();
+  }
+  function keyDown(event) {
+    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (open && event.key === 'Escape') { event.preventDefault(); setDismissed(text); return; }
+    if (open && options.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        setChosen(options[next].insert);
+        return;
+      }
+      if (event.key === 'Tab' || (event.key === 'Enter' && (chosen || !options.some(o => o.insert.trimEnd() === text)))) {
+        event.preventDefault(); select(options[index]); return;
+      }
+    }
+    if (canSubmit && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(); }
+  }
+  return <><textarea ref={input} aria-label="消息" aria-describedby="send-hint" aria-autocomplete="list" aria-haspopup="listbox"
+    aria-controls={open ? listId : undefined} aria-activedescendant={open && options.length ? listId + index : undefined}
+    placeholder={'给 ' + agents[agent] + ' 发消息，或输入 / 查看命令…'} readOnly={readOnly} value={text}
+    onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onSelect={e => {
+      const el = e.currentTarget;
+      setAtEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
+    }}
+    onPaste={onPaste} onChange={e => {
+      const el = e.currentTarget;
+      setFocused(el === document.activeElement);
+      setAtEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
+      setDismissed(null); setChosen(null); onText(el.value);
+    }} onKeyDown={keyDown}/>
+    {open && box && createPortal(<div className="command-menu" style={box}>
+      <div ref={menu} role="listbox" id={listId} aria-label="可用命令">{options.map((c, i) => <button type="button" role="option"
+        aria-selected={i === index} id={listId + i} tabIndex={-1} key={c.insert} onMouseDown={e => e.preventDefault()} onClick={() => select(c)}>
+        <code>{c.insert.trimEnd()}</code><span>{c.description}</span></button>)}</div>
+      {!active && catalog.scope === scope && catalog.error ? <small role="status">{catalog.error}</small> :
+        !active && (catalog.loading || catalog.scope !== scope) ? <small role="status">正在读取远端命令…</small> :
+        !options.length && <small role="status">没有匹配的命令</small>}
+      {!!options.length && <small className="command-keys">↑ ↓ 选择 · Tab 补全 · Esc 收起</small>}
+    </div>, document.body)}
+  </>;
+}

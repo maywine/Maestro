@@ -29,21 +29,23 @@ function openDatabase() {
 function sessionDraft(id) {
   let savedImages = [];
   let snapshot = { draft: null, savedImages, error: '' };
-  let database, loading = false;
+  let database, loading = false, discarded = false;
   const listeners = new Set();
   function publish(draft, error) {
     snapshot = { draft, savedImages, error };
     for (const listener of listeners) listener();
   }
   async function load() {
-    if (loading || snapshot.draft) return;
+    if (discarded || loading || snapshot.draft) return;
     loading = true;
     try {
       database = await openDatabase();
+      if (discarded) return;
       const tx = database.transaction('parts');
       const store = tx.objectStore('parts');
       const text = store.get([id, 'text']), images = store.get([id, 'images']);
       tx.oncomplete = () => {
+        if (discarded) return;
         loading = false;
         savedImages = images.result ?? [];
         let edits;
@@ -63,6 +65,7 @@ function sessionDraft(id) {
     publish(null, '无法读取本机草稿。');
   }
   function persist(draft, previous) {
+    if (discarded) return;
     pendingDrafts.set(id, draft);
     const failed = () => publish(snapshot.draft, '草稿未保存到本机。');
     try {
@@ -90,11 +93,12 @@ function sessionDraft(id) {
   }
   return {
     load,
+    discard() { discarded = true; },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     snapshot: () => snapshot,
     change(update) {
       const previous = snapshot.draft;
-      if (!previous) return;
+      if (discarded || !previous) return;
       const draft = update(previous);
       if (draft === previous) return;
       const error = snapshot.error;
@@ -106,6 +110,35 @@ function sessionDraft(id) {
       else load();
     },
   };
+}
+
+export async function clearSessionDrafts(ids) {
+  const prefixes = ids.map(id => JSON.stringify(['answer', id]).slice(0, -1) + ',');
+  const matches = key => typeof key === 'string' && (ids.includes(key) || prefixes.some(prefix => key.startsWith(prefix)));
+  for (const [key, record] of sessions) {
+    if (!matches(key)) continue;
+    record.discard();
+    sessions.delete(key);
+    pendingDrafts.delete(key);
+  }
+  const database = await openDatabase();
+  await new Promise((resolve, reject) => {
+    const tx = database.transaction('parts', 'readwrite');
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+    const store = tx.objectStore('parts');
+    const scan = store.openKeyCursor();
+    scan.onsuccess = () => {
+      const cursor = scan.result;
+      if (!cursor) return;
+      if (matches(cursor.key[0])) store.delete(cursor.primaryKey);
+      cursor.continue();
+    };
+  });
+  const prefix = recoveryKey('');
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(prefix) && matches(key.slice(prefix.length))) localStorage.removeItem(key);
+  }
 }
 
 export function useSessionDraft(id) {

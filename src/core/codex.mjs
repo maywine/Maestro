@@ -7,6 +7,7 @@ const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本�
 
 export function activity(item) {
   switch (item.type) {
+    case 'contextCompaction': return ['压缩上下文', ''];
     case 'commandExecution':
       return ['执行命令', [item.command, item.aggregatedOutput].filter(Boolean).join('\n')];
     case 'fileChange':
@@ -47,11 +48,27 @@ export async function readWeeklyLimit(rpc, timeout) {
   return weeklyLimit(result.rateLimitsByLimitId?.codex ?? result.rateLimits);
 }
 
+function userInput(text, images) {
+  const input = images.map(img => ({ type: 'image', url: `data:${img.mime};base64,${img.data}` }));
+  if (text) input.unshift({ type: 'text', text, text_elements: [] });
+  return input;
+}
+
+export async function codexSkills(rpc, cwd) {
+  const { data } = await rpc.request('skills/list', { cwds: [cwd] });
+  return data.filter(group => data.length === 1 || group.cwd === cwd).flatMap(group => group.skills)
+    .filter(s => s.enabled && s.path);
+}
+
 async function codexInput(ctx, rpc) {
   const { text } = ctx.message;
   const command = sessionCommand(text);
   if (command?.name === 'help')
-    return { note: '/model  选择模型\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
+    return { note: '/model  选择模型\n/compact  压缩当前上下文\n/clear  打开空白会话\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
+  if (command?.name === 'compact') {
+    if (command.args) throw new Error('/compact 请单独发送。');
+    return ctx.session.nativeId ? { compact: true } : { note: '当前会话还没有可压缩的上下文。' };
+  }
   if (command?.name === 'model') {
     const models = await codexModels(rpc);
     const model = await chooseModel(ctx, models, command.args, ctx.session.model || ctx.previousStatus?.model);
@@ -63,9 +80,7 @@ async function codexInput(ctx, rpc) {
   if (command && !skillCommand) throw new Error('此 Codex 命令尚未接入。输入 / 查看可用命令。');
   const mentions = new Set(Array.from(text.matchAll(/(?:^|[\s(（，,])\$([\p{L}\p{N}_:-]+(?:\.[\p{L}\p{N}_:-]+)*)/gu), m => m[1]));
   if (!skillCommand && !mentions.size) return { text };
-  const { data } = await rpc.request('skills/list', { cwds: [ctx.project.cwd] });
-  const skills = data.filter(group => data.length === 1 || group.cwd === ctx.project.cwd).flatMap(group => group.skills)
-    .filter(s => s.enabled && s.path);
+  const skills = await codexSkills(rpc, ctx.project.cwd);
   if (skillCommand) {
     const { name, task } = splitInvocation(command.args);
     const selection = await chooseInvocation(ctx, skills, name, task, '$', '选择 Codex 技能');
@@ -95,7 +110,7 @@ export async function runCodex(ctx) {
     if (Number.isSafeInteger(tokens) && tokens >= 0)
       updateStatus({ context: { tokens, window: Number.isSafeInteger(window) && window > 0 ? window : undefined } });
   }
-  let completed;
+  let completed, compactStarted;
   const completion = new Promise(resolve => { completed = resolve; });
   const earlyCompletions = new Map();
   const commands = new Map();
@@ -107,7 +122,9 @@ export async function runCodex(ctx) {
       return;
     }
     if (!accepting || p.threadId !== threadId || (turnId && p.turnId && p.turnId !== turnId)) return;
-    if (method === 'thread/tokenUsage/updated') {
+    if (method === 'turn/started' && compactStarted) {
+      compactStarted(p.turn.id);
+    } else if (method === 'thread/tokenUsage/updated') {
       if (turnId) updateUsage(p.tokenUsage);
       else earlyUsage.set(p.turnId, p.tokenUsage);
     } else if (method === 'thread/settings/updated') {
@@ -131,7 +148,7 @@ export async function runCodex(ctx) {
       const item = p.item;
       const done = method === 'item/completed';
       if (item.type === 'agentMessage' || item.type === 'plan') {
-        if (done && item.text) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text });
+        if (done && (item.text || item.questions?.length)) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text || '', questions: item.questions || undefined });
         return;
       }
       const desc = activity(item);
@@ -159,7 +176,7 @@ export async function runCodex(ctx) {
       const answers = {};
       for (const question of p.questions) {
         const answer = await ctx.ask(id, { title: question.header || 'Codex 提问', details: question.question,
-          options: (question.options || []).map(o => ({ id: o.label, label: o.label })),
+          options: (question.options || []).map(o => ({ id: o.label, label: o.label, description: o.description })),
           freeText: question.isOther || !question.options?.length });
         answers[question.id] = { answers: answer == null ? [] : [answer] };
       }
@@ -198,14 +215,33 @@ export async function runCodex(ctx) {
   readWeeklyLimit(rpc, 0).then(weekly => {
     if (weekly && weeklyRevision === revision) updateStatus({ weekly });
   }).catch(() => {});
-  const { images } = ctx.message;
-  const input = images.map(img => ({ type: 'image', url: `data:${img.mime};base64,${img.data}` }));
-  if (invocation.text) input.unshift({ type: 'text', text: invocation.text, text_elements: [] });
-  for (const { name, path } of invocation.skills || []) input.push({ type: 'skill', name, path });
-  const response = await rpc.request('turn/start', { threadId, input, effort: ctx.session.effort || undefined });
-  turnId = response.turn.id;
+  if (invocation.compact) {
+    const started = new Promise(resolve => { compactStarted = resolve; });
+    let timer;
+    try {
+      await rpc.request('thread/compact/start', { threadId });
+      turnId = await Promise.race([started, rpc.closed.then(err => { throw err; }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Codex 尚未确认压缩轮次，请检查原生会话。')), 45000); })]);
+    } finally { clearTimeout(timer); compactStarted = null; }
+  } else {
+    const input = userInput(invocation.text, ctx.message.images);
+    for (const { name, path } of invocation.skills || []) input.push({ type: 'skill', name, path });
+    const response = await rpc.request('turn/start', { threadId, input, effort: ctx.session.effort || undefined });
+    turnId = response.turn.id;
+  }
   if (earlyUsage.has(turnId)) updateUsage(earlyUsage.get(turnId));
   earlyUsage.clear();
+  if (!invocation.compact) ctx.setSteer(async (expectedTurnId, operation, message) => {
+    if (!accepting || expectedTurnId !== turnId) throw new Error('轮次已变化。');
+    let timer;
+    try {
+      const result = await Promise.race([
+        rpc.request('turn/steer', { threadId, expectedTurnId, clientUserMessageId: operation, input: userInput(message.text, message.images) }, 0),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('请核对原会话中的追加消息。')), 15000); }),
+      ]);
+      if (result.turnId !== expectedTurnId) throw new Error('回执轮次不匹配。');
+    } finally { clearTimeout(timer); }
+  });
   ctx.started(turnId);
   ctx.setInterrupt(() => rpc.request('turn/interrupt', { threadId, turnId }, 5000));
   const turn = earlyCompletions.get(turnId) || await Promise.race([
@@ -220,4 +256,5 @@ export async function runCodex(ctx) {
     throw new Error(reason);
   }
   if (turn.status === 'interrupted') return '已停止。';
+  if (invocation.compact) return '上下文压缩完成。';
 }

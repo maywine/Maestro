@@ -48,7 +48,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
     store = new Store(join(app.getPath('userData'), 'maestro.sqlite'));
     workspace = new Workspace(store);
-    for (const name of ['index','editProject','openHistory','listHistory','readCodexStatus','cachedModels','refreshModels','selectModel','listDirectories','addProject','probe','createSession','renameSession','send','stop','answer']) {
+    for (const name of ['index','editProject','openHistory','listHistory','readCodexStatus','readQuestionChoices','cachedCommands','refreshCommands','cachedModels','refreshModels','selectModel','listDirectories','addProject','probe','createSession','renameSession','deleteSession','clearedDrafts','send','stop','answer']) {
       handle(name, (...args) => workspace[name](...args));
     }
     handle('history', (...args) => store.history(...args));

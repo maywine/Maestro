@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
-import { activity, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.mjs';
-import { initializeAgy, toolBody } from '../core/agy.mjs';
+import { activity, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.mjs';
+import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.mjs';
 import { agyModels, codexModels } from '../core/models.mjs';
 import { Rpc, unsupported } from '../core/rpc.mjs';
 import { agyHistoryScope, listAgyModels, openAgent } from '../core/ssh.mjs';
@@ -65,7 +65,7 @@ function codexItem(item) {
     return { key: 'user:' + item.id, kind: 'user', body: body.join('\n'), images };
   }
   if (['agentMessage', 'plan'].includes(item.type))
-    return { key: 'ai:' + item.id, kind: 'assistant', body: item.text };
+    return { key: 'ai:' + item.id, kind: 'assistant', body: item.text, questions: item.questions || undefined };
   const desc = activity(item);
   if (desc) return { key: 'tool:' + item.id, kind: 'tool', label: desc[0], body: desc[1] };
 }
@@ -98,6 +98,9 @@ async function codexHistory(rpc, job, version) {
     ({ thread } = await rpc.request('thread/read', { threadId, includeTurns: true }));
     turns = thread.turns;
   }
+  if (job.mode === 'questionHistory') return turns.flatMap(t => t.items
+    .filter(item => item.type === 'agentMessage' && item.questions?.length)
+    .map(item => ({ itemId: item.id, questions: item.questions })));
   const active = thread.status?.type === 'active' || turns.at(-1)?.status === 'inProgress';
   const matching = job.mode === 'recover' ? turns.filter((t) => t.id === job.nativeTurn) : turns;
   const entries = matching.flatMap((turn) =>
@@ -121,6 +124,26 @@ async function codexHistory(rpc, job, version) {
 
 export async function history(job) {
   const { agent, project, nativeId } = job;
+  if (job.mode === 'commands') {
+    const available = agyCommandUpdates();
+    const rpc = new Rpc(openAgent(project, agent, nativeId), available.notify, method => { throw unsupported(method); });
+    try {
+      if (agent === 'codex') {
+        await initializeCodex(rpc);
+        const skills = await codexSkills(rpc, project.cwd);
+        return { commands: skills.map(s => ({ name: s.name, description: s.shortDescription || s.description })) };
+      }
+      const caps = await initializeAgy(rpc);
+      if (!caps.sessionCapabilities?.resume && !caps.loadSession) throw new Error('agy 未声明会话恢复能力。');
+      const opened = await openAgySession(rpc, caps, project.cwd, nativeId);
+      const id = nativeId || opened.sessionId;
+      try {
+        const list = await available.read(id, rpc);
+        if (!list) throw new Error('agy 尚未提供命令列表。');
+        return { nativeId: id, commands: list.map(c => ({ name: c.name, description: c.description })) };
+      } catch (err) { return { nativeId: id, error: err.message }; }
+    } finally { rpc.close(); }
+  }
   const entries = [];
   const tools = new Map();
   let group = 0,

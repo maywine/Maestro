@@ -16,6 +16,21 @@ import (
 )
 
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
+	if p.Agent == "agy" && (method == "commands" || method == "send") {
+		done := make(chan struct{})
+		for {
+			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
+			if !busy {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-wait.(chan struct{}):
+			}
+		}
+		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
+	}
 	switch method {
 	case "hello":
 		return sv.j.identity, nil
@@ -25,16 +40,34 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return nil, sv.readCodexStatus(ctx, p.ID)
 	case "operation":
 		id, method, _, err := sv.receipt(p.Operation)
-		return map[string]string{"id": id, "method": method}, err
-	case "list", "probe", "models":
+		receipt := map[string]string{"id": id, "method": method}
+		if err == nil && method == "steer" {
+			receipt["error"], err = sv.steerResult(ctx, p.Operation)
+		}
+		return receipt, err
+	case "list", "probe", "models", "questionHistory":
 		return sv.inspect(ctx, job{params: p, Mode: method})
+	case "commands":
+		return sv.commandCatalog(ctx, p)
 	case "open":
 		return sv.open(ctx, p)
-	case "send", "stop", "answer":
+	case "send", "stop", "answer", "steer":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}
-		return true, sv.mutate(method, p)
+		if err := sv.mutate(method, p); err != nil {
+			return nil, err
+		}
+		if method == "steer" {
+			reason, err := sv.steerResult(ctx, p.Operation)
+			if err != nil {
+				return nil, err
+			}
+			if reason != "" {
+				return nil, errors.New(reason)
+			}
+		}
+		return true, nil
 	default:
 		return nil, errors.New("未知的服务请求")
 	}
