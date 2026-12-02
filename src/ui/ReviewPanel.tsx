@@ -97,6 +97,10 @@ export function ReviewPanel({
   const visible = lines
     .slice(page * pageSize, (page + 1) * pageSize)
     .map((line, index) => ({ line, index: index + page * pageSize }));
+  function addToDraft(text: string) {
+    attach(text);
+    close();
+  }
   function add() {
     const refs = selected
       .map((i) => lines[i])
@@ -108,15 +112,14 @@ export function ReviewPanel({
         : scope === 'branch'
           ? '对比 ' + base
           : '工作区';
-    attach([path + '（' + source + '）', ...refs, comment.trim()].join('\n'));
-    close();
+    addToDraft([path + '（' + source + '）', ...refs, comment.trim()].join('\n'));
   }
   return (
     <Dialog wide title="审阅变更" close={close}>
       <nav className="tool-buttons" aria-label="审阅工具">
         {Object.entries({diff:'代码变更',actions:'项目命令',pr:'PR 与 CI'}).map(([key,title])=><button className="btn small" aria-pressed={pageKind === key} key={key} onClick={()=>setPageKind(key)}>{title}</button>)}
       </nav>
-      {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd}/> : pageKind === 'pr' ? <PullRequest id={id}/> : <>
+      {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd} attach={addToDraft}/> : pageKind === 'pr' ? <PullRequest id={id}/> : <>
       <div className="fields two">
         <label>
           变更范围

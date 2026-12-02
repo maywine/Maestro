@@ -173,6 +173,10 @@ form input.mono,form select.mono { font-size:13px; }
 .tool-entry summary { display:flex; align-items:center; gap:8px; padding:8px 11px; cursor:pointer; }
 .tool-entry summary strong { font-weight:500; overflow-wrap:anywhere; } .disclosure { margin-left:auto; } .tool-entry[open] .disclosure { transform:rotate(90deg); }
 .tool-entry pre { max-height:260px; overflow:auto; margin:0; border-top:1px solid var(--line); }
+.quote-links { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.tool-entry .quote-button { margin:6px 10px; }
+.quote-button { flex:none; }
+.dialog .quote-picker { display:block; width:100%; min-height:12em; margin:8px 0; resize:vertical; }
 .chat-notice.notice { color:var(--muted); background:var(--soft); }
 .live-state { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; }
 .compose-area { flex:none; padding-top:8px; padding-bottom:16px; position:relative; max-height:55%; overflow:auto; }
@@ -188,8 +192,13 @@ form input.mono,form select.mono { font-size:13px; }
 .send { width:33px; height:33px; display:grid; place-items:center; border-radius:8px; }
 .send:disabled { background:var(--soft); color:var(--muted); opacity:1; }
 .send.stop { background:var(--ink); color:var(--page); }
-.native-id { display:flex; justify-content:center; align-items:center; gap:5px; color:var(--muted); font-size:10px; margin-top:6px; }
-.native-id code { max-width:26ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.native-id,.selected-model { display:flex; justify-content:center; align-items:center; gap:5px; color:var(--muted); margin-top:6px; }
+.selected-model { font-size:10px; }
+.selected-model code { max-width:26ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.native-id { font-size:12px; }
+.native-id>span { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.native-id code { min-width:0; overflow-wrap:anywhere; user-select:text; }
+.native-id button { flex:none; }
 .codex-footer { display:flex; align-items:center; flex-wrap:wrap; gap:3px 14px; margin:7px 2px 0; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 .codex-footer>span { display:inline-flex; align-items:center; gap:4px; max-width:100%; }
 .codex-footer code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; }

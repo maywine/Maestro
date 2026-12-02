@@ -2,11 +2,13 @@ import type { ReactNode, ClipboardEvent } from 'react';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, SavedImage as SavedImageData, Session } from '../core/types.ts';
 import type { DraftImage } from './sessionDraft.ts';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { CommandInput } from './CommandInput.tsx';
+import { QuoteButton } from './QuoteButton.tsx';
+import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { questionItemKey, readAnswers } from '../core/questions.ts';
@@ -22,19 +24,22 @@ const markdownParts: Components = {
   a: ({ children, href }) => /^https?:\/\//i.test(href || '') ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
   img: ({ alt }) => <span>{alt || '图片'}</span>,
 };
-function CopyText({ text }: {text: string}) {
-  const [copied, setCopied] = useState(false);
+function CopyText({ text, label, iconOnly = false }: {text: string; label: string; iconOnly?: boolean}) {
+  const [status, setStatus] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 1400);
-    } catch { setCopied(false); }
+      setStatus('已复制');
+    } catch { setStatus('复制失败，请重试'); }
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setStatus(''), 1800);
   }
-  return <button className="icon copy" aria-label={copied ? '已复制' : '复制回复'} title={copied ? '已复制' : '复制回复'} onClick={copy}>{copied ? <Check/> : <Copy/>}</button>;
+  return <button type="button" className={iconOnly ? 'icon copy' : 'btn small'} aria-label={status || label} title={status || label} onClick={copy}>
+    {status === '已复制' ? <Check/> : <Copy/>}
+    {!iconOnly && <span aria-live="polite">{status || '复制'}</span>}
+  </button>;
 }
 function SavedImage({ image }: {image: SavedImageData}) {
   const [url, setUrl] = useState('');
@@ -46,19 +51,47 @@ function SavedImage({ image }: {image: SavedImageData}) {
   }, [image.id]);
   return url ? <img className="sent-image" src={url} alt={image.name} loading="lazy"/> : <span>{error ? '图片读取失败' : '正在载入图片…'}</span>;
 }
-const Message = memo(function Message({ m, agent, children }: {m: ChatMessage; agent: Agent; children?: ReactNode}) {
-  if (m.kind === 'tool') return <details className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary><pre>{m.body || m.label}</pre></details>;
-  if (m.kind === 'notice' || m.kind === 'error') return <div role={m.kind === 'error' ? 'alert' : 'status'} className={'chat-notice ' + m.kind}><CircleAlert size={16}/><span>{m.body}</span></div>;
+function QuoteLinks({ text, sources, jump }: {
+  text: string; sources: Map<string, ChatMessage>; jump: (reference: string) => void;
+}) {
+  const references = quotedReferences(text).filter(reference => sources.has(reference));
+  if (!references.length) return null;
+  return <div className="quote-links">{references.map(reference => {
+    const source = sources.get(reference)!;
+    const label = source.kind === 'assistant' ? '查看原回复' : source.kind === 'error' ? '查看原报错' : '查看工具输出';
+    return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)} onClick={() => jump(reference)}>
+      {label} · {time(source.time)}
+    </button>;
+  })}</div>;
+}
+
+const Message = memo(function Message({ m, agent, attach, links, children }: {
+  m: ChatMessage; agent: Agent; attach?: (body: string) => void; links?: ReactNode; children?: ReactNode;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  const reference = messageReference(m);
+  const anchor = 'message-' + reference;
+  const label = m.kind === 'assistant' ? agents[agent] + ' 回复' : m.kind === 'error' ? '报错' : '工具输出';
+  const quote = <QuoteButton source={body} label={label} disabled={!attach} attach={text =>
+    attach?.(quoteText(m.kind === 'tool' && m.label ? label + ' · ' + m.label : label, text, reference))}/>;
+  if (m.kind === 'tool') return <details id={anchor} tabIndex={-1} className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary>
+    <div ref={body}><pre>{m.body || m.label}</pre></div>{quote}</details>;
+  if (m.kind === 'notice') return <div role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
+  if (m.kind === 'error') return <div id={anchor} tabIndex={-1} role="alert" className="chat-notice error">
+    <CircleAlert size={16}/><div className="plain" ref={body}>{m.body}</div>{m.body && quote}</div>;
   const user = m.kind === 'user';
   const answers = user ? readAnswers(m.body) : [];
   const questionText = m.questions?.map(q => [q.title, ...(q.options || []).map(o => '- ' + o)].join('\n')).join('\n\n');
-  return <article className={'message ' + (user ? 'user-message' : 'ai-message')}>
+  const hasReply = !user && !!m.body && m.body !== questionText;
+  return <article id={user ? undefined : anchor} tabIndex={user ? undefined : -1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
     <div className="message-by">{!user && <span className={'agent-mark mini ' + agent}><AgentIcon size={14} agent={agent}/></span>}
-      <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body}/>}</div>
+      <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body} label="复制回复" iconOnly/>}
+      {hasReply && quote}</div>
     <div className={user ? 'bubble' : 'answer'}>
       {m.images?.length > 0 && <div className="image-row">{m.images.map(i => <SavedImage key={i.id} image={i}/>)}</div>}
       {user ? m.body && <div className="plain">{answers.length ? answers.map(a => a.question + '\n' + a.answer).join('\n\n') : m.body}</div> :
-        m.body !== questionText && <Markdown remarkPlugins={[remarkGfm]} components={markdownParts} skipHtml>{m.body}</Markdown>}
+        hasReply && <div ref={body}><Markdown remarkPlugins={[remarkGfm]} components={markdownParts} skipHtml>{m.body}</Markdown></div>}
+      {links}
       {children}
     </div>
   </article>;
@@ -132,6 +165,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
 }) {
   const { id, agent, state } = session;
   const [messages, historyError] = useHistory(id);
+  const quoteSources = useMemo(() => new Map(messages.filter(m => ['assistant', 'tool', 'error'].includes(m.kind))
+    .map(m => [messageReference(m), m])), [messages]);
   const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
   const latestQuestion = messages.findLast(m => m.questions?.some((_, index) =>
     !previousAnswers.has(questionItemKey(m.itemId, index))));
@@ -212,6 +247,29 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     setNearBottom(true);
   }
+  function jumpToQuote(reference: string) {
+    const source = document.getElementById('message-' + reference);
+    if (!source || !scroll.current?.contains(source)) return;
+    pauseQuestionFollow();
+    if (source instanceof HTMLDetailsElement) source.open = true;
+    source.scrollIntoView({ block: 'center' });
+    source.focus({ preventScroll: true });
+  }
+  const appendToDraft = useCallback((body: string) => {
+    setHistoryPosition(null);
+    change(old => {
+      let prefix = old.text;
+      if (prefix && !prefix.endsWith('\n')) prefix += '\n';
+      if (prefix && !prefix.endsWith('\n\n')) prefix += '\n';
+      return { ...old, text: prefix + body };
+    });
+    requestAnimationFrame(() => {
+      const field = input.current;
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(field.value.length, field.value.length);
+    });
+  }, [change]);
   function track() {
     if (pausedForQuestion.current) return;
     const el = scroll.current;
@@ -312,8 +370,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const details = <>
     {agent === 'codex' && <CodexFooter session={session} project={project}/>}
     {session.model && (session.model !== session.codexStatus?.model || (session.effort && session.effort !== session.codexStatus?.effort)) &&
-      <div className="native-id">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
-    {session.nativeId && <div className="native-id" title={session.nativeId}><MessageSquareText size={11}/> 原生会话 <code>{session.nativeId}</code></div>}
+      <div className="selected-model">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
   </>;
   const sourceId = session.handoff?.sourceId;
   const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
@@ -333,7 +390,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
         </div>}
-        {messages.map(m => <Message m={m} agent={agent} key={m.id}>
+        {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
+          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpToQuote}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
             send={(text, turn, steer) => api.send({ id, confirmed, ...(steer ? { steerTurn: turn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
@@ -361,6 +419,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       {!compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       <div className="composer">
+        <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpToQuote}/>
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
           <div key={img.key}>{savedImages.includes(img)
             ? <img src={`data:${img.mime};base64,${img.data}`} alt={img.name}/>
@@ -379,9 +438,14 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
           {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '打开空白会话' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '打开空白会话' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>
-      {compact && (agent === 'codex' || session.model || session.nativeId)
+      {compact && (agent === 'codex' || session.model)
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}
+      {session.nativeId && <div className="native-id">
+        <span><MessageSquareText size={13} aria-hidden="true"/> 原生会话 ID</span>
+        <code>{session.nativeId}</code>
+        <CopyText key={session.nativeId} text={session.nativeId} label="复制原生会话 ID"/>
+      </div>}
     </div>
     {canStop && stopTurn === session.turn && <Dialog title="停止当前轮次？" close={() => setStopTurn(null)}>
       <p>停止「{session.title}」的本轮任务？</p>
@@ -389,7 +453,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={body=>{change(old=>({...old,text:[old.text,body].filter(Boolean).join('\n\n')}));requestAnimationFrame(()=>input.current?.focus());}}/>}
+    {review && <ReviewPanel id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;

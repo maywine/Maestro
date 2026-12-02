@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ActionResult, ProjectAction } from '../core/projectTools.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
+import { QuoteButton } from './QuoteButton.tsx';
+import { quoteText } from './messageQuote.ts';
 
 const blank = { id: '', name: '', command: '' };
 
@@ -92,10 +94,13 @@ export function ActionSettings({ projectId }: { projectId: string }) {
   );
 }
 
-export function ActionRunner({ id, projectId, cwd }: { id: string; projectId: string; cwd: string }) {
+export function ActionRunner({ id, projectId, cwd, attach }: {
+  id: string; projectId: string; cwd: string; attach: (body: string) => void;
+}) {
   const [actions, setActions] = useState<ProjectAction[]>([]),
     [choice, setChoice] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
+  const output = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(true),
     [error, setError] = useState('');
@@ -151,6 +156,7 @@ export function ActionRunner({ id, projectId, cwd }: { id: string; projectId: st
       setBusy(false);
     }
   }
+  const status = result?.running ? '正在运行' : result?.exitCode != null ? '退出码 ' + result.exitCode : '已中断，未返回退出码';
   return (
     <section className="project-tools">
       <p>
@@ -181,15 +187,18 @@ export function ActionRunner({ id, projectId, cwd }: { id: string; projectId: st
       {result && (
         <>
           <p role="status">
-            {result.name} ·{' '}
-            {result.running ? '正在运行' : result.exitCode != null ? '退出码 ' + result.exitCode : '已中断'}
+            {result.name} · {status}
           </p>
-          <ErrorLine>{result.error}</ErrorLine>
-          {result.output && (
-            <pre className="command-output" tabIndex={0} aria-label="命令输出">
-              {result.output}
-            </pre>
-          )}
+          <div ref={output}>
+            <ErrorLine>{result.error}</ErrorLine>
+            {result.output && (
+              <pre className="command-output" tabIndex={0} aria-label="命令输出">
+                {result.output}
+              </pre>
+            )}
+          </div>
+          {(result.output || result.error) && <QuoteButton source={output} label="命令输出"
+            attach={text => attach(quoteText('项目命令 · ' + result.name + ' · ' + status, text))}/>}
         </>
       )}
       <ErrorLine>{error}</ErrorLine>
