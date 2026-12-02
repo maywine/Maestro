@@ -1,3 +1,5 @@
+import { Routines } from './Routines.tsx';
+import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
 import type { RequestTarget } from '../desktop/api.ts';
 import type { Session } from '../core/types.ts';
@@ -195,8 +197,13 @@ function App() {
     </Dialog>}
     {modal === 'project' && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
-    {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/></Dialog>}
-    {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id) || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
+    {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
+      <div className="tool-buttons"><button className="btn" onClick={() => setModal('trees')}>项目工作树</button>
+      <button className="btn" onClick={() => setModal('routines')}>项目任务</button></div></Dialog>}
+    {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
+      sessions={projectSessions} open={sessionCreated} close={close}/>}
+    {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
+    {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
     {deleteTarget && <DeleteSession key={deleteId} session={deleteTarget} close={() => setDeleteId(null)}/>}
     {modal === 'rename' && session && <Rename session={session} close={close}/>}
   </div>;

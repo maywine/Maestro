@@ -1,4 +1,4 @@
-import type { Agent, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
+import type { Agent, TurnState, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey } from './questions.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,6 +32,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS hosts(target TEXT PRIMARY KEY);
       INSERT OR IGNORE INTO hosts SELECT DISTINCT target FROM projects;
       CREATE TABLE IF NOT EXISTS worktrees(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), cwd TEXT NOT NULL, branch TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tree_lifecycle(tree TEXT PRIMARY KEY REFERENCES worktrees(id), base TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open');
+      CREATE TABLE IF NOT EXISTS commit_reviews(reviewer TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        source TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, url TEXT NOT NULL, base TEXT NOT NULL, head TEXT NOT NULL, result TEXT,
+        UNIQUE(source,url,base,head));
       CREATE TABLE IF NOT EXISTS session_trees(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, tree TEXT NOT NULL REFERENCES worktrees(id));
       CREATE TABLE IF NOT EXISTS session_handoffs(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
         sourceId TEXT REFERENCES sessions(id) ON DELETE SET NULL, draft TEXT NOT NULL);
@@ -99,8 +103,8 @@ export class Store {
   }
 
   hosts() { return this.db.prepare('SELECT target FROM hosts ORDER BY target').all().map(r => String(r.target)); }
-  worktrees() { return this.db.prepare('SELECT * FROM worktrees ORDER BY rowid').all() as unknown as Worktree[]; }
-  tree(id: string) { return this.db.prepare('SELECT w.* FROM worktrees w JOIN session_trees t ON t.tree=w.id WHERE t.sessionId=?').get(id) as unknown as Worktree | undefined; }
+  worktrees() { return this.db.prepare("SELECT w.*, l.base, COALESCE(l.status,'open') status FROM worktrees w LEFT JOIN tree_lifecycle l ON l.tree=w.id ORDER BY w.rowid").all() as unknown as Worktree[]; }
+  tree(id: string) { return this.db.prepare("SELECT w.*, l.base, COALESCE(l.status,'open') status FROM worktrees w JOIN session_trees t ON t.tree=w.id LEFT JOIN tree_lifecycle l ON l.tree=w.id WHERE t.sessionId=?").get(id) as unknown as Worktree | undefined; }
   projectAt(projectId: string, treeId?: string) {
     const project = this.project(projectId);
     if (!treeId) return project;
@@ -242,11 +246,24 @@ export class Store {
   applyPage(id: string, page: SyncPage, existing?: Set<string>) {
     const replica = this.replica(id);
     if (!replica) throw new Error('找不到会话的远端记录。');
+    const review = this.db.prepare('SELECT base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
     let cursor = replica.cursor;
     for (const { seq, entry } of page.events) {
       if (seq <= cursor) continue;
       if (seq !== cursor + 1) throw new Error('事件序号不连续。');
-      if (entry.kind === 'state' || existing?.has(entry.key)) { cursor = seq; continue; }
+      if (entry.kind === 'state') {
+        const state: Partial<TurnState> = review ? JSON.parse(entry.body || '{}') : {};
+        if (review && state.state === 'idle' && state.outcome === 'completed' && state.turn) {
+          this.db.prepare(`UPDATE commit_reviews SET result=(SELECT body FROM messages WHERE sessionId=?
+            AND kind='assistant' AND instr(msgKey,?)=1 AND body!='' ORDER BY id DESC LIMIT 1)
+            WHERE reviewer=? AND result IS NULL AND EXISTS(SELECT 1 FROM messages
+              WHERE sessionId=? AND msgKey=? AND instr(body,?)>0)`).run(id, 'remote/' + state.turn + '/', id,
+              id, 'remote/' + state.turn + '/user', 'git diff ' + review.base + '...' + review.head);
+        }
+        cursor = seq;
+        continue;
+      }
+      if (existing?.has(entry.key)) { cursor = seq; continue; }
       const messageId = this.entry(id, { ...entry, key: 'remote/' + entry.key });
       if (entry.questions?.length) this.saveQuestions(messageId, entry.questions);
       if (entry.fileChanges) this.saveChanges(messageId, entry.fileChanges);

@@ -88,6 +88,11 @@ func openJournal(dir string) (*journal, error) {
 	db.SetMaxOpenConns(1)
 	j := &journal{DB: db}
 	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS routines(id TEXT PRIMARY KEY,cwd TEXT NOT NULL,project BLOB NOT NULL,spec BLOB NOT NULL,minutes INTEGER NOT NULL,next INTEGER NOT NULL,removed INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS routine_schedule ON routines(next) WHERE next>0;
+ CREATE TABLE IF NOT EXISTS routine_runs(session TEXT PRIMARY KEY,routine TEXT NOT NULL,started INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS routine_history ON routine_runs(routine,started DESC);
+ CREATE TABLE IF NOT EXISTS routine_triggers(operation TEXT PRIMARY KEY,routine TEXT NOT NULL,session TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS service(identity TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,native TEXT,meta BLOB NOT NULL, UNIQUE(agent,native));
  CREATE TABLE IF NOT EXISTS events(id TEXT,seq INTEGER,entry BLOB NOT NULL,PRIMARY KEY(id,seq));

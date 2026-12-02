@@ -2,6 +2,7 @@ import type { Workspace } from '../core/workspace.ts';
 import type { Store } from '../core/store.ts';
 
 export const workspaceMethods = [
+  'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
   'pullRequest', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',

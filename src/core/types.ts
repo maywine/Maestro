@@ -78,7 +78,34 @@ export interface StoredSession {
   sidebarPosition: number;
   busy: number;
 }
+export interface TreeInspection {
+  root: string;
+  base: string;
+  head: string;
+  baseHead: string;
+  merged: 'merged' | 'unmerged' | 'unknown';
+  changes: string[];
+  missing: boolean;
+}
+export interface RoutineInput {
+  id: string;
+  name: string;
+  prompt: string;
+  agent: Agent;
+  minutes: number;
+}
+export interface Routine extends RoutineInput {
+  next: number;
+}
+export interface RoutineRun {
+  id: string;
+  started: number;
+  state: SessionState;
+  outcome: string;
+}
 export interface Worktree {
+  base?: string | null;
+  status?: 'open' | 'archived' | 'cleaned';
   id: string;
   projectId: string;
   cwd: string;

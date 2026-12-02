@@ -3,6 +3,15 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 const call = <K extends keyof Requests>(method: K) => (...args: Parameters<Requests[K]>): ReturnType<Requests[K]> =>
   ipcRenderer.invoke('maestro:' + method, ...args) as ReturnType<Requests[K]>;
 contextBridge.exposeInMainWorld('maestro', {
+  inspectTree: call('inspectTree'),
+  archiveTree: call('archiveTree'),
+  cleanTree: call('cleanTree'),
+  routineList: call('routineList'),
+  routineSave: call('routineSave'),
+  routineDelete: call('routineDelete'),
+  routineHistory: call('routineHistory'),
+  routineRun: call('routineRun'),
+  createCommitReview: call('createCommitReview'),
   queuedText: call('queuedText'),
   editQueued: call('editQueued'),
   promoteQueued: call('promoteQueued'),

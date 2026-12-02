@@ -1,4 +1,4 @@
-import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, SendInput, SyncPage, TurnState, WorkspaceIndex, MessageInput } from './types.ts';
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
@@ -72,6 +72,7 @@ export class Workspace extends EventEmitter {
   offline = new Map<string, string>();
   private updates = new Map<string, Promise<void>>();
   private sending = new Set<string>();
+  private cleaningTrees = new Set<string>();
   nextSync = new Map<string, number>();
   private timer: NodeJS.Timeout;
   closed = false;
@@ -235,11 +236,14 @@ export class Workspace extends EventEmitter {
   async createTreeSession({projectId, agent, title, operation}: {projectId: string; agent: Agent; title?: string; operation: string}) {
     agentName(agent);
     const project = this.store.project(projectId);
+    const previous = this.store.worktrees().find(tree => tree.id === operation);
+    if (previous && previous.status !== 'open') throw new Error('此工作树已归档。');
     const tree = await createTree(project,operation);
     const id = this.store.transaction(() => {
       const current = this.store.project(projectId);
       if (current.target !== project.target || current.cwd !== project.cwd) throw new Error('创建期间项目位置已改变。工作树保留在 '+tree.cwd);
       this.store.db.prepare('INSERT OR IGNORE INTO worktrees VALUES(?,?,?,?)').run(tree.id,projectId,tree.cwd,tree.branch);
+      this.store.db.prepare('INSERT OR IGNORE INTO tree_lifecycle(tree,base) VALUES(?,?)').run(tree.id,tree.base);
       const saved = this.store.projectAt(projectId,tree.id);
       if (saved.cwd !== tree.cwd) throw new Error('工作树目录已改变。');
       const existing = this.store.db.prepare('SELECT sessionId FROM session_trees WHERE tree=? ORDER BY rowid LIMIT 1').get(tree.id);
@@ -254,7 +258,102 @@ export class Workspace extends EventEmitter {
   reviewFiles(id: string, base = '') { return reviewFiles(this.store.effectiveProject(id),base); }
   reviewDiff(id: string, base: string, path: string) { return reviewDiff(this.store.effectiveProject(id),base,path); }
 
-  pullRequest(id: string) { return pullRequest(this.store.effectiveProject(id)); }
+  async pullRequest(id: string) {
+    const pr = await pullRequest(this.store.effectiveProject(id));
+    if (!pr) return null;
+    const reviews = this.store.db.prepare('SELECT reviewer,base,head,result FROM commit_reviews WHERE source=? AND url=? ORDER BY rowid DESC')
+      .all(id,pr.url) as {reviewer: string; base: string; head: string; result: string | null}[];
+    return {...pr, reviews};
+  }
+
+  async createCommitReview(id: string, url: string, base: string, head: string) {
+    const pr = await pullRequest(this.store.effectiveProject(id));
+    if (!pr || pr.url !== url || pr.base !== base || pr.head !== head ||
+        ![base,head].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha)))
+      throw new Error('PR 提交已改变，请刷新后重新选择。');
+    const files: string[] = [];
+    let length = 0;
+    for (const path of pr.paths) {
+      const file = JSON.stringify(path);
+      length += file.length + 1;
+      if (length > 80000) break;
+      files.push(file);
+    }
+    const text = [
+      '请审阅 PR #' + pr.number + ' ' + url,
+      '基准提交 ' + base, '待审提交 ' + head,
+      '仅检查 git diff ' + base + '...' + head + ' 对应的改动。请核对提交对象，无法读取时说明原因。',
+      '请保持工作区原样。逐项给出文件、行号、问题和影响。如果没有发现问题，请说明已检查的范围。',
+      '改动文件（已列 ' + files.length + ' / ' + pr.changedFiles + '）', ...files,
+    ].join('\n');
+    const reviewer = this.store.transaction(() => {
+      const existing = this.store.db.prepare('SELECT reviewer FROM commit_reviews WHERE source=? AND url=? AND base=? AND head=?').get(id,url,base,head);
+      if (existing) return String(existing.reviewer);
+      const target = this.insertHandoff(id,messageInput({text}).text,'审阅 PR #' + pr.number + ' · ' + head.slice(0,8));
+      this.store.db.prepare('INSERT INTO commit_reviews(source,reviewer,url,base,head) VALUES(?,?,?,?,?)').run(id,target,url,base,head);
+      return target;
+    });
+    this.change(reviewer);
+    return reviewer;
+  }
+
+  async routineList(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('routineList',{project});
+  }
+  async routineSave(projectId: string, routine: RoutineInput) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('routineSave',{project,routine});
+  }
+  async routineDelete(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('routineDelete',{project,id});
+  }
+  async routineRun(projectId: string, id: string, operation: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('routineRun',{project,id,operation});
+  }
+  async routineHistory(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('routineHistory',{project,id});
+  }
+
+  private managedTree(id: string) {
+    const tree = this.store.worktrees().find(item => item.id === id);
+    if (!tree) throw new Error('工作树记录不存在。');
+    return tree;
+  }
+  archiveTree(id: string, archived: boolean) {
+    const tree = this.managedTree(id);
+    if (this.cleaningTrees.has(id)) throw new Error('正在清理此工作树。');
+    if (tree.status === 'cleaned') throw new Error('工作树已清理。');
+    this.store.db.prepare(`INSERT INTO tree_lifecycle(tree,status) VALUES(?,?)
+      ON CONFLICT(tree) DO UPDATE SET status=excluded.status`).run(id,archived ? 'archived' : 'open');
+    this.change();
+  }
+  async inspectTree(id: string) {
+    const tree = this.managedTree(id), project = this.store.project(tree.projectId);
+    const {rpc} = await this.remote(project);
+    return rpc.request('treeInspect',{project,id,tree:{base:tree.base || ''}},100000);
+  }
+  async cleanTree(id: string, snapshot: TreeInspection) {
+    const tree = this.managedTree(id), project = this.store.project(tree.projectId);
+    if (tree.status !== 'archived') throw new Error('请先归档工作树。');
+    if (this.cleaningTrees.has(id)) throw new Error('正在清理此工作树。');
+    this.cleaningTrees.add(id);
+    try {
+      const {rpc} = await this.remote(project);
+      if (this.index().sessions.some(s => s.worktree?.id === id && (s.pending || this.sending.has(s.id))))
+        throw new Error('工作树中仍有操作等待回执。');
+      const checked = {base: tree.base || snapshot.base, head:snapshot.head, baseHead:snapshot.baseHead};
+      const result = await rpc.request('treeClean',{project,id,tree:checked,confirmed:true},100000);
+      if (!result.missing) throw new Error('开发机尚未确认清理完成。');
+      this.store.db.prepare("UPDATE tree_lifecycle SET status='cleaned' WHERE tree=?").run(id);
+      this.change();
+    } finally {
+      this.cleaningTrees.delete(id);
+    }
+  }
   projectActions(projectId: string) {
     return this.store.db.prepare('SELECT id,name,command FROM project_actions WHERE projectId=? ORDER BY rowid').all(projectId) as unknown as ProjectAction[];
   }
@@ -272,7 +371,13 @@ export class Workspace extends EventEmitter {
     this.store.db.prepare('DELETE FROM project_actions WHERE projectId=? AND id=?').run(projectId,actionId);
     return this.projectActions(projectId);
   }
+  private checkWorkingDirectory(id: string) {
+    const tree = this.store.tree(id);
+    if (tree?.status === 'cleaned' || (tree && this.cleaningTrees.has(tree.id)))
+      throw new Error('工作树已清理或正在清理。');
+  }
   runAction(id: string, actionId: string) {
+    this.checkWorkingDirectory(id);
     const project = this.store.effectiveProject(id);
     const action = this.projectActions(project.id).find(item => item.id === actionId);
     if (!action) throw new Error('此项目命令不存在。');
@@ -281,17 +386,19 @@ export class Workspace extends EventEmitter {
   actionResult(id: string) { return projectAction(this.store.effectiveProject(id),id); }
 
   createHandoff(id: string, text: string) {
-    const source = this.store.session(id);
     const draft = messageInput({text}).text;
-    const next = this.store.transaction(() => {
-      const target = this.store.createSession(source.projectId, source.agent === 'codex' ? 'agy' : 'codex', '接续 · ' + source.title);
-      const tree = this.store.tree(id);
-      if (tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(target,tree.id);
-      this.store.db.prepare('INSERT INTO session_handoffs VALUES(?,?,?)').run(target,id,draft);
-      return target;
-    });
+    const next = this.store.transaction(() => this.insertHandoff(id,draft,'接续 · ' + this.store.session(id).title));
     this.change(next);
     return next;
+  }
+  private insertHandoff(id: string, draft: string, title: string) {
+    const source = this.store.session(id);
+    const tree = this.store.tree(id);
+    if (tree?.status === 'cleaned') throw new Error('此工作树已清理。');
+    const target = this.store.createSession(source.projectId, source.agent === 'codex' ? 'agy' : 'codex', title);
+    if (tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(target,tree.id);
+    this.store.db.prepare('INSERT INTO session_handoffs VALUES(?,?,?)').run(target,id,draft);
+    return target;
   }
   handoffDraft(id: string) {
     return String(this.store.db.prepare('SELECT draft FROM session_handoffs WHERE sessionId=?').get(id)?.draft || '');
@@ -471,6 +578,7 @@ export class Workspace extends EventEmitter {
   }
 
   async queue(method: Mutation, id: string, fields: MutationFields) {
+    this.checkWorkingDirectory(id);
     if (this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
       throw new Error('请等待上一次操作的回执。');
     this.sending.add(id);
@@ -507,7 +615,17 @@ export class Workspace extends EventEmitter {
 
   send({ id, text, images, confirmed, steerTurn, expectedTurn }: SendInput) {
     const message = messageInput({ text, images });
+    this.checkWorkingDirectory(id);
     const command = sessionCommand(message.text);
+    if (!command && !steerTurn) {
+      const review = this.store.db.prepare('SELECT url,base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
+      if (review) {
+        const range = 'git diff ' + review.base + '...' + review.head;
+        if (!message.text.includes(range)) {
+          message.text = messageInput({text: ['请审阅 ' + review.url, range, message.text].join('\n')}).text;
+        }
+      }
+    }
     if (command?.args && (command.name === 'clear' || (command.name === 'compact' && this.store.session(id).agent === 'codex'))) {
       throw new Error('/' + command.name + ' 请单独发送。');
     }

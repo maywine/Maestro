@@ -197,7 +197,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
   const needsCheck = session.imported || state === 'unknown';
   const [confirmed, setConfirmed] = useState(false);
-  const unavailable = !!session.offline || session.pending;
+  const cleaned = session.worktree?.status === 'cleaned';
+  const unavailable = !!session.offline || session.pending || cleaned;
   const canStop = !unavailable && ['connecting', 'running', 'waiting'].includes(state) && !!session.turn;
   const canSend = !unavailable && (!needsCheck || confirmed);
   const catalog = useModelCatalog(id, project[`${agent}Bin`], project.target, project.cwd);
@@ -378,8 +379,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
       <div className="chat-heading"><h1>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
-      <button className="btn small" disabled={!savedDraft} onClick={()=>setReview(true)}>审阅变更</button>
-      <button className="btn small" onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
+      <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
+      <button className="btn small" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
       <button className="icon" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
@@ -403,6 +404,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       </div>
     </div>
     <div className="compose-area">
+      {cleaned && <p role="status">工作树已清理。可以查看此会话的历史记录。</p>}
       {session.offline && <div className="chat-notice notice" role="status">离线 · 上次状态为{states[state]}。{session.requests.length > 0 && '重连后可处理请求。'}{session.offline}</div>}
       {session.requests.map(q => <AgentQuestion key={q.key + q.title + q.details} q={q} id={id} turn={session.turn || ''} unavailable={unavailable} report={setError}/>)}
       {(!nearBottom || latestQuestion) && <div className="feed-actions">
@@ -416,9 +418,9 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
-      {!compact && modelPicker}
+      {!cleaned && !compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
-      <div className="composer">
+      {!cleaned && <div className="composer">
         <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpToQuote}/>
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
           <div key={img.key}>{savedImages.includes(img)
@@ -437,7 +439,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
           {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '打开空白会话' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '打开空白会话' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
-      </div>
+      </div>}
       {compact && (agent === 'codex' || session.model)
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}
@@ -453,7 +455,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
+    {review && <ReviewPanel open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;

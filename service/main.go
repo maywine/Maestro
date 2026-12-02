@@ -34,6 +34,10 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
 	}
 	switch method {
+	case "routineList", "routineSave", "routineDelete", "routineRun", "routineHistory":
+		return sv.routineRequest(method, p)
+	case "treeInspect", "treeClean":
+		return sv.treeRequest(ctx, method, p)
 	case "version":
 		return serviceVersion, nil
 	case "hello":
@@ -184,6 +188,12 @@ func run() error {
 		return err
 	}
 	defer listener.Close()
+	schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
+	defer cancelScheduler()
+	if err := sv.skipMissedRoutines(); err != nil {
+		return err
+	}
+	go sv.scheduleRoutines(schedulerCtx)
 	for {
 		c, err := listener.Accept()
 		if err != nil {

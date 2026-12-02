@@ -12,12 +12,14 @@ import type {
   Probe,
   Question,
   QuestionHistory,
-  SyncPage,
+  SyncPage, Routine, RoutineRun, TreeInspection,
 } from './types.ts';
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
 export interface Job {
-  mode: 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'questionHistory';
+  id?: string;
+  tree?: { base: string; head?: string; baseHead?: string };
+  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'questionHistory';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -201,6 +203,13 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  treeClean: TreeInspection;
+  treeInspect: TreeInspection;
+  routineList: Routine[];
+  routineSave: boolean;
+  routineDelete: boolean;
+  routineRun: string;
+  routineHistory: RoutineRun[];
   hello: string;
   version: string;
   agentDiagnostics: {user: string; home: string; codex: string; agy: string};

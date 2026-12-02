@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
-import { openAgent, probeProject, hostDiagnostics } from '../core/ssh.ts';
+import { openAgent, probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
 import { Rpc } from '../core/rpc.ts';
 import { history } from './history.ts';
 
@@ -53,6 +53,7 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
+  if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);
   if (job.mode !== 'send') return await history(job);

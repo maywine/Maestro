@@ -150,10 +150,12 @@ test('项目命令和只读 PR 查询使用会话的实际工作树', async t =>
   const path = process.env.PATH;
   writeFileSync(join(root,'ssh'),'#!/bin/sh\nfor arg do cmd=$arg; done\nexport HOME="$(dirname "$0")"\nexec sh -c "$cmd"\n',{mode:0o700});
   writeFileSync(join(root,'gh'),`#!/bin/sh
-test "$*" = 'pr view --json number,title,url,state,statusCheckRollup' && test "$(git symbolic-ref --short HEAD)" = topic || exit 1
+test "$*" = 'pr view --json number,title,url,state,statusCheckRollup,headRefOid,baseRefOid,files,changedFiles' && test "$(git symbolic-ref --short HEAD)" = topic || exit 1
 if test -f no-pr; then echo "no pull requests found for branch topic" >&2; exit 1; fi
 if test -f auth-error; then echo "gh auth login" >&2; exit 1; fi
-echo '{"number":3,"title":"修复","state":"OPEN","url":"https://example.com/pr","statusCheckRollup":[{"name":"build","conclusion":"FAILURE","detailsUrl":"https://example.com/check"},{"context":"lint","state":"PENDING"}]}'
+head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+if test -f new-head; then head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; fi
+echo '{"headRefOid":"'"$head"'","baseRefOid":"cccccccccccccccccccccccccccccccccccccccc","changedFiles":1,"files":[{"path":"src/demo.ts"}],"number":3,"title":"修复","state":"OPEN","url":"https://example.com/pr","statusCheckRollup":[{"name":"build","conclusion":"FAILURE","detailsUrl":"https://example.com/check"},{"context":"lint","state":"PENDING"}]}'
 `,{mode:0o700});
   process.env.PATH=root+':'+path;
   const store=new Store(':memory:'), w=new Workspace(store);
@@ -177,6 +179,27 @@ echo '{"number":3,"title":"修复","state":"OPEN","url":"https://example.com/pr"
   assert.equal(pr?.number,3);
   assert.deepEqual(pr?.checks.map(c=>c.state),['FAILURE','PENDING']);
   assert.equal(pr.checks[0].url,'https://example.com/check');
+  const reviewer = await w.createCommitReview(id,pr.url,pr.base,pr.head);
+  assert.equal(store.session(reviewer).agent,'agy');
+  assert.equal(store.tree(reviewer)?.cwd,tree);
+  assert.equal(await w.createCommitReview(id,pr.url,pr.base,pr.head),reviewer);
+  assert.match(w.handoffDraft(reviewer),/src\/demo\.ts/u);
+  assert.ok(w.handoffDraft(reviewer).includes(pr.base+'...'+pr.head));
+  store.bind(reviewer,reviewer,'fixture');
+  store.apply(reviewer,{
+    session:{seq:3,state:'idle',requests:[],turn:'review-turn',outcome:'completed'},
+    events:[
+      {seq:1,entry:{key:'review-turn/user',kind:'user',body:w.handoffDraft(reviewer),time:1}},
+      {seq:2,entry:{key:'review-turn/ai:1',kind:'assistant',body:'src/demo.ts:5 缺少空值检查。',time:1}},
+      {seq:3,entry:{key:'review-turn/state',kind:'state',body:JSON.stringify({state:'idle',turn:'review-turn',outcome:'completed'}),time:2}},
+    ],
+  });
+  writeFileSync(join(tree,'new-head'),'');
+  await assert.rejects(w.createCommitReview(id,pr.url,pr.base,pr.head),/提交已改变/);
+  const updated=await w.pullRequest(id);
+  assert.notEqual(updated?.head,pr.head);
+  assert.equal(updated?.reviews[0].head,pr.head);
+  assert.match(updated?.reviews[0].result || '',/demo.ts:5/);
   writeFileSync(join(tree,'auth-error'),'');
   await assert.rejects(w.pullRequest(id),/gh auth login/);
   writeFileSync(join(tree,'no-pr'),'');

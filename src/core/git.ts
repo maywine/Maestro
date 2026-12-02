@@ -22,11 +22,10 @@ if ! test -d "$dest"; then git -C "$top" worktree add -q -b "$branch" "$dest" HE
 test "$(git -C "$dest" symbolic-ref --short HEAD)" = "$branch"
 test "$(git -C "$dest" rev-parse --path-format=absolute --git-common-dir)" = "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)"
 cd "$dest/$prefix"
-pwd -P`;
-  const cwd = directoryPath(
-    (await hostExec(project.target, script, project.cwd + '\n' + id + '\n', 90000)).replace(/\r?\n$/u, ''),
-  );
-  return { id, projectId: project.id, cwd, branch: 'maestro/' + id };
+pwd -P
+git -C "$top" symbolic-ref -q HEAD || true`;
+  const [location, base = ''] = (await hostExec(project.target, script, project.cwd + '\n' + id + '\n', 90000)).split('\n');
+  return { id, projectId: project.id, cwd: directoryPath(location), base, branch: 'maestro/' + id };
 }
 
 const baseScript = `cd "$top"

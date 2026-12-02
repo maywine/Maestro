@@ -26,6 +26,8 @@ type message struct {
 }
 
 type params struct {
+	Routine    *routineSpec `json:"routine,omitempty"`
+	Tree       *treeRequest `json:"tree,omitempty"`
 	Preference *struct {
 		Model  string `json:"model"`
 		Effort string `json:"effort,omitempty"`
@@ -46,12 +48,13 @@ type params struct {
 }
 type job struct {
 	params
-	Effort      string       `json:"effort,omitempty"`
-	Model       string       `json:"model,omitempty"`
-	CodexStatus *codexStatus `json:"codexStatus,omitempty"`
-	Mode        string       `json:"mode"`
-	NativeTurn  string       `json:"nativeTurn,omitempty"`
-	Inspect     bool         `json:"inspectNative,omitempty"`
+	BusyDirectories []string     `json:"busyDirectories,omitempty"`
+	Effort          string       `json:"effort,omitempty"`
+	Model           string       `json:"model,omitempty"`
+	CodexStatus     *codexStatus `json:"codexStatus,omitempty"`
+	Mode            string       `json:"mode"`
+	NativeTurn      string       `json:"nativeTurn,omitempty"`
+	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
 	Key         string          `json:"key"`

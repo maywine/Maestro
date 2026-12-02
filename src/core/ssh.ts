@@ -1,4 +1,5 @@
 import type { Agent, AgentProject, Probe, ProjectInput } from './types.ts';
+import { readFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { projectInput, agentName } from './input.ts';
@@ -104,4 +105,18 @@ done`;
   r.child.stdin!.on('error', () => {}); r.child.stdin!.end();
   const [user, home, codex, agy] = (await r).stdout.split('\0').map(s => s.trim());
   return {user, home, codex, agy};
+}
+
+export async function inspectWorktree(project: AgentProject, request: object) {
+  const source = await readFile(new URL('./worktree.py', import.meta.url), 'utf8');
+  const result = execute('ssh', sshArgs(project, 'exec python3 -c "$1"', [source]),
+    { timeout: 65000, maxBuffer: 4 * 1024 * 1024 });
+  result.child.stdin!.on('error', () => {});
+  result.child.stdin!.end(JSON.stringify(request));
+  try {
+    const { stdout } = await result;
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw new Error((error as {stderr?: string}).stderr?.trim() || '无法读取开发机上的工作树。');
+  }
 }

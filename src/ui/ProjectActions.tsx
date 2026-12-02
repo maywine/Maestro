@@ -238,7 +238,10 @@ function ExternalLink({ url, text }: { url: string; text: string }) {
   );
 }
 
-export function PullRequest({ id }: { id: string }) {
+export function PullRequest({ id, open, reviewer, attach }: {
+  id: string; open: (id: string) => void; reviewer: string; attach: (text: string) => void;
+}) {
+  const [creating, setCreating] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.pullRequest>>>(null);
   const [busy, setBusy] = useState(true),
     [error, setError] = useState(''),
@@ -267,6 +270,23 @@ export function PullRequest({ id }: { id: string }) {
             <ExternalLink url={result.url} text={'#' + result.number + ' ' + result.title} /> ·{' '}
             {checkStates[result.state] || result.state}
           </p>
+          <p>待审提交 <code>{result.head}</code></p>
+          <button className="btn" disabled={creating} onClick={async () => {
+            setCreating(true);
+            setError('');
+            try { open(await api.createCommitReview(id,result.url,result.base,result.head)); }
+            catch (cause) { setError(explain(cause)); }
+            finally { setCreating(false); }
+          }}>用 {reviewer} 审阅此提交</button>
+          {result.reviews.map(review => <div className="review-entry" key={review.reviewer}>
+            <p>{review.head === result.head && review.base === result.base ? '当前版本审阅' : '先前版本审阅'} · <code>{review.head}</code></p>
+            <div className="tool-buttons">
+              <button className="btn small" onClick={() => open(review.reviewer)}>打开审阅会话</button>
+              {review.result && <button className="btn small" onClick={() =>
+                attach(['PR #' + result.number + ' 审阅意见', '基准 ' + review.base, '提交 ' + review.head, review.result].join('\n'))
+              }>将审阅意见加入草稿</button>}
+            </div>
+          </div>)}
           {result.checks.length ? (
             <ul>
               {result.checks.map((c, i) => (

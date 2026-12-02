@@ -46,6 +46,10 @@ interface GitHubPullRequest {
   title: string;
   url: string;
   state: string;
+  headRefOid: string;
+  baseRefOid: string;
+  files: {path: string}[];
+  changedFiles: number;
   statusCheckRollup: GitHubCheck[];
 }
 export async function pullRequest(project: Project) {
@@ -57,7 +61,7 @@ git symbolic-ref --quiet HEAD >/dev/null || { echo '当前工作树没有检出�
 command -v gh >/dev/null || { echo '请在开发机上安装 GitHub CLI 并运行 gh auth login。' >&2; exit 1; }
 unset GH_REPO
 export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_PAGER=cat LC_ALL=C
-exec gh pr view --json number,title,url,state,statusCheckRollup`;
+exec gh pr view --json number,title,url,state,statusCheckRollup,headRefOid,baseRefOid,files,changedFiles`;
   let data: GitHubPullRequest;
   try {
     data = JSON.parse(await hostExec(project.target, command, project.cwd + '\n'));
@@ -66,6 +70,10 @@ exec gh pr view --json number,title,url,state,statusCheckRollup`;
     throw error;
   }
   return {
+    head: data.headRefOid,
+    base: data.baseRefOid,
+    paths: (data.files ?? []).map(file => file.path),
+    changedFiles: data.changedFiles,
     number: data.number,
     title: data.title,
     state: data.state,

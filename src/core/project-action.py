@@ -26,7 +26,10 @@ def execute(path, state, request):
             ["/bin/sh", "-c", request["command"]], cwd=request["cwd"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         ) as process:
-            while chunk := os.read(process.stdout.fileno(), 65536):
+            while True:
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    break
                 tail.extend(chunk)
                 del tail[:-65536]
                 if time.monotonic() - last >= 0.25:
@@ -49,6 +52,13 @@ def main():
         return
     os.umask(0o077)
     directory.mkdir(parents=True, exist_ok=True)
+    if request["mode"] == "run":
+        base = pathlib.Path.home() / ".local/share/maestro/worktrees"
+        cwd = pathlib.Path(request["cwd"]).resolve()
+        if base in cwd.parents:
+            root = base / cwd.relative_to(base).parts[0]
+            tree_lock = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(tree_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
     with (directory / "lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
