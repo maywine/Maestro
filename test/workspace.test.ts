@@ -148,6 +148,16 @@ for (const agent of ['codex', 'agy'] as const) {
   });
 }
 
+test('侧栏中靠后的会话收到新消息仍保持原位', async t => {
+  const h = await setup(t);
+  const first = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const second = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  h.w.moveSession(second, first, 'before');
+  await h.w.send({ id: first, text: '继续' });
+  await h.matches(first, (session, messages) => session.state === 'idle' && messages.some(m => m.kind === 'assistant'));
+  assert.deepEqual(h.w.index().sessions.map(s => s.id), [second, first]);
+});
+
 test('项目隔离、操作回执、服务替换和待检查的轮次', async (t) => {
   const h = await setup(t);
   const a = h.w.createSession({ projectId: h.id, agent: 'codex' });

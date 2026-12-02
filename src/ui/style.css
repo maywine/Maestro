@@ -44,6 +44,14 @@ fieldset { margin:0; padding:0; border:0; min-width:0; }
 .nav-dot { margin-left:auto; background:#b3a6ff; width:7px; height:7px; border-radius:50%; }
 .sessions { border-top:1px solid #353847; padding-top:16px; }
 .session-row { display:flex; align-items:center; border-radius:7px; }
+.session-list-actions { display:flex; align-items:center; gap:4px; }
+.session-list-actions [aria-pressed="true"] { background:var(--tint); color:var(--accent); }
+.session-link[draggable="true"] { cursor:grab; }
+.session-row[data-drop-side] { position:relative; }
+.session-row[data-drop-side]::after { content:""; position:absolute; left:2px; right:2px; height:2px; background:var(--accent); pointer-events:none; }
+.session-row[data-drop-side="before"]::after { top:0; }
+.session-row[data-drop-side="after"]::after { bottom:0; }
+.session-row .move-session { width:26px; height:34px; }
 .session-row:has(.selected) { background:#2b2e3e; }
 .session-link { align-items:flex-start; flex:1; }
 .session-row .delete-session { color:var(--nav-muted); width:36px; height:40px; }
@@ -81,9 +89,9 @@ h1 { font-size:clamp(25px,2.6vw,33px); line-height:1.28; letter-spacing:-.045em;
 .route-link i { border-top:1px solid var(--field-border); flex:1; min-width:3px; }
 .route-link.short { max-width:57px; }
 .project-form,.session-form { border:1px solid var(--line); border-radius:12px; padding:24px; background:var(--card); box-shadow:0 2px 5px #0c0d161c; }
-form label,legend { display:block; font-size:13px; font-weight:600; color:var(--ink); }
+form label,legend,.host-picker label { display:block; font-size:13px; font-weight:600; color:var(--ink); }
 form label small { font-weight:400; margin-left:4px; color:var(--muted); }
-form input:not([type=radio],[type=file]),form select { width:100%; height:40px; min-width:0; padding:7px 11px; background:var(--card); color:var(--ink); border:1px solid var(--field-border); border-radius:6px; margin-top:6px; font-size:14px; font-weight:400; }
+form input:not([type=radio],[type=file]),form select,.host-picker select { width:100%; height:40px; min-width:0; padding:7px 11px; background:var(--card); color:var(--ink); border:1px solid var(--field-border); border-radius:6px; margin-top:6px; font-size:14px; font-weight:400; }
 input::placeholder,textarea::placeholder { color:#9ca4b9; font-weight:400; }
 form input.mono,form select.mono { font-size:13px; }
 .fields .full-field { grid-column:1/-1; }
@@ -290,6 +298,8 @@ form input.mono,form select.mono { font-size:13px; }
 .workspace-actions,.host-link,.activity-row {display:flex;align-items:center;gap:.5rem}
 .workspace-actions {padding:12px;flex-wrap:wrap}
 .host-group {margin-bottom:10px}
+.host-picker { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; }
+.host-picker label { flex:1 1 14rem; min-width:0; }
 .host-link {color:var(--muted,#aaa);background:none;border:0;font:inherit;font-size:12px;max-width:100%;overflow-wrap:anywhere}
 .host-detail dl {display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:8px 14px}
 .host-detail dd {margin:0;overflow-wrap:anywhere}

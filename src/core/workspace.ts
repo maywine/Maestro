@@ -109,7 +109,7 @@ export class Workspace extends EventEmitter {
       inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
       projects: this.store.projects(),
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
-      sessions,
+      sessions: sessions.toSorted((a, b) => a.sidebarPosition - b.sidebarPosition),
     };
   }
 
@@ -301,6 +301,11 @@ export class Workspace extends EventEmitter {
     this.store.session(id);
     if (!title?.trim()) throw new Error('请输入会话名称。');
     this.store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(title.trim().slice(0, 100), id);
+    this.change();
+  }
+
+  moveSession(id: string, targetId: string, placement: 'before' | 'after') {
+    this.store.moveSession(id, targetId, placement);
     this.change();
   }
 

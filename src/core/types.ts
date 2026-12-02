@@ -75,6 +75,7 @@ export interface StoredSession {
   title: string;
   nativeId: string | null;
   updatedAt: number;
+  sidebarPosition: number;
   busy: number;
 }
 export interface Worktree {

@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('maestro', {
   probe: call('probe'),
   createSession: call('createSession'),
   renameSession: call('renameSession'),
+  moveSession: call('moveSession'),
   deleteSession: call('deleteSession'),
   clearedDrafts: call('clearedDrafts'),
   send: call('send'),

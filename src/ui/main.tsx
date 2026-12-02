@@ -3,11 +3,12 @@ import type { RequestTarget } from '../desktop/api.ts';
 import type { Session } from '../core/types.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, ChevronRight, Folder, FolderGit2, HardDrive, History, Layers2, Monitor, PanelLeft, Plus, Server, Trash2, X } from 'lucide-react';
-import { agents, AgentIcon, api, Dialog, ErrorLine, explain, sessionStatus, useIndex } from './shared.tsx';
+import { Activity, ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
+import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
+import { ProjectSessions } from './ProjectSessions.tsx';
 import { Chat } from './Chat.tsx';
 import { useWorkspaceSelection } from './useWorkspaceSelection.ts';
 import { clearSessionDrafts } from './sessionDraft.ts';
@@ -164,15 +165,9 @@ function App() {
             <FolderGit2 size={17}/><span>{p.name}</span>{sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting') ? <small className="nav-wait">等待确认</small> : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
           </button>)}</div>)}
         </section>
-        <section className="nav-group sessions"><header><span>项目会话</span>
-          {project && <button className="new-session" onClick={addSession}><Plus size={14}/>新建会话</button>}
-        </header>
-          {project && <button className="project-link history-open" onClick={() => setModal('history')}><History size={15}/>打开终端会话…</button>}
-          {!projectSessions.length && <span className="nav-empty">会话会保存在这里</span>}
-          {projectSessions.map(s => <div key={s.id} className="session-row"><button className={'session-link ' + (session?.id === s.id ? 'selected' : '')} onClick={() => select(s.projectId, s.id)} aria-current={session?.id === s.id ? 'true' : undefined}>
-            <AgentIcon agent={s.agent} size={15}/><span><b>{s.title}</b><small>{agents[s.agent]}{' · ' + sessionStatus(s)}</small></span>
-          </button><button className="icon delete-session" aria-label={'删除会话 · ' + s.title} title="删除会话" onClick={() => setDeleteId(s.id)}><Trash2 size={15}/></button></div>)}
-        </section>
+        <ProjectSessions key={project?.id} sessions={projectSessions} currentId={session?.id}
+          add={project ? addSession : undefined} history={() => setModal('history')}
+          select={s => select(s.projectId, s.id)} remove={setDeleteId}/>
       </div>
       <footer className="side-foot"><span className="device-icon"><Monitor size={18}/></span><div><strong>本机工作台</strong><small>{running ? `${running} 个会话运行中` : '本地会话存储'}</small></div><Activity size={16}/></footer>
     </aside>

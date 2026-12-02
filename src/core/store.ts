@@ -63,6 +63,22 @@ export class Store {
     `);
     this.revision = this.db.prepare('SELECT COALESCE(MAX(revision), 0) AS rev FROM messages').get()!.rev as number;
     this.transaction(() => {
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='sidebarPosition'").get()) {
+        this.db.exec(`
+          ALTER TABLE sessions ADD COLUMN sidebarPosition INTEGER NOT NULL DEFAULT 0;
+          WITH ranked AS (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY projectId ORDER BY updatedAt DESC, rowid DESC) AS position
+            FROM sessions
+          )
+          UPDATE sessions SET sidebarPosition=ranked.position FROM ranked WHERE sessions.id=ranked.id;
+          CREATE INDEX sessions_sidebar_order ON sessions(projectId, sidebarPosition);
+          CREATE TRIGGER append_sidebar_session AFTER INSERT ON sessions BEGIN
+            UPDATE sessions SET sidebarPosition=(
+              SELECT MAX(sidebarPosition)+1 FROM sessions WHERE projectId=NEW.projectId
+            ) WHERE id=NEW.id;
+          END;
+        `);
+      }
       for (const { id } of this.db.prepare('SELECT id FROM sessions WHERE busy=1').all() as {id: string}[]) {
         this.entry(id, { kind: 'notice', body: '上次连接已中断。请在继续前确认远端任务的执行情况。' });
         this.db.prepare('UPDATE sessions SET busy=0 WHERE id=?').run(id);
@@ -141,6 +157,21 @@ export class Store {
     this.db.prepare('INSERT INTO sessions (id,projectId,agent,title,updatedAt) VALUES (?,?,?,?,?)')
       .run(id, projectId, agent, title, Date.now());
     return id;
+  }
+
+  moveSession(id: string, targetId: string, placement: 'before' | 'after') {
+    if (placement !== 'before' && placement !== 'after') throw new Error('无效的会话位置。');
+    this.transaction(() => {
+      const { projectId } = this.session(id);
+      if (id === targetId) return;
+      const ids = this.db.prepare('SELECT id FROM sessions WHERE projectId=? AND id<>? ORDER BY sidebarPosition')
+        .all(projectId, id).map(row => String(row.id));
+      const target = ids.indexOf(targetId);
+      if (target === -1) throw new Error('请在同一项目中选择目标会话。');
+      ids.splice(placement === 'before' ? target : target + 1, 0, id);
+      const update = this.db.prepare('UPDATE sessions SET sidebarPosition=? WHERE id=? AND sidebarPosition<>?');
+      ids.forEach((sessionId, index) => update.run(index + 1, sessionId, index + 1));
+    });
   }
 
   hasSession(id: string) {
