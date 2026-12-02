@@ -17,12 +17,11 @@
 
 - 首次使用顺序：简介（能做什么）→ 安装脚本 → 最小上手体验。指定版本、手动安装、卸载等放到后面或独立章节。
 - README 只做入口页：一句话介绍、安装、最小三步和链接；详细步骤放 `quickstart.md`，避免两处重复维护。
-- 按用途分层：`quickstart` 负责首次跑通，feature guide 负责单项功能，`cli`/`full-config` 负责查参数，developer docs 负责实现细节。
-- 第一屏不要出现：生成器说明、内部 API/实现细节、能力矩阵、完整配置、调试/probe/journal 细节、性能 benchmark 数字、变更记录。
+- 按用途分层：`quickstart` 负责首次跑通，feature guide 负责单项功能，`full-config` 负责查参数，developer docs 负责实现细节。
+- 第一屏不要出现：内部 API/实现细节、能力矩阵、完整配置、调试/probe/journal 细节、性能 benchmark 数字、变更记录。
 - 示例只展示必填参数和 1–2 个常用可选参数；完整参数放表格。避免一次列出所有可选参数。
 - 不要写死版本号。需要示例时用 `<版本>` 或明确写“以 vX.Y.Z 为例”，并链接 releases 页面。
 - 语气平和自然，不直接照搬用户原话。优先使用用户能理解的表述；用户文档中的参数说明应中文化，schema 和 CLI 输出仍可保留英文。
-- 生成文档（如 `docs/for-user/support-drivers.md`、`docs/for-user/full-config.md`）不要手改；修改生成器后重新生成。运行时事实（如驱动能力）从 Go 代码派生，避免维护第二份真相。
 - 拆分长内容：命令语法留在 `cli.md`，完整语义放独立 feature guide；故障处理放 troubleshooting；实现细节放 developer docs。
 - 修改后至少重新生成文档并确认稳定、检查相对链接、运行 `git diff --check`；本地 CI 要求见文件开头。
 
