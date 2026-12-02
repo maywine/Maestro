@@ -67,7 +67,7 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	if p.Preference != nil {
 		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
 	}
-	next := job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, Model: s.Model, Effort: s.Effort}
+	next := job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
 	next.Native, next.Turn = s.Native, s.Turn
 	return next, nil
 }

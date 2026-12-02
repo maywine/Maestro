@@ -59,13 +59,16 @@ export interface AgentRequest {
   freeText?: boolean;
   details?: string;
 }
-export interface CodexStatus {
+export interface AgentStatus {
   model?: string;
   effort?: string;
   cwd?: string;
   branch?: string;
   version?: string;
   context?: { tokens: number; window?: number };
+}
+export interface QuotaBucket { group: string; window: string; remaining: number; resetsAt?: string }
+export interface CodexStatus extends AgentStatus {
   weekly?: { remaining: number; resetsAt?: number };
 }
 export interface StoredSession {
@@ -141,6 +144,7 @@ export interface TurnState {
   requests: AgentRequest[];
   imported?: boolean;
   codexStatus?: CodexStatus;
+  agyStatus?: AgentStatus;
   model?: string;
   effort?: string;
 }

@@ -1,0 +1,75 @@
+# Maestro 更新日志
+
+## v0.4.1 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.1)
+
+- Antigravity 会话的底栏可显示工作目录、Git 分支，以及 Agent 报告的模型、思考强度、版本和上下文用量。
+- 当开发机的 agy 支持 `agy usage --json` 时，底栏会按模型组显示剩余额度和重置时间。窗口可见时约每分钟刷新一次，轮次结束后会提前刷新。离线或查询失败时可查看上次结果和更新时间。
+- 点击聊天记录中的图片可重新打开预览。选择「查看原始大小」可查看细节，按 Esc 返回原消息。已缓存的图片支持离线查看。
+- 仓库新增中文更新日志，可按版本查阅功能变化、修复和发布记录。
+
+## v0.4.0 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.0)
+
+- 在「审阅变更 → PR 与 CI」中，可请另一位 Agent 审阅 PR 的指定提交，再将逐行意见带回原会话。PR 更新后，旧意见会标为「先前版本审阅」。
+- 在项目设置中可归档和恢复独立工作树的记录。分支合并后，可清理符合条件的工作树目录以释放空间，同时保留 Git 分支和会话记录。
+- 项目任务支持立即运行或按分钟间隔重复运行。关闭桌面后，开发机仍会执行定时任务。重新打开桌面可查看最近 30 次执行记录。
+
+## v0.3.6 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.3.6)
+
+- 侧栏会话顺序按项目保存在本机。收到消息时会话保持原位，新会话排在末尾。可拖动会话，也可用「上移」「下移」按钮调整顺序。
+- 「开发机管理」顶部增加「添加开发机」按钮。首次打开且没有开发机时，直接显示连接表单。
+
+## v0.3.5 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.3.5)
+
+- 修复了在 Python 3.6 开发机上安装或升级服务时出现 `unexpected keyword argument 'text'` 的问题。
+- 修复了 SSH 环境使用 ASCII 编码时，中文维护状态可能导致读写或显示失败的问题。
+
+## v0.3.4 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.3.4)
+
+- 选中回复、工具输出或报错中的文字，可将原文引用到草稿。点击「查看原回复」可跳回对应记录。
+- 项目命令的日志也可引用到草稿。引用包含命令名称、选中的输出，以及退出码或「正在运行」状态。
+- Codex 和 Antigravity 的输入框下方显示完整原生会话 ID，点击旁边的「复制」即可复制该 ID。
+
+## v0.3.3 · 2026-12-01 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.3.3)
+
+- 修复了 Windows 路径分隔符导致桌面压缩包校验失败的问题。此版本首次在 GitHub Release 中提供 Windows x64 和 macOS Apple Silicon 的桌面 ZIP 包。
+
+## v0.3.2 · 2026-12-01 · [源码标签](https://github.com/maywine/Maestro/tree/v0.3.2)
+
+- 发布流程增加 Windows x64 和 macOS Apple Silicon 桌面 ZIP 包的原生构建与校验。可下载的桌面包见 v0.3.3。
+
+## v0.3.1 · 2026-12-01 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.3.1)
+
+- 当输入框为空且没有附件时，按 ↑ 可调出本会话上次发送的文字。继续按 ↑ 或 ↓ 可浏览历史，越过最新一条会回到空白草稿。调出的文字可编辑后再次发送。
+
+## v0.3.0 · 2026-12-01 · [源码提交](https://github.com/maywine/Maestro/commit/ae53c0508fa73815d5c1ef7a826495143dc65d9f)
+
+此版本记录在源码中，以下功能首次随 v0.3.1 的 GitHub Release 发布。
+
+- 可在 Codex 和 Antigravity 之间交接任务。新会话使用原工作目录，交接草稿包含目标、近期对话、工具结果和待处理问题，可在发送前编辑。
+- 可修改排队消息的文字，保留图片和队列位置。Codex 还可将选中的排队消息追加到正在执行的轮次。
+- 桌面在后台时，新审批或提问可触发系统通知。点击通知可跳到对应请求。
+- 可在项目设置中保存 Shell 命令，在会话工作树中运行并查看输出和退出码。「PR 与 CI」可通过开发机上的 GitHub CLI 查看当前分支关联的 PR 和检查结果。
+
+## v0.2.2 · 2026-12-01 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.2.2)
+
+- 桌面包与 Linux 服务镜像分开分发。开发机优先复用已有镜像，联网时可拉取对应版本，离线时可从发布页单独下载镜像后导入。
+- 开发机诊断聚焦 Codex 和 agy，显示运行账号、CLI 路径和版本。查看开发机状态时无需查询 GitHub 登录信息。
+
+## v0.2.1 · 2026-12-01 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.2.1)
+
+- Windows 可直接连接 WSL 2 发行版并选择 Linux 账号。「开发机管理」支持安装、启动服务，以及等待会话空闲后升级。发布页提供 Linux amd64 和 arm64 的预构建服务镜像及离线安装所需文件。
+- Codex 和 agy 均可将消息加入队列，在当前轮次结束后按顺序发送。关闭桌面后队列仍由开发机处理。
+- 侧栏「待处理」汇总各项目的审批、技能选择、Codex 提问和失败轮次，点击即可定位到对应会话。
+- 新建会话时可创建独立 Git 工作树和分支。「审阅变更」支持查看轮次报告、工作区差异和分支已提交的变更，并将行级意见加入草稿。
+
+## v0.2.0 · 2026-12-01 · [源码标签](https://github.com/maywine/Maestro/tree/v0.2.0)
+
+- 输入 `/` 即可筛选并补全当前 Agent 的命令。`/compact` 可压缩上下文，`/clear` 可在同一项目开启新会话并保留原会话。
+- Codex 生成期间可追加文字或图片，也可在会话里回答选择题。按 Esc 可打开停止当前轮次的确认框。
+- 可从侧栏删除本机保存的会话。开发机保留的原生历史仍可重新打开，打开失败时可直接重试。
+
+## v0.1.0 · 2026-11-30 · [源码标签](https://github.com/maywine/Maestro/tree/v0.1.0)
+
+- Windows 和 macOS 桌面客户端可通过 SSH 连接 Linux 开发机，在同一项目中创建 Codex 或 Antigravity 会话，也可打开终端中的原生历史并继续对话。
+- 会话支持发送文字、粘贴截图、查看工具输出和处理审批。关闭桌面后开发机继续保存输出，重新连接可补读。未发送的草稿和截图保存在本机。
+- 可切换模型和思考强度、选择技能。Codex 底栏可显示工作目录、Git 分支、CLI 版本，以及已报告的上下文用量和账号周额度。

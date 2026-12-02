@@ -4,6 +4,8 @@ import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
 import type { Command } from './types.ts';
 import { unsupported } from './rpc.ts';
 import { chooseInvocation, chooseModel, sessionCommand, splitInvocation } from './commands.ts';
+import { agySessionStatus } from './agyStatus.ts';
+import { readGitBranch } from './ssh.ts';
 
 export function toolBody(tool: AgyTool) {
   const lines = (tool.content || []).flatMap(block => {
@@ -18,7 +20,7 @@ export function toolBody(tool: AgyTool) {
 export async function initializeAgy(rpc: Rpc) {
   const hello = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maestro', version: '0.2.2' } });
   if (hello.protocolVersion !== 1) throw new Error('此版本的 agy 不支持 ACP v1。');
-  return hello.agentCapabilities || {};
+  return { caps: hello.agentCapabilities || {}, version: hello.agentInfo?.version };
 }
 
 export async function openAgySession(rpc: Rpc, caps: AgyCapabilities, cwd: string, sessionId?: string) {
@@ -64,7 +66,9 @@ export async function runAgy(ctx: AgentContext) {
   let sequence = 0;
   const tools = new Map<string, AgyTool>();
   const available = agyCommandUpdates();
+  const status = agySessionStatus(ctx.previousAgyStatus, ctx.agyStatus);
   const notify: NotificationHandler = (...event) => {
+    status.notify(...event);
     available.notify(...event);
     const [method, p] = event;
     // session/load may replay the entire history before it responds.
@@ -95,11 +99,13 @@ export async function runAgy(ctx: AgentContext) {
   };
 
   const rpc = ctx.connect(notify, request);
-  const caps = await initializeAgy(rpc);
+  const branch = readGitBranch(ctx.project).catch(() => undefined);
+  const { caps, version } = await initializeAgy(rpc);
   if (ctx.message.images.length && !caps.promptCapabilities?.image) throw new Error('远端 agy 未声明图片支持，请升级 CLI。');
   const opened = await openAgySession(rpc, caps, ctx.project.cwd, ctx.session.nativeId);
   sessionId = ctx.session.nativeId || opened.sessionId;
   await ctx.ready(sessionId);
+  status.open(sessionId, opened, {cwd: ctx.project.cwd, branch: await branch, version});
   const command = sessionCommand(ctx.message.text);
   const modelConfig = opened?.configOptions?.find(o => o.type === 'select' && (o.category === 'model' || o.id === 'model'));
   const current = modelConfig?.currentValue ?? opened?.models?.currentModelId;
@@ -119,6 +125,7 @@ export async function runAgy(ctx: AgentContext) {
       options = result.configOptions || [];
       if (options.find(o => o.id === modelConfig.id)?.currentValue !== model)
         throw new Error('agy 未确认模型切换。请使用 /model 重新选择。');
+      status.settings(result);
     }
     if (effort) {
       const setting = options.find(o => o.type === 'select' && [o.id, o.category].includes('thought_level'));
@@ -127,6 +134,7 @@ export async function runAgy(ctx: AgentContext) {
         const result = await rpc.request('session/set_config_option', { sessionId, configId: setting.id, value: effort });
         if (result.configOptions?.find(o => o.id === setting.id)?.currentValue !== effort)
           throw new Error('agy 未确认推理等级。请使用 /model 重新选择。');
+        status.settings(result);
       }
     }
   } else if (model) {
@@ -134,6 +142,7 @@ export async function runAgy(ctx: AgentContext) {
     if (modelId !== current) {
       if (!opened?.models) throw new Error('此版本的 agy 未提供会话模型设置。');
       await rpc.request('session/set_model', { sessionId, modelId });
+      status.model(modelId);
     }
   }
   if (command?.name === 'model' && model != null) {

@@ -30,7 +30,7 @@ type question struct {
 	} `json:"options"`
 	FreeText bool `json:"freeText"`
 }
-type codexStatus struct {
+type agentStatus struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`
@@ -40,6 +40,9 @@ type codexStatus struct {
 		Tokens int64 `json:"tokens"`
 		Window int64 `json:"window,omitempty"`
 	} `json:"context,omitempty"`
+}
+type codexStatus struct {
+	agentStatus
 	Weekly *struct {
 		Remaining float64 `json:"remaining"`
 		ResetsAt  int64   `json:"resetsAt,omitempty"`
@@ -52,6 +55,7 @@ type session struct {
 	Effort      string          `json:"effort,omitempty"`
 	Model       string          `json:"model,omitempty"`
 	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus   *agentStatus    `json:"agyStatus,omitempty"`
 	Outcome     string          `json:"outcome,omitempty"`
 	ID          string          `json:"id"`
 	Project     project         `json:"project"`

@@ -24,6 +24,7 @@ func nativeSession(q queryer, p params) (string, error) {
 
 type snapshot struct {
 	CodexStatus   *codexStatus
+	AgyStatus     *agentStatus
 	Entries       []entry
 	Status, Error string
 }
@@ -69,13 +70,22 @@ func (sv *server) commandCatalog(ctx context.Context, p params) (json.RawMessage
 	return data, err
 }
 
-func (sv *server) readCodexStatus(ctx context.Context, id string) error {
+func (sv *server) readAgentStatus(ctx context.Context, id, agent string) error {
+	needsStatus := func(s session) bool {
+		if s.Agent != agent || s.Native == "" || active(s.State) {
+			return false
+		}
+		if agent == "agy" {
+			return s.AgyStatus == nil
+		}
+		return s.CodexStatus == nil
+	}
 	s, err := load(sv.j, id)
-	if err != nil || s.CodexStatus != nil || s.Agent != "codex" || s.Native == "" || active(s.State) {
+	if err != nil || !needsStatus(s) {
 		return err
 	}
 	p := params{ID: id, Project: s.Project, Agent: s.Agent, Native: s.Native}
-	data, err := sv.inspect(ctx, job{params: p, Mode: "codexStatus"})
+	data, err := sv.inspect(ctx, job{params: p, Mode: agent + "Status"})
 	if err != nil {
 		return err
 	}
@@ -84,8 +94,12 @@ func (sv *server) readCodexStatus(ctx context.Context, id string) error {
 		return err
 	}
 	return sv.change(id, func(tx *sql.Tx, current *session) error {
-		if current.CodexStatus == nil && current.Turn == s.Turn && !active(current.State) {
-			current.CodexStatus = h.CodexStatus
+		if current.Turn == s.Turn && needsStatus(*current) {
+			if agent == "agy" {
+				current.AgyStatus = h.AgyStatus
+			} else {
+				current.CodexStatus = h.CodexStatus
+			}
 			return recordState(tx, current)
 		}
 		return nil
@@ -115,7 +129,7 @@ func (sv *server) open(ctx context.Context, p params) (string, error) {
 			return err
 		}
 		id = rand.Text()
-		s := session{ID: id, Project: p.Project, Agent: p.Agent, Native: p.Native, State: "idle", Imported: true, CodexStatus: h.CodexStatus}
+		s := session{ID: id, Project: p.Project, Agent: p.Agent, Native: p.Native, State: "idle", Imported: true, CodexStatus: h.CodexStatus, AgyStatus: h.AgyStatus}
 		for _, e := range h.Entries {
 			e.Key = "history/" + e.Key
 			if err := add(tx, &s, e); err != nil {

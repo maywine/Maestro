@@ -1,6 +1,6 @@
 import type { ReactNode, ClipboardEvent } from 'react';
 import type { Components } from 'react-markdown';
-import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, SavedImage as SavedImageData, Session } from '../core/types.ts';
+import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
 import type { DraftImage } from './sessionDraft.ts';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
@@ -8,12 +8,14 @@ import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { CommandInput } from './CommandInput.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
+import { SavedImage } from './SavedImage.tsx';
 import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { questionItemKey, readAnswers } from '../core/questions.ts';
 import Markdown from 'react-markdown';
 import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
+import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.tsx';
@@ -40,16 +42,6 @@ function CopyText({ text, label, iconOnly = false }: {text: string; label: strin
     {status === '已复制' ? <Check/> : <Copy/>}
     {!iconOnly && <span aria-live="polite">{status || '复制'}</span>}
   </button>;
-}
-function SavedImage({ image }: {image: SavedImageData}) {
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let current = true;
-    api.image(image.id).then(src => { if (current) setUrl(src); }).catch(() => { if (current) setError(true); });
-    return () => { current = false; };
-  }, [image.id]);
-  return url ? <img className="sent-image" src={url} alt={image.name} loading="lazy"/> : <span>{error ? '图片读取失败' : '正在载入图片…'}</span>;
 }
 function QuoteLinks({ text, sources, jump }: {
   text: string; sources: Map<string, ChatMessage>; jump: (reference: string) => void;
@@ -125,23 +117,27 @@ function AgentQuestion({ q, id, turn, unavailable, report }: {turn:string; q: Ag
 const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
-function CodexFooter({ session, project }: {session: Session; project: Project}) {
-  const { model, effort, cwd = project.cwd, branch, context, weekly, version } = session.codexStatus || {};
-  const hasStatus = !!session.codexStatus;
-  const canRead = !!session.nativeId && !hasStatus && !session.offline && ['idle', 'unknown'].includes(session.state);
+function SessionFooter({ session, project }: {session: Session; project: Project}) {
+  const agy = session.agent === 'agy';
+  const status = agy ? session.agyStatus : session.codexStatus;
+  const { model, effort, cwd = project.cwd, branch, context, version } = status || {};
+  const weekly = agy ? undefined : session.codexStatus?.weekly;
+  const quotaScope = JSON.stringify([project.target, project.cwd, project.agyBin]);
+  const canRead = !!session.nativeId && !status && !session.offline && ['idle', 'unknown'].includes(session.state);
   useEffect(() => {
-    if (canRead) api.readCodexStatus(session.id).catch(() => {});
-  }, [session.id, canRead]);
+    if (canRead) (agy ? api.readAgyStatus(session.id) : api.readCodexStatus(session.id)).catch(() => {});
+  }, [session.id, agy, canRead]);
   const directory = cwd.split('/').filter(Boolean).at(-1) || cwd;
   const reset = weekly?.resetsAt && new Date(weekly.resetsAt * 1000);
-  return <footer className="codex-footer" aria-label="Codex 会话状态">
-    {model && <span className="codex-model" title={effort ? `模型 ${model} · 思考强度 ${effort}` : `模型 ${model}`}><Cpu size={13}/><code>{model}{effort && ' · ' + effort}</code></span>}
+  return <footer className="session-footer" aria-label={agents[session.agent] + ' 会话状态'}>
+    {model && <span className="footer-model" title={effort ? `模型 ${model} · 思考强度 ${effort}` : `模型 ${model}`}><Cpu size={13}/><code>{model}{effort && ' · ' + effort}</code></span>}
     <span title={'工作目录 ' + cwd}><Folder size={13}/><code>{directory}</code></span>
     {branch && <span title={'Git 分支 ' + branch}><GitBranch size={13}/><code>{branch}</code></span>}
     {context && <span title={'上下文已用 ' + context.tokens.toLocaleString() + (context.window ? ' / ' + context.window.toLocaleString() : '') + ' tokens'}>
       上下文 {compactTokens.format(context.tokens)}{context.window ? ' / ' + compactTokens.format(context.window) : ''}</span>}
     {weekly && <span title={'账号周额度，上次报告的剩余比例' + (reset ? '。重置时间 ' + reset.toLocaleString() : '')}>周额度剩余 {weekly.remaining}%</span>}
-    {version && <span title="开发机上的 Codex CLI 版本">Codex {version}</span>}
+    {version && <span title={agy ? '开发机上的 Antigravity ACP 运行时版本' : '开发机上的 Codex CLI 版本'}>{agy ? 'Antigravity ACP' : 'Codex'} {version}</span>}
+    {agy && <AgyQuota key={quotaScope} scope={quotaScope} id={session.id} offline={!!session.offline} state={session.state}/>}
   </footer>;
 }
 
@@ -368,9 +364,10 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     if (!turn || !canStop || turn !== session.turn) return;
     try { await api.stop(id, turn); } catch (e) { if (mounted.current) setError(explain(e)); }
   }
+  const reported = agent === 'agy' ? session.agyStatus : session.codexStatus;
   const details = <>
-    {agent === 'codex' && <CodexFooter session={session} project={project}/>}
-    {session.model && (session.model !== session.codexStatus?.model || (session.effort && session.effort !== session.codexStatus?.effort)) &&
+    <SessionFooter session={session} project={project}/>
+    {session.model && (session.model !== reported?.model || (session.effort && session.effort !== reported?.effort)) &&
       <div className="selected-model">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
   </>;
   const sourceId = session.handoff?.sourceId;
@@ -440,7 +437,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
           {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '打开空白会话' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '打开空白会话' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
-      {compact && (agent === 'codex' || session.model)
+      {compact
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}
       {session.nativeId && <div className="native-id">

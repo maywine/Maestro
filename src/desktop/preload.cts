@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('maestro', {
   openHistory: call('openHistory'),
   listHistory: call('listHistory'),
   readCodexStatus: call('readCodexStatus'),
+  readAgyStatus: call('readAgyStatus'),
+  agyQuota: call('agyQuota'),
   readQuestionChoices: call('readQuestionChoices'),
   cachedCommands: call('cachedCommands'),
   refreshCommands: call('refreshCommands'),

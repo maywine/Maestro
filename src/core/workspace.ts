@@ -446,11 +446,28 @@ export class Workspace extends EventEmitter {
   }
 
   async readCodexStatus(id: string) {
+    return this.readStatus(id, 'codex');
+  }
+
+  async readAgyStatus(id: string) {
+    return this.readStatus(id, 'agy');
+  }
+
+  private async readStatus(id: string, agent: Agent) {
     const session = this.store.session(id), replica = this.store.replica(id);
-    if (session.agent !== 'codex' || !session.nativeId || !replica) return;
+    if (session.agent !== agent || !session.nativeId || !replica) return;
     const { rpc } = await this.remote(this.store.effectiveProject(id), replica.service);
-    await rpc.request('readCodexStatus', { id: replica.remoteId }, 100000);
+    await optionalHostRequest(rpc.request(agent === 'agy' ? 'readAgyStatus' : 'readCodexStatus', { id: replica.remoteId, agent }, 100000));
     if (!this.closed && this.store.replica(id)) await this.update(id);
+  }
+
+  async agyQuota(id: string) {
+    if (this.store.session(id).agent !== 'agy') throw new Error('请选择 Antigravity 会话。');
+    const project = this.store.effectiveProject(id);
+    const { rpc } = await this.remote(project, this.store.replica(id)?.service);
+    const buckets = await optionalHostRequest(rpc.request('agyQuota', {project, agent: 'agy'}, 30000));
+    if (!buckets) throw new Error('请升级开发机上的 Maestro 服务后查询额度。');
+    return buckets;
   }
 
   async readQuestionChoices(id: string) {

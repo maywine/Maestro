@@ -279,7 +279,7 @@ export class Store {
       cursor = seq;
     }
     const s = page.session;
-    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, model: s.model, effort: s.effort });
+    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
     if (s.model && s.turn) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;

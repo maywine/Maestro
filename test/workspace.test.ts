@@ -229,7 +229,12 @@ test('终端历史由用户打开，按目录加载，重复打开沿用原生 I
     if (agent === 'codex') {
       assert.equal(status?.model, 'history-model');
       assert.equal(status?.weekly?.remaining, 82);
-    } else assert.equal(status, undefined);
+    } else {
+      assert.equal(status, undefined);
+      const imported = h.w.index().sessions.find(s => s.id === id)?.agyStatus;
+      assert.equal(imported?.model, 'fixture-model');
+      assert.deepEqual(imported?.context, {tokens: 0, window: 100000});
+    }
     assert.deepEqual((await h.w.openHistory(selection)).id, id);
     assert.deepEqual(
       h.w.store.history(id).messages.map((m) => m.body),
@@ -486,6 +491,32 @@ test('Codex 底栏按会话保存有效用量，打开旧会话能补读状态',
   assert.equal(backfilled.weekly?.remaining, 82);
   assert.equal(backfilled.context, undefined);
   assert.equal(h.w.store.history(id).messages.length, 3);
+});
+
+test('Antigravity 底栏显示 ACP 实际设置和用量，重连、旧记录补读和按需查询额度', async t => {
+  const h = await setup(t);
+  execFileSync('git', ['init', '--quiet', '--initial-branch=agy-branch', h.project.cwd]);
+  const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
+  assert.deepEqual(await h.w.agyQuota(id), [
+    {group: 'Gemini', window: '周额度', remaining: 0, resetsAt: '2030-01-01T00:00:00Z'},
+    {group: 'Gemini', window: '5 小时额度', remaining: 62.5},
+  ]);
+  assert.equal(h.w.store.session(id).nativeId, null);
+  await h.w.send({id, text: '底栏'});
+  const status = await h.matches(id, s => s.state === 'idle' && s.agyStatus);
+  assert.deepEqual(status, {cwd: h.project.cwd, branch: 'agy-branch', model: 'fixture-model', effort: 'high',
+    version: '1.5.22', context: {tokens: 12345, window: 100000}});
+  await h.detach();
+  h.attach();
+  assert.deepEqual(h.w.index().sessions.find(s => s.id === id)?.agyStatus, status);
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(h.project.cwd, '..', 'sessions.db'));
+  try { db.prepare("UPDATE sessions SET meta=json_remove(meta,'$.agyStatus') WHERE id=?").run(id); }
+  finally { db.close(); }
+  const messages = h.w.store.history(id).messages;
+  await h.w.readAgyStatus(id);
+  assert.equal(h.w.index().sessions.find(s => s.id === id)?.agyStatus?.effort, 'medium');
+  assert.deepEqual(h.w.store.history(id).messages, messages);
 });
 
 for (const agent of ['codex', 'agy'] as const) {

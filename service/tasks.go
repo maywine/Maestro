@@ -52,6 +52,7 @@ type job struct {
 	Effort          string       `json:"effort,omitempty"`
 	Model           string       `json:"model,omitempty"`
 	CodexStatus     *codexStatus `json:"codexStatus,omitempty"`
+	AgyStatus       *agentStatus `json:"agyStatus,omitempty"`
 	Mode            string       `json:"mode"`
 	NativeTurn      string       `json:"nativeTurn,omitempty"`
 	Inspect         bool         `json:"inspectNative,omitempty"`
@@ -60,6 +61,7 @@ type packet struct {
 	Key         string          `json:"key"`
 	Model       string          `json:"model,omitempty"`
 	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus   *agentStatus    `json:"agyStatus,omitempty"`
 	Type        string          `json:"type"`
 	Native      string          `json:"nativeId"`
 	NativeTurn  string          `json:"nativeTurn"`
@@ -407,6 +409,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 		case "model":
 			if s.Turn == j.Turn && s.State != "stopping" {
 				s.Model, s.Effort = p.Model, ""
+			}
+		case "agyStatus":
+			if s.Agent == "agy" && s.Turn == j.Turn {
+				s.AgyStatus = p.AgyStatus
 			}
 		case "codexStatus":
 			if s.Agent == "codex" && s.Turn == j.Turn {

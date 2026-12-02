@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { projectInput, agentName } from './input.ts';
+import { agyQuotaBuckets } from './agyStatus.ts';
 
 const execute = promisify(execFile);
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -47,6 +48,25 @@ export async function listAgyModels(project: AgentProject) {
     const [modelId, name] = line.split('\t');
     return modelId?.trim() && name?.trim() ? [{ modelId: modelId.trim(), name: name.trim() }] : [];
   });
+}
+
+export async function readAgyQuota(project: AgentProject) {
+  const command = agentProxy + `
+if ! "$1" --help 2>&1 | grep -Eq '^[[:space:]]+usage[[:space:]]'; then
+  echo '当前 agy 未提供额度查询命令。' >&2
+  exit 1
+fi
+exec "$1" usage --json`;
+  const result = execute('ssh', sshArgs(project, command, [project.agyBin]), { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
+  result.child.stdin!.on('error', () => {});
+  result.child.stdin!.end();
+  let stdout: string;
+  try { ({ stdout } = await result); }
+  catch (error) {
+    const detail = (error as {stderr?: string}).stderr?.trim();
+    throw new Error(detail || '无法读取 agy 额度，请检查连接和登录状态。');
+  }
+  return agyQuotaBuckets(stdout);
 }
 
 export async function agyHistoryScope(project: AgentProject, ids: string[]): Promise<Record<string, boolean>> {

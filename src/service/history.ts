@@ -7,7 +7,8 @@ import { activity, codexSkills, initializeCodex, readWeeklyLimit, threadStatus }
 import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.ts';
 import { agyModels, codexModels } from '../core/models.ts';
 import { Rpc, unsupported } from '../core/rpc.ts';
-import { agyHistoryScope, listAgyModels, openAgent } from '../core/ssh.ts';
+import { agyHistoryScope, listAgyModels, openAgent, readAgyQuota, readGitBranch } from '../core/ssh.ts';
+import { agySessionStatus } from '../core/agyStatus.ts';
 
 function sameDirectory(a: string, b: string) {
   return typeof a === 'string' && posix.isAbsolute(a) && posix.resolve(a) === posix.resolve(b);
@@ -134,6 +135,7 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
 
 export async function history(job: Job) {
   const { agent, project, nativeId } = job;
+  if (job.mode === 'agyQuota') return readAgyQuota(project);
   if (job.mode === 'commands') {
     const available = agyCommandUpdates();
     const rpc = new Rpc(openAgent(project, agent, nativeId), available.notify, (...[method]) => { throw unsupported(method); });
@@ -143,7 +145,7 @@ export async function history(job: Job) {
         const skills = await codexSkills(rpc, project.cwd);
         return { commands: skills.map(s => ({ name: s.name, description: s.shortDescription || s.description })) };
       }
-      const caps = await initializeAgy(rpc);
+      const { caps } = await initializeAgy(rpc);
       if (!caps.sessionCapabilities?.resume && !caps.loadSession) throw new Error('agy 未声明会话恢复能力。');
       const opened = await openAgySession(rpc, caps, project.cwd, nativeId);
       const id = nativeId || opened.sessionId;
@@ -156,9 +158,13 @@ export async function history(job: Job) {
   }
   const entries: Entry[] = [];
   const tools = new Map<string, AgyTool>();
+  const agyStatus = agySessionStatus();
   let group = 0, turn = 0, previous: string | null, userId: string | undefined;
-  const notify: NotificationHandler = (...[method, params]) => {
+  const notify: NotificationHandler = (...event) => {
+    const [method, params] = event;
     if (method !== 'session/update' || params.sessionId !== nativeId || !params.update) return;
+    agyStatus.notify(...event);
+    if (job.mode === 'agyStatus') return;
     const u = params.update;
     if (u.sessionUpdate === 'agent_message_chunk' || u.sessionUpdate === 'user_message_chunk') {
       const kind = u.sessionUpdate.startsWith('user') ? 'user' : 'assistant';
@@ -188,17 +194,24 @@ export async function history(job: Job) {
     }
   };
   if (job.mode === 'models' && agent === 'agy') return agyModels(await listAgyModels(project));
-  const rpc = new Rpc(openAgent(project, agent), notify, (...[method]) => {
+  const rpc = new Rpc(openAgent(project, agent, job.mode === 'agyStatus' ? nativeId : undefined), notify, (...[method]) => {
     throw unsupported(method);
   });
   try {
+    let agyVersion: string | undefined;
     if (agent === 'codex') {
       const version = await initializeCodex(rpc);
       if (job.mode === 'models') return await codexModels(rpc);
       if (job.mode !== 'list') return await codexHistory(rpc, job, version);
     }
     else {
-      const caps = await initializeAgy(rpc);
+      const { caps, version } = await initializeAgy(rpc);
+      agyVersion = version;
+      if (job.mode === 'agyStatus' && nativeId) {
+        const opened = await openAgySession(rpc, caps, project.cwd, nativeId);
+        const branch = await readGitBranch(project).catch(() => undefined);
+        return { agyStatus: agyStatus.open(nativeId, opened, {cwd: project.cwd, version, branch}) };
+      }
       if (!caps.sessionCapabilities?.list) throw new Error('agy 未声明历史查询能力。');
       if (job.mode !== 'list' && job.mode !== 'inspect' && !caps.loadSession) throw new Error('agy 未声明历史加载能力。');
     }
@@ -206,8 +219,10 @@ export async function history(job: Job) {
       if (job.mode === 'list') return page;
       if (page.sessions.some((s) => s.nativeId === nativeId)) {
         if (job.mode === 'inspect') return {};
-        await rpc.request('session/load', { sessionId: nativeId, cwd: project.cwd, mcpServers: [] });
-        return { entries };
+        const opened = await rpc.request('session/load', { sessionId: nativeId, cwd: project.cwd, mcpServers: [] });
+        if (job.mode !== 'read' || !nativeId) return { entries };
+        const branch = await readGitBranch(project).catch(() => undefined);
+        return { entries, agyStatus: agyStatus.open(nativeId, opened, {cwd: project.cwd, version: agyVersion, branch}) };
       }
     }
     if (job.mode === 'list') return { sessions: [], cursor: null };

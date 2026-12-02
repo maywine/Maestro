@@ -7,6 +7,15 @@ import { join } from 'node:path';
 const args = process.argv.slice(2);
 const agent = args.includes('acp') ? 'agy' : 'codex';
 const cwd = process.cwd();
+if (args.includes('--help')) { process.stdout.write('  usage    Show account quota usage\n'); process.exit(0); }
+if (args.includes('usage') && args.includes('--json')) {
+  process.stdout.write(JSON.stringify({command: {data: {groups: [{name: 'Gemini', buckets: [
+    {name: 'Weekly', window: 'weekly', remaining_fraction: 0, reset_time: '2030-01-01T00:00:00Z'},
+    {name: 'Short', window: 'five_hour', remaining_fraction: 0.625},
+    {name: 'Unknown', window: 'weekly', remaining_fraction: -1},
+  ]}]}}}));
+  process.exit(0);
+}
 if (args.includes('--version')) {process.stdout.write('fixture 1.2.3\n');process.exit(0);}
 if (args.includes('models')) {
   appendFileSync(join(cwd, '.catalog-reads'), 'agy\n');
@@ -88,6 +97,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       agent === 'agy'
         ? {
             protocolVersion: 1,
+            agentInfo: {name: 'Antigravity ACP Server', version: '1.5.22'},
             agentCapabilities: {
               promptCapabilities: { image: true },
               loadSession: true,
@@ -172,6 +182,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           });
         }
     if (agent === 'agy') {
+      if (method === 'session/load') update({sessionUpdate: 'usage_update', used: 0, size: 100000});
       const availableCommands = [{ name: 'demo', description: 'Demo' }];
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
@@ -235,6 +246,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     persist();
     appendFileSync(join(cwd, '.maestro-fixture-starts'), nativeId + '\n');
     if (agent === 'codex') reply({ turn: { id: turn } });
+    if (agent === 'agy' && text === '底栏') {
+      effort = 'high';
+      update({ sessionUpdate: 'config_option_update', configOptions: configOptions() });
+      update({ sessionUpdate: 'usage_update', used: 12345, size: 100000 });
+      update({ sessionUpdate: 'usage_update', used: -1, size: 100000 });
+      event('session/update', {sessionId: 'other', update: {sessionUpdate: 'usage_update', used: 99999, size: 100000}});
+    }
     if (agent === 'codex' && text === '底栏') {
       codex('thread/settings/updated', { threadSettings: { model: 'fixture-model', effort: 'high', cwd } });
       codex('model/rerouted', { toModel: 'routed-model' });

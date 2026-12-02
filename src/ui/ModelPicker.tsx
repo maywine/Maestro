@@ -33,10 +33,11 @@ export function ModelPicker({ catalog, session, onSave, onCancel, modelRef }: {
   const { models, error, retry } = catalog;
   const [choice, setChoice] = useState<{model: string; effort?: string} | null>(null), [saving, setSaving] = useState(false);
   const busy = useRef(false);
-  const previousModel = session.model || session.codexStatus?.model;
+  const reported = session.agent === 'agy' ? session.agyStatus : session.codexStatus;
+  const previousModel = session.model || reported?.model;
   const model = models.find(m => m.id === (choice?.model ?? previousModel)) || models.find(m => m.isDefault) || models[0];
   const previousEffort = model?.id === previousModel
-    ? session.effort ?? (session.codexStatus?.model === previousModel ? session.codexStatus?.effort : undefined)
+    ? session.effort ?? (reported?.model === previousModel ? reported?.effort : undefined)
     : undefined;
   const preferred = choice ? choice.effort : previousEffort;
   const defaults = model?.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : model?.efforts.length === 1 ? model.efforts[0] : '';

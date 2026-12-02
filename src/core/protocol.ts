@@ -1,6 +1,8 @@
 import type {
   Agent,
   AgentProject,
+  AgentStatus,
+  QuotaBucket,
   AgentRequest,
   CodexStatus,
   Command,
@@ -19,7 +21,7 @@ import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 export interface Job {
   id?: string;
   tree?: { base: string; head?: string; baseHead?: string };
-  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'questionHistory';
+  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -31,6 +33,7 @@ export interface Job {
   effort?: string;
   inspectNative?: boolean;
   codexStatus?: CodexStatus;
+  agyStatus?: AgentStatus;
 }
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
@@ -38,6 +41,8 @@ export interface AgentContext {
   session: Pick<Job, 'nativeId' | 'model' | 'effort'>;
   message: Job['message'];
   previousStatus?: CodexStatus;
+  previousAgyStatus?: AgentStatus;
+  agyStatus(status: AgentStatus): void;
   ask(id: number | string | null, view: Omit<AgentRequest, 'key'>): Promise<string | null>;
   connect(notify: NotificationHandler, request: RequestHandler): Rpc;
   entry(entry: Entry): void;
@@ -139,6 +144,8 @@ export interface AgyTool {
   rawInput?: unknown;
 }
 type AgyUpdate =
+  | { sessionUpdate: 'usage_update'; used: number; size: number }
+  | { sessionUpdate: 'config_option_update'; configOptions: NonNullable<AgySession['configOptions']> }
   | { sessionUpdate: 'available_commands_update'; availableCommands: Command[] }
   | {
       sessionUpdate: 'agent_message_chunk' | 'user_message_chunk';
@@ -226,6 +233,8 @@ export interface RpcResults {
   list: HistoryPage;
   open: string;
   readCodexStatus: unknown;
+  readAgyStatus: unknown;
+  agyQuota: QuotaBucket[];
   questionHistory: QuestionHistory[];
   models: Model[];
   commands: { commands?: Command[]; nativeId?: string; error?: string };
@@ -234,7 +243,7 @@ export interface RpcResults {
   steer: unknown;
   stop: unknown;
   answer: unknown;
-  initialize: { userAgent?: string; protocolVersion?: number; agentCapabilities?: AgyCapabilities };
+  initialize: { agentInfo?: {version?: string}; userAgent?: string; protocolVersion?: number; agentCapabilities?: AgyCapabilities };
   'thread/read': ThreadResponse;
   'thread/resume': ThreadResponse;
   'thread/start': ThreadResponse;

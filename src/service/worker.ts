@@ -65,6 +65,8 @@ async function run(job: Job) {
     session: { nativeId: job.nativeId, model: job.model, effort: job.effort },
     setModel: model => write({ type: 'model', model }),
     previousStatus: job.codexStatus,
+    previousAgyStatus: job.agyStatus,
+    agyStatus: agyStatus => write({ type: 'agyStatus', agyStatus }),
     project: job.project,
     message: messageInput(job.message),
     entry: (entry) => write({ type: 'entry', entry }),

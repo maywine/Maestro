@@ -18,7 +18,7 @@ import (
 var serviceVersion = "dev"
 
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
-	if p.Agent == "agy" && (method == "commands" || method == "send" || method == "resumeQueue" || method == "enqueue") {
+	if p.Agent == "agy" && (method == "commands" || method == "send" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
 		done := make(chan struct{})
 		for {
 			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
@@ -45,7 +45,14 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "sync":
 		return sv.j.sync(p.ID, p.After)
 	case "readCodexStatus":
-		return nil, sv.readCodexStatus(ctx, p.ID)
+		return nil, sv.readAgentStatus(ctx, p.ID, "codex")
+	case "readAgyStatus":
+		return nil, sv.readAgentStatus(ctx, p.ID, "agy")
+	case "agyQuota":
+		if p.Agent != "agy" {
+			return nil, errors.New("请选择 Antigravity 会话")
+		}
+		return sv.inspect(ctx, job{params: p, Mode: "agyQuota"})
 	case "operation":
 		id, method, _, err := sv.receipt(p.Operation)
 		receipt := map[string]string{"id": id, "method": method}
