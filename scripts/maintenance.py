@@ -20,10 +20,10 @@ project = "maestro-" + uid
 container = project + "-sessions-1"
 
 def output(*args):
-    return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL).strip()
+    return subprocess.check_output(args, universal_newlines=True, stdin=subprocess.DEVNULL).strip()
 
 def save(**values):
-    with tempfile.NamedTemporaryFile(mode="w", dir=jobs, delete=False) as temp:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=jobs, delete=False) as temp:
         json.dump(values, temp, ensure_ascii=False)
         temp.flush()
         os.fsync(temp.fileno())
@@ -59,7 +59,7 @@ def activity(db):
     return result
 
 def inspect():
-    current = json.loads(status.read_text()) if status.exists() else {}
+    current = json.loads(status.read_text(encoding="utf-8")) if status.exists() else {}
     if current.get("phase") in ("building","preparing","waiting","installing"):
         guard = lock()
         if guard:
@@ -70,7 +70,7 @@ def inspect():
     if path.is_file():
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
             rows = activity(db)
-    print(json.dumps(dict(update=current, sessions=rows), ensure_ascii=False))
+    print(json.dumps(dict(update=current, sessions=rows)))
 
 def install(root, image):
     env = dict(os.environ, MAESTRO_SERVICE_IMAGE=image)
@@ -151,7 +151,7 @@ def schedule():
         raise ValueError("无效的安装包。")
     guard = lock()
     if not guard:
-        current = json.loads(status.read_text()) if status.exists() else {}
+        current = json.loads(status.read_text(encoding="utf-8")) if status.exists() else {}
         if current.get("digest") == digest:
             return
         raise RuntimeError("开发机已有升级在进行。")

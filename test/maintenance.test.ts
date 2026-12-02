@@ -28,7 +28,7 @@ test('升级在后台等待真实会话和队列，原子切换并在安装失�
   });
   writeFileSync(
     join(bin, 'ssh'),
-    '#!/bin/sh\nfor arg do command=$arg; done\nexport HOME="' + fixtureHome + '"\nexec sh -c "$command"\n',
+    '#!/bin/sh\nfor arg do command=$arg; done\nexport HOME="' + fixtureHome + '"\nexport PYTHONIOENCODING=ascii\nexec sh -c "$command"\n',
     { mode: 0o700 },
   );
   writeFileSync(
