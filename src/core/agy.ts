@@ -152,7 +152,7 @@ export async function runAgy(ctx: AgentContext) {
   let text = ctx.message.text;
   if (command) {
     const commands = await available.read(sessionId, rpc) || [];
-    if (command.name === 'help') return ['/model  选择模型', '/clear  打开空白会话', '/skills  选择 agy 命令或技能',
+    if (command.name === 'help') return ['/model  选择模型', '/clear  重置当前上下文', '/skills  选择 agy 命令或技能',
       ...commands.filter(c => c.name !== 'clear').map(c => '/' + c.name)].join('\n');
     if (['skill', 'skills'].includes(command.name)) {
       const { name, task } = splitInvocation(command.args);

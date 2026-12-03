@@ -210,12 +210,13 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
   const canDeliver = !unavailable && (canSteer || (canSend && !active));
-  const readyToSend = !!savedDraft && (canDeliver || clearCommand) && !sending && !uploading;
+  const canClear = canSend && state === 'idle' && !session.queue?.length;
+  const readyToSend = !!savedDraft && (clearCommand ? canClear : canDeliver) && !sending && !uploading;
   let hint = '';
   if (!savedDraft) hint = draftError ? '请先恢复草稿' : '正在读取草稿…';
-  else if (clearCommand) hint = 'Enter 打开空白会话';
   else if (session.offline) hint = '离线，可编辑草稿';
   else if (session.pending || sending) hint = '正在等待操作回执';
+  else if (clearCommand) hint = canClear ? 'Enter 重置当前上下文' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
   else if (canSteer) hint = 'Enter 追加到当前轮次';
   else if (active) hint = 'Enter 加入下一轮队列';
   else if (!canSend) hint = '请先确认远端任务状态';
@@ -351,10 +352,10 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     locked.current = true; setSending(true); setError('');
     const sent = draft;
     try {
-      const result = next ? await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))}) : await api.send({ id, confirmed, steerTurn: canSteer && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
+      if (next) await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))});
+      else await api.send({ id, confirmed, ...(clearCommand ? { expectedTurn: session.turn || '' } : {}), steerTurn: canSteer && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
       setConfirmed(false);
       change(old => old === sent ? emptyDraft : old);
-      if (result?.newSessionId && mounted.current) openSession(result.newSessionId);
       stick.current = true;
     } catch (err) { if (mounted.current) setError(explain(err)); }
     finally { locked.current = false; if (mounted.current) { setSending(false); input.current?.focus(); } }
@@ -434,7 +435,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
           <span id="send-hint" className="send-hint">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
           {active && !clearCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !draft.images.length) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
-          {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '打开空白会话' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '打开空白会话' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
+          {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
       {compact

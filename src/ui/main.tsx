@@ -182,7 +182,7 @@ function App() {
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
       {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding saved={projectSaved}/> :
-        session ? <Chat key={session.id + (focus?.id === session.id ? focus.token : '')} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
+        session ? <Chat key={JSON.stringify([session.id, session.contextStart, focus?.id === session.id ? focus.token : null])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
           <div className="remote-path"><Server size={16}/><code>{project.target}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>

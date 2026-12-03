@@ -10,7 +10,7 @@ const common: Suggestion[] = [
   { name: 'skills', description: '选择技能或命令', insert: '/skills' },
   { name: 'skill', description: '按名称调用技能或命令', insert: '/skill ' },
   { name: 'compact', description: '压缩当前会话的上下文', insert: '/compact' },
-  { name: 'clear', description: '打开空白会话，保留原会话', insert: '/clear' },
+  { name: 'clear', description: '清空聊天视图并重置当前上下文', insert: '/clear' },
   { name: 'help', description: '查看命令帮助', insert: '/help' },
 ];
 const token = /^\/[\p{L}\p{N}_.:-]*$/u;
@@ -19,7 +19,7 @@ const skill = /^\/skills? ([\p{L}\p{N}_.:-]*)$/u;
 function suggestions(agent: Agent, text: string, commands: Command[], active: boolean) {
   const sub = skill.exec(text);
   const query = (sub ? sub[1] : text.slice(1)).toLowerCase();
-  const options = sub ? [] : common.filter(c => (!active || ['model', 'clear'].includes(c.name)) &&
+  const options = sub ? [] : common.filter(c => (!active || c.name === 'model') &&
     (c.name !== 'compact' || agent === 'codex' || commands.some(cmd => cmd.name === 'compact')));
   const seen = new Set();
   if (!active) {
@@ -50,8 +50,9 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   const [box, setBox] = useState<CSSProperties | null>(null);
   const { id, agent, offline } = session;
   const scope = JSON.stringify([id, project.target, project.cwd, project[`${agent}Bin`]]);
+  const choosingSkill = skill.test(text);
   const open = focused && atEnd && !readOnly && !recalling && !composing && !hasImages && text !== dismissed && text !== '/model' &&
-    (token.test(text) || (!active && skill.test(text)));
+    (token.test(text) || (!active && choosingSkill));
   const fetchCatalog = open && !active;
   const version = JSON.stringify([scope, session.turn]);
   useEffect(() => {
@@ -81,7 +82,7 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
     const place = () => {
       if (!input.current) return;
       const rect = input.current.getBoundingClientRect();
-      setBox({ left: rect.left, width: rect.width, bottom: window.innerHeight - rect.top + 5, maxHeight: Math.max(40, Math.min(256, rect.top - 16)) });
+      setBox({ left: rect.left, width: rect.width, bottom: window.innerHeight - rect.top + 5, maxHeight: Math.max(40, Math.min(320, rect.top - 16)) });
     };
     place();
     const observer = new ResizeObserver(place);
@@ -139,12 +140,19 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
       setDismissed(null); setChosen(null); onText(el.value);
     }} onKeyDown={keyDown}/>
     {open && box && createPortal(<div className="command-menu" style={box}>
-      <div ref={menu} role="listbox" id={listId} aria-label="可用命令">{options.map((c, i) => <button type="button" role="option"
-        aria-selected={i === index} id={listId + i} tabIndex={-1} key={c.insert} onMouseDown={e => e.preventDefault()} onClick={() => select(c)}>
-        <code>{c.insert.trimEnd()}</code><span>{c.description}</span></button>)}</div>
+      <div ref={menu} role="listbox" id={listId} aria-label={choosingSkill ? '可用技能' : '可用命令'}>{options.map((c, i) => {
+        const optionId = listId + i;
+        const label = choosingSkill ? c.name : c.insert.trimEnd();
+        return <button type="button" role="option" id={optionId} key={c.insert} tabIndex={-1}
+          aria-selected={i === index} aria-label={label} aria-describedby={c.description ? optionId + '-description' : undefined}
+          onMouseDown={e => e.preventDefault()} onClick={() => select(c)}>
+          <code>{label}</code>
+          {c.description && <span id={optionId + '-description'} title={c.description}>{c.description}</span>}
+        </button>;
+      })}</div>
       {!active && catalog.scope === scope && catalog.error ? <small role="status">{catalog.error}</small> :
         !active && (catalog.loading || catalog.scope !== scope) ? <small role="status">正在读取远端命令…</small> :
-        !options.length && <small role="status">没有匹配的命令</small>}
+        !options.length && <small role="status">{choosingSkill ? '没有匹配的技能' : '没有匹配的命令'}</small>}
       {!!options.length && <small className="command-keys">↑ ↓ 选择 · Tab 补全 · Esc 收起</small>}
     </div>, document.body)}
   </>;

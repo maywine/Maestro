@@ -720,7 +720,7 @@ test('离线删除隔离在途同步，保留未获回执的消息', async t => 
 });
 
 for (const agent of ['codex', 'agy'] as const) {
-  test(agent + ' 压缩原生上下文，clear 创建独立的空白会话', async t => {
+  test(agent + ' 压缩保留原生上下文，clear 在同一会话内重置上下文', async t => {
     const h = await setup(t);
     writeFileSync(join(h.project.cwd, '.compact-available'), '');
     const id = h.w.createSession({ projectId: h.id, agent });
@@ -729,7 +729,7 @@ for (const agent of ['codex', 'agy'] as const) {
     await h.w.send({ id, text: '记住 测试编号' });
     const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
     assert.throws(() => h.w.send({ id, text: '/clear', images: [png] }), /移除图片/);
-    assert.throws(() => h.w.send({ id, text: '/clear 附加文字' }), /单独发送/);
+    assert.throws(() => h.w.send({ id, text: '/clear 新任务', images: [png] }), /移除图片/);
     if (agent === 'codex') assert.throws(() => h.w.send({ id, text: '/compact 附加文字' }), /单独发送/);
     await h.w.send({ id, text: '/compact' });
     if (agent === 'codex') {
@@ -747,16 +747,28 @@ for (const agent of ['codex', 'agy'] as const) {
     }
     await h.w.send({ id, text: '取回' });
     await h.matches(id, (s, ms) => s.outcome === 'completed' && ms.some(m => m.kind === 'assistant' && m.body === '测试编号'));
-    const cleared = h.w.send({ id, text: '/clear' });
-    assert.ok('newSessionId' in cleared);
-    const { newSessionId } = cleared;
-    const blank = h.w.index().sessions.find(s => s.id === newSessionId);
-    assert.ok(blank);
-    assert.deepEqual([blank.agent, blank.projectId, blank.nativeId, blank.model, blank.effort], [agent, h.id, null, 'second-model', 'high']);
-    assert.deepEqual(h.w.store.history(newSessionId).messages, []);
-    assert.ok(!h.w.store.history(id).messages.some(m => m.body === '/clear'));
-    await h.w.send({ id: newSessionId, text: '新的任务' });
-    assert.notEqual(await h.matches(newSessionId, s => s.outcome === 'completed' && s.nativeId), native);
+    const original = h.w.store.session(id);
+    await h.w.send({ id, text: '/clear' });
+    const [blank] = h.w.index().sessions;
+    assert.deepEqual(h.w.index().sessions.map(s => s.id), [id]);
+    assert.deepEqual([blank.title, blank.sidebarPosition, blank.nativeId, blank.model, blank.effort],
+      [original.title, original.sidebarPosition, null, 'second-model', 'high']);
+    assert.deepEqual(h.w.store.history(id).messages, []);
+    await h.detach();
+    h.attach();
+    await h.w.send({ id, text: '取回' });
+    const freshNative = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+    assert.notEqual(freshNative, native);
+    const messages = h.w.store.history(id).messages;
+    assert.deepEqual(messages.filter(m => m.kind === 'user').map(m => m.body), ['取回']);
+    assert.ok(!messages.some(m => m.body.includes('测试编号')));
+    await h.w.send({ id, text: '/clear 新任务' });
+    assert.equal(h.w.store.session(id).title, '新任务');
+    assert.equal(h.w.store.session(id).nativeId, null);
+    assert.deepEqual(h.w.store.history(id).messages, []);
+    const restored = await h.w.openHistory({projectId:h.id,agent,nativeId:native});
+    assert.notEqual(restored.id,id);
+    assert.ok(h.w.store.history(restored.id).messages.some(m => m.body.includes('测试编号')));
   });
 }
 
@@ -789,14 +801,38 @@ for (const agent of ['codex','agy'] as const) {
     assert.equal(h.w.index().inbox.length,0);
   });
 }
+test('重连后同步新的上下文，重复回执和旧轮次请求不会再次清空聊天', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id, agent:'codex'});
+  await h.w.send({id, text:'记住 旧消息', images:[png]});
+  const old = await h.matches(id, s => s.outcome === 'completed' && s);
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const clear = {id, agent:'codex', project:h.project, operation:randomUUID(), turn:old.turn, message:{text:'新上下文'}};
+  await h.detach();
+  try {
+    await rpc.request('clear', clear);
+    await rpc.request('send', {...clear, operation:randomUUID(), turn:clear.operation, message:{text:'新消息'}});
+    await rpc.request('clear', clear);
+    await assert.rejects(rpc.request('clear', {...clear, operation:randomUUID()}), /轮次已变化/);
+  } finally { h.attach(); }
+  const current = await h.matches(id, (s, ms) => s.outcome === 'completed' && ms.some(m=>m.body==='新消息') && s);
+  assert.equal(current.title, '新上下文');
+  assert.notEqual(current.nativeId, old.nativeId);
+  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user').map(m=>m.body), ['新消息']);
+  assert.equal(h.w.index().sessions.length, 1);
+});
+
 test('中止后队列保持暂停，服务重启后可手动继续', async t => {
   const h=await setup(t);
   const id=h.w.createSession({projectId:h.id,agent:'codex'});
   await h.w.send({id,text:'等待'});
   const turn=await h.matches(id,s=>s.nativeTurn && s.turn);
+  await assert.rejects(h.w.send({id,text:'/clear'}),/结束或核对/);
   await h.w.enqueue({id,text:'下一项',expectedTurn:turn});
   await h.w.stop(id,turn);
   await h.matches(id,s=>s.queuePaused && s.state==='idle');
+  await assert.rejects(h.w.send({id,text:'/clear'}),/排队消息/);
   await h.stopService();
   await h.start();
   await h.matches(id,s=>s.queuePaused && s.queue?.length===1);
@@ -835,9 +871,8 @@ test('工作树与项目历史隔离，清空、重新打开、删除本机会�
   await h.w.send({id,text:'pwd'});
   await h.matches(id,(s,ms)=>s.state==='idle' && ms.some(m=>m.kind==='assistant' && m.body===tree.cwd));
   const nativeId=h.w.store.session(id).nativeId!;
-  const fresh=await h.w.send({id,text:'/clear'});
-  assert.ok(fresh?.newSessionId);
-  assert.equal(h.w.store.tree(fresh.newSessionId)?.id,operation);
+  await h.w.send({id,text:'/clear'});
+  assert.equal(h.w.store.tree(id)?.id,operation);
   h.w.deleteSession(id);
   assert.equal(readFileSync(join(tree.cwd,fileName),'utf8'),'local\n');
   assert.ok((await h.w.listHistory({projectId:h.id,agent:'codex',treeId:operation})).sessions.some(s=>s.nativeId===nativeId));

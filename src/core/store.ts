@@ -182,12 +182,16 @@ export class Store {
     return !!this.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id);
   }
 
-  deleteSession(id: string) {
+  private clearMessages(id: string) {
     this.pendingQuestions = undefined;
+    this.db.prepare('DELETE FROM images WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+    this.db.prepare('DELETE FROM message_questions WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
+    this.db.prepare('DELETE FROM messages WHERE sessionId=?').run(id);
+  }
+
+  deleteSession(id: string) {
     this.transaction(() => {
-      this.db.prepare('DELETE FROM images WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
-      this.db.prepare('DELETE FROM message_questions WHERE messageId IN (SELECT id FROM messages WHERE sessionId=?)').run(id);
-      this.db.prepare('DELETE FROM messages WHERE sessionId=?').run(id);
+      this.clearMessages(id);
       this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
       this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
       this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
@@ -217,6 +221,10 @@ export class Store {
   }
 
   mergeHistory(id: string, pages: SyncPage[]) {
+    if (pages.some(page => page.session.contextStart)) {
+      for (const page of pages) this.applyPage(id, page);
+      return;
+    }
     const merged = new Map<string, SyncPage['events'][number]['entry']>();
     for (const page of pages) {
       for (const { entry } of page.events) {
@@ -246,8 +254,18 @@ export class Store {
   applyPage(id: string, page: SyncPage, existing?: Set<string>) {
     const replica = this.replica(id);
     if (!replica) throw new Error('找不到会话的远端记录。');
-    const review = this.db.prepare('SELECT base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
+    if (page.session.seq < replica.cursor) return false;
     let cursor = replica.cursor;
+    const s = page.session;
+    if (s.contextStart && s.contextStart > cursor) {
+      this.clearMessages(id);
+      this.db.prepare("UPDATE sessions SET nativeId=NULL, title=COALESCE(NULLIF(?,''), title) WHERE id=?").run(s.contextTitle || '', id);
+      this.db.prepare('DELETE FROM session_handoffs WHERE sessionId=?').run(id);
+      this.db.prepare('DELETE FROM commit_reviews WHERE reviewer=? AND result IS NULL').run(id);
+      this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
+      cursor = s.contextStart;
+    }
+    const review = this.db.prepare('SELECT base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
     for (const { seq, entry } of page.events) {
       if (seq <= cursor) continue;
       if (seq !== cursor + 1) throw new Error('事件序号不连续。');
@@ -278,8 +296,7 @@ export class Store {
       this.db.prepare('UPDATE sessions SET updatedAt=? WHERE id=?').run(entry.time, id);
       cursor = seq;
     }
-    const s = page.session;
-    const meta = JSON.stringify({ state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
+    const meta = JSON.stringify({ contextStart: s.contextStart, state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
     if (s.model && s.turn) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;

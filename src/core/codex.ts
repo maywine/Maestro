@@ -73,7 +73,7 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
   const { text } = ctx.message;
   const command = sessionCommand(text);
   if (command?.name === 'help')
-    return { note: '/model  选择模型\n/compact  压缩当前上下文\n/clear  打开空白会话\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
+    return { note: '/model  选择模型\n/compact  压缩当前上下文\n/clear  重置当前上下文\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
   if (command?.name === 'compact') {
     if (command.args) throw new Error('/compact 请单独发送。');
     return ctx.session.nativeId ? { compact: true } : { note: '当前会话还没有可压缩的上下文。' };

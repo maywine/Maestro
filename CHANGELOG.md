@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.4.3 · 2026-12-03 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.3)
+
+- 空闲时发送 `/clear` 可在当前侧栏会话中清空聊天视图并重置上下文。`/clear 新名称` 同时更新会话名称。
+- 使用新的 `/clear` 行为前，请同时更新桌面端和开发机上的 Maestro 服务。
+- 输入 `/skill` 并按空格后，候选列表按名称显示技能，说明显示在下一行。长名称可使用整行宽度，悬停在说明上可查看完整文字。
+
 ## v0.4.2 · 2026-12-03 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.2)
 
 - 「开发机管理」移除了「诊断项目」选择框。选择开发机后，可直接查看 Agent 运行账号默认使用的 Codex 和 agy 路径与版本。项目目录失效也不影响这项检查。

@@ -240,6 +240,7 @@ export interface RpcResults {
   commands: { commands?: Command[]; nativeId?: string; error?: string };
   operation: { id?: string; method?: string; error?: string };
   send: unknown;
+  clear: boolean;
   steer: unknown;
   stop: unknown;
   answer: unknown;

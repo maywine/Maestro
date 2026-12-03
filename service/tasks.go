@@ -173,7 +173,7 @@ func (sv *server) mutate(method string, p params) error {
 	t := sv.tasks[p.ID]
 	err = sv.j.transact(func(tx *sql.Tx) error {
 		s, err := load(tx, p.ID)
-		if errors.Is(err, sql.ErrNoRows) && method == "send" {
+		if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear") {
 			s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
 		} else if err != nil {
 			return err
@@ -192,6 +192,19 @@ func (sv *server) mutate(method string, p params) error {
 			}
 		}
 		switch method {
+		case "clear":
+			if s.State != "idle" || t != nil || (s.Imported && !p.Confirmed) {
+				return errors.New("请先结束或核对当前任务，再重置上下文")
+			}
+			var waiting bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM queued_messages WHERE id=?)", s.ID).Scan(&waiting); err != nil {
+				return err
+			}
+			if waiting {
+				return errors.New("请先处理排队消息，再重置上下文")
+			}
+			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort,
+				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
 		case "send":
 			if active(s.State) || t != nil {
 				return errors.New("请等待本轮结束或先停止生成")
@@ -347,7 +360,7 @@ func (sv *server) mutate(method string, p params) error {
 		sv.launch(next)
 	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" || method == "editQueued" {
 		return sv.drainLocked(p.ID)
-	} else if method != "acknowledge" {
+	} else if command.Type != "" {
 		if command.Type == "steer" {
 			pending := pendingSteer{message: p.Message}
 			if method == "promoteQueued" {

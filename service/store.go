@@ -49,24 +49,26 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
-	QueuePaused bool            `json:"queuePaused,omitempty"`
-	Queue       []queuedMessage `json:"queue,omitempty"`
-	Compacting  bool            `json:"compacting,omitempty"`
-	Effort      string          `json:"effort,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
-	AgyStatus   *agentStatus    `json:"agyStatus,omitempty"`
-	Outcome     string          `json:"outcome,omitempty"`
-	ID          string          `json:"id"`
-	Project     project         `json:"project"`
-	Agent       string          `json:"agent"`
-	Native      string          `json:"nativeId"`
-	State       string          `json:"state"`
-	Turn        string          `json:"turn"`
-	NativeTurn  string          `json:"nativeTurn"`
-	Requests    []question      `json:"requests"`
-	Seq         int64           `json:"seq"`
-	Imported    bool            `json:"imported"`
+	ContextStart int64           `json:"contextStart,omitempty"`
+	ContextTitle string          `json:"contextTitle,omitempty"`
+	QueuePaused  bool            `json:"queuePaused,omitempty"`
+	Queue        []queuedMessage `json:"queue,omitempty"`
+	Compacting   bool            `json:"compacting,omitempty"`
+	Effort       string          `json:"effort,omitempty"`
+	Model        string          `json:"model,omitempty"`
+	CodexStatus  *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus    *agentStatus    `json:"agyStatus,omitempty"`
+	Outcome      string          `json:"outcome,omitempty"`
+	ID           string          `json:"id"`
+	Project      project         `json:"project"`
+	Agent        string          `json:"agent"`
+	Native       string          `json:"nativeId"`
+	State        string          `json:"state"`
+	Turn         string          `json:"turn"`
+	NativeTurn   string          `json:"nativeTurn"`
+	Requests     []question      `json:"requests"`
+	Seq          int64           `json:"seq"`
+	Imported     bool            `json:"imported"`
 }
 type entry struct {
 	FileChanges json.RawMessage `json:"fileChanges,omitempty"`

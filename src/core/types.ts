@@ -134,6 +134,8 @@ export interface HostActivity {
   queued: number;
 }
 export interface TurnState {
+  contextStart?: number;
+  contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];
   queuePaused?: boolean;
   state: SessionState;

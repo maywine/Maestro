@@ -296,10 +296,10 @@ form input.mono,form select.mono { font-size:13px; }
 
 .command-menu { position:fixed; z-index:2; display:flex; flex-direction:column; padding:4px; background:var(--card); color:var(--ink); border:1px solid var(--field-border); border-radius:9px; box-shadow:0 6px 22px #0b0d1859; }
 .command-menu [role="listbox"] { min-height:0; overflow:auto; overscroll-behavior:contain; }
-.command-menu button { display:flex; align-items:baseline; gap:12px; width:100%; min-height:34px; padding:6px 10px; border-radius:5px; text-align:left; }
+.command-menu button { display:grid; grid-template-columns:minmax(0,1fr); align-content:center; gap:2px; width:100%; min-height:34px; padding:7px 10px; border-radius:5px; text-align:left; }
 .command-menu button:hover,.command-menu button[aria-selected="true"],.history-item[aria-current="true"] { background:var(--tint); }
-.command-menu button code { color:var(--accent); overflow-wrap:anywhere; }
-.command-menu button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.command-menu button code { color:var(--accent); font-size:14px; line-height:1.4; overflow-wrap:anywhere; }
+.command-menu button span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; line-height:1.45; }
 .command-menu button span,.command-menu small { color:var(--muted); font-size:12px; }
 .command-menu small { display:block; padding:5px 10px; }
 .composer:has(textarea[aria-controls]) .send-hint { visibility:hidden; }

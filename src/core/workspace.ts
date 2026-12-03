@@ -10,7 +10,7 @@ import { agentName, directoryPath, messageInput, projectInput, sshTarget } from 
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
 import { sessionCommand } from './commands.ts';
 
-type Mutation = 'send' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
   turn?: string;
   message?: MessageInput;
@@ -624,7 +624,7 @@ export class Workspace extends EventEmitter {
       });
       this.change(id);
       await this.update(id, true);
-      if ((Object.hasOwn(fields, 'turn') || method === 'editQueued') && this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
+      if ((Object.hasOwn(fields, 'turn') || method === 'clear' || method === 'editQueued') && this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id))
         throw new Error('正在核对发送回执，请在重连后查看本轮记录。');
     } finally {
       this.sending.delete(id);
@@ -644,22 +644,13 @@ export class Workspace extends EventEmitter {
         }
       }
     }
-    if (command?.args && (command.name === 'clear' || (command.name === 'compact' && this.store.session(id).agent === 'codex'))) {
+    if (command?.args && command.name === 'compact' && this.store.session(id).agent === 'codex') {
       throw new Error('/' + command.name + ' 请单独发送。');
     }
     if (command?.name === 'clear') {
-      const session = this.store.session(id);
-      const settings: Partial<ModelPreference> = this.store.modelPreference(id) || JSON.parse(this.store.replica(id)?.meta || '{}');
-      const newSessionId = this.store.transaction(() => {
-        const next = this.store.createSession(session.projectId, session.agent);
-        const tree = this.store.tree(id);
-        if (tree) this.store.db.prepare('INSERT INTO session_trees VALUES(?,?)').run(next,tree.id);
-        if (settings.model) this.store.db.prepare('INSERT INTO model_preferences(sessionId,model,effort) VALUES(?,?,?)')
-          .run(next, settings.model, settings.effort || '');
-        return next;
-      });
-      this.change();
-      return { newSessionId };
+      if (message.images.length) throw new Error('请先移除图片，再重置上下文。');
+      return this.queue('clear', id, { confirmed: !!confirmed, message: { text: command.args.trim().slice(0, 100) },
+        ...(expectedTurn !== undefined ? { turn: expectedTurn } : {}) });
     }
     if (steerTurn) {
       if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
@@ -726,7 +717,10 @@ export class Workspace extends EventEmitter {
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
-            if (op.method === 'editQueued' || op.method === 'promoteQueued') {
+            if (op.method === 'clear') {
+              const result = await optionalHostRequest(rpc.request('clear', p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再重置上下文。'), {remote:true});
+            } else if (op.method === 'editQueued' || op.method === 'promoteQueued') {
               const result = await optionalHostRequest(rpc.request(op.method, p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再操作排队消息。'), {remote:true});
             } else await rpc.request(op.method, p);
@@ -757,7 +751,7 @@ export class Workspace extends EventEmitter {
         }
         idle = ['idle', 'unknown'].includes(page.session.state);
         if (this.store.apply(id, page)) this.change(id);
-        after = page.events.at(-1)?.seq ?? after;
+        after = Math.max(page.events.at(-1)?.seq ?? after, page.session.contextStart || 0);
         if (after >= page.session.seq) break;
       }
       this.nextSync.set(id, Date.now() + (idle ? 3500 : 0));

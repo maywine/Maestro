@@ -11,7 +11,9 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
   item: Message; previous: Map<string, string>; session: Session; active: boolean; disabled: boolean;
   send: (text: string, turn: string, steer: boolean) => Promise<unknown>; pauseFollow: () => void;
 }) {
-  const { draft, change, error: draftError, retry } = useSessionDraft(JSON.stringify(['answer', session.id, item.itemId]));
+  const draftKey = ['answer', session.id, item.itemId];
+  if (session.contextStart) draftKey.push(String(session.contextStart));
+  const { draft, change, error: draftError, retry } = useSessionDraft(JSON.stringify(draftKey));
   const [busy, setBusy] = useState(false), [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState(''), [confirmTurn, setConfirmTurn] = useState<string | null>(null);
   const locked = useRef(false);
