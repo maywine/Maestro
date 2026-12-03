@@ -68,9 +68,9 @@ export async function reviewDiff(project: Project, base: string, path: string) {
     baseScript +
     `IFS= read -r path
 export GIT_LITERAL_PATHSPECS=1
-if test -n "$base"; then git diff --no-ext-diff --no-textconv --no-renames "$rev" HEAD -- "$path"
+if test -n "$base"; then git diff --no-color --no-ext-diff --no-textconv --no-renames "$rev" HEAD -- "$path"
 elif git ls-files --others --exclude-standard -- "$path" | grep -q .; then
-  git diff --no-index --no-ext-diff --no-textconv -- /dev/null "./$path" || test "$?" = 1
-else git diff --no-ext-diff --no-textconv --no-renames "$rev" -- "$path"; fi`;
+  git diff --no-index --no-color --no-ext-diff --no-textconv -- /dev/null "./$path" || test "$?" = 1
+else git diff --no-color --no-ext-diff --no-textconv --no-renames "$rev" -- "$path"; fi`;
   return hostExec(project.target, script, [project.cwd, base, path, ''].join('\n'));
 }

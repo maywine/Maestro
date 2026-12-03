@@ -20,7 +20,7 @@ export function AgentIcon({ agent, size = 20 }: {agent: Agent; size?: number}) {
 export function ErrorLine({ children }: {children?: ReactNode}) {
   return children ? <div className="error-line" role="alert"><CircleAlert size={16}/><span>{children}</span></div> : null;
 }
-export function Dialog({ title, close, children, wide = false }: {title: string; close: () => void; children: ReactNode; wide?: boolean}) {
+export function Dialog({ title, close, onEscape, children, wide = false }: {title: string; close: () => void; onEscape?: () => void; children: ReactNode; wide?: boolean}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -29,7 +29,12 @@ export function Dialog({ title, close, children, wide = false }: {title: string;
     return () => dialog.close();
   }, []);
   return <dialog ref={ref} className={wide ? 'dialog wide' : 'dialog'} aria-labelledby={titleId}
-    onCancel={e => { e.preventDefault(); e.stopPropagation(); close(); }}>
+    onKeyDown={e => {
+      if (onEscape && e.key === 'Escape' && !e.nativeEvent.isComposing) {
+        e.preventDefault(); e.stopPropagation(); onEscape();
+      }
+    }}
+    onCancel={e => { e.preventDefault(); e.stopPropagation(); (onEscape || close)(); }}>
     <header className="dialog-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon" aria-label="关闭" aria-keyshortcuts="Escape" title="关闭（Esc）" onClick={close}><X size={18}/></button></header>
     {children}
   </dialog>;

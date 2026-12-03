@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.4.4 · 2026-12-03 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.4)
+
+- 「审阅变更 → 代码变更」扩大了代码区域，可点击「展开代码」使用整个审阅窗口。支持统一和并排视图、增删行统计与长行换行。切换视图或翻页后，已选代码行仍可随意见加入会话草稿。
+
 ## v0.4.3 · 2026-12-03 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.3)
 
 - 空闲时发送 `/clear` 可在当前侧栏会话中清空聊天视图并重置上下文。`/clear 新名称` 同时更新会话名称。

@@ -3,6 +3,7 @@ import { filePatch, numberedDiff } from '../core/diffs.ts';
 import type { FileChange, Message } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain } from './shared.tsx';
 
+import { DiffViewer } from './DiffViewer.tsx';
 import { ActionRunner, PullRequest } from './ProjectActions.tsx';
 
 export function ReviewPanel({
@@ -17,6 +18,7 @@ export function ReviewPanel({
   attach: (body: string) => void;
 }) {
   const [pageKind,setPageKind] = useState('diff');
+  const [expanded, setExpanded] = useState(false);
   const groups = useMemo(() => {
     const result = new Map<string, { time: number; files: FileChange[]; snapshot: boolean }>();
     for (const m of messages) {
@@ -36,14 +38,14 @@ export function ReviewPanel({
   const [paths, setPaths] = useState<string[]>([]),
     [branches, setBranches] = useState<string[]>([]);
   const [file, setFile] = useState(''),
-    [patch, setPatch] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const [page, setPage] = useState(0);
+  const [patchResult, setPatchResult] = useState<{ key: string; text?: string; error?: string }>();
   const [selected, setSelected] = useState<number[]>([]),
     [notes, setNotes] = useState<Record<string, string>>({}),
     [reload, setReload] = useState(0);
-  const group = groups.find(([key]) => key === turn)?.[1] || groups[0]?.[1];
+  const currentTurn = groups.find(([key]) => key === turn) || groups[0];
+  const group = currentTurn?.[1];
   const options = scope === 'turn' ? [...new Set(group?.files.map((f) => f.path))] : paths;
   const path = options.includes(file) ? file : options[0] || '';
   useEffect(() => {
@@ -68,7 +70,7 @@ export function ReviewPanel({
       live = false;
     };
   }, [scope, base, id, reload]);
-  const noteKey = JSON.stringify([scope, scope === 'turn' ? turn || groups[0]?.[0] : base, path]);
+  const noteKey = JSON.stringify([scope, scope === 'turn' ? currentTurn?.[0] : scope === 'branch' ? base : '', path]);
   const comment = notes[noteKey] || '';
   const reportedPatch =
     scope === 'turn'
@@ -77,26 +79,22 @@ export function ReviewPanel({
           .map(filePatch)
           .join('\n') || ''
       : '';
+  const patchKey = JSON.stringify([id, noteKey, reload]);
   useEffect(() => {
+    if (scope === 'turn' || !path) return;
     let live = true;
-    setPatch('');
-    setSelected([]);
-    setPage(0);
-    if (scope === 'turn') setPatch(reportedPatch);
-    else if (path)
-      api
-        .reviewDiff(id, scope === 'branch' ? base : '', path)
-        .then((v) => live && setPatch(v))
-        .catch((e) => live && setError(explain(e)));
-    return () => {
-      live = false;
-    };
-  }, [id, path, scope, base, reportedPatch, reload]);
+    api.reviewDiff(id, scope === 'branch' ? base : '', path)
+      .then(text => { if (live) setPatchResult({key: patchKey, text}); })
+      .catch(e => { if (live) setPatchResult({key: patchKey, error: explain(e)}); });
+    return () => { live = false; };
+  }, [id, path, scope, base, patchKey]);
+  const result = patchResult?.key === patchKey ? patchResult : undefined;
+  const patch = scope === 'turn' ? reportedPatch : result?.text || '';
   const lines = useMemo(() => numberedDiff(patch), [patch]);
-  const pageSize = 250;
-  const visible = lines
-    .slice(page * pageSize, (page + 1) * pageSize)
-    .map((line, index) => ({ line, index: index + page * pageSize }));
+  useEffect(() => { setSelected([]); }, [patchKey, lines]);
+  function toggleLine(index: number) {
+    setSelected(prev => prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index].sort((a, b) => a - b));
+  }
   function addToDraft(text: string) {
     attach(text);
     close();
@@ -108,19 +106,20 @@ export function ReviewPanel({
       .map((l) => (l.next === undefined ? '旧 ' + l.old : '新 ' + l.next) + ' ' + l.text);
     const source =
       scope === 'turn'
-        ? '轮次 ' + (turn || groups[0]?.[0] || '')
+        ? '轮次 ' + (currentTurn?.[0] || '')
         : scope === 'branch'
           ? '对比 ' + base
           : '工作区';
     addToDraft([path + '（' + source + '）', ...refs, comment.trim()].join('\n'));
   }
+  const reading = expanded && pageKind === 'diff' && !!path && !result?.error;
   return (
-    <Dialog wide title="审阅变更" close={close}>
+    <Dialog wide title={reading ? '代码变更' : '审阅变更'} close={close} onEscape={reading ? () => setExpanded(false) : undefined}>
       <nav className="tool-buttons" aria-label="审阅工具">
         {Object.entries({diff:'代码变更',actions:'项目命令',pr:'PR 与 CI'}).map(([key,title])=><button className="btn small" aria-pressed={pageKind === key} key={key} onClick={()=>setPageKind(key)}>{title}</button>)}
       </nav>
       {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd} attach={addToDraft}/> : pageKind === 'pr' ? <PullRequest id={id} open={open} reviewer={reviewer} attach={addToDraft}/> : <>
-      <div className="fields two">
+      <div className="review-fields">
         <label>
           变更范围
           <select value={scope} onChange={(e) => setScope(e.target.value)}>
@@ -132,7 +131,7 @@ export function ReviewPanel({
         {scope === 'turn' && groups.length > 0 && (
           <label>
             轮次
-            <select value={turn || groups[0][0]} onChange={(e) => setTurn(e.target.value)}>
+            <select value={currentTurn?.[0]} onChange={(e) => setTurn(e.target.value)}>
               {groups.map(([key, g]) => (
                 <option key={key} value={key}>
                   {new Date(g.time).toLocaleString()} · {key.slice(0, 8)}
@@ -153,69 +152,26 @@ export function ReviewPanel({
             </select>
           </label>
         )}
+        {!!options.length && <label className="review-file">
+          文件
+          <select value={path} onChange={e => setFile(e.target.value)}>
+            {options.map(p => <option key={p}>{p}</option>)}
+          </select>
+        </label>}
+        {scope !== 'turn' && <button className="btn small" onClick={() => setReload(n => n + 1)}>刷新 Git 变更</button>}
       </div>
-      {scope !== 'turn' && (
-        <button className="btn small" onClick={() => setReload((n) => n + 1)}>
-          刷新 Git 变更
-        </button>
-      )}
       <ErrorLine>{error}</ErrorLine>
       {options.length ? (
         <>
-          <label>
-            文件
-            <select value={path} onChange={(e) => setFile(e.target.value)}>
-              {options.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </select>
-          </label>
-          <div className="review-diff">
-            {visible.map(({ line: l, index: i }) => (
-              <label
-                key={i}
-                className={l.text.startsWith('+') ? 'added' : l.text.startsWith('-') ? 'removed' : ''}
-              >
-                <input
-                  type="checkbox"
-                  aria-label={'选择差异第 ' + (i + 1) + ' 行'}
-                  disabled={l.old === undefined && l.next === undefined}
-                  checked={selected.includes(i)}
-                  onChange={(e) =>
-                    setSelected((prev) =>
-                      e.target.checked ? [...prev, i].sort((a, b) => a - b) : prev.filter((v) => v !== i),
-                    )
-                  }
-                />
-                <code>
-                  {l.old ?? ' '} {l.next ?? ' '}
-                </code>
-                <pre>{l.text}</pre>
-              </label>
-            ))}
-          </div>
-          {lines.length > pageSize && (
-            <div className="form-actions">
-              <button className="btn small" disabled={page === 0} onClick={() => setPage((n) => n - 1)}>
-                上一页
-              </button>
-              <span>
-                {page + 1} / {Math.ceil(lines.length / pageSize)}
-              </span>
-              <button
-                className="btn small"
-                disabled={(page + 1) * pageSize >= lines.length}
-                onClick={() => setPage((n) => n + 1)}
-              >
-                下一页
-              </button>
-            </div>
-          )}
-          <label>
+          {result?.error ? <ErrorLine>{result.error}</ErrorLine> :
+            <DiffViewer lines={lines} selected={selected} toggle={toggleLine} loading={scope !== 'turn' && !result}
+              path={path} expanded={reading} onExpand={() => setExpanded(value => !value)}/>}
+          <label className="review-comment">
             审阅意见
             <textarea value={comment} onChange={(e) => setNotes({ ...notes, [noteKey]: e.target.value })} />
           </label>
           <footer className="form-actions end">
+            {!!selected.length && <span className="diff-selected" role="status">已选 {selected.length} 行</span>}
             <button className="btn primary" disabled={!comment.trim()} onClick={add}>
               加入会话草稿
             </button>
