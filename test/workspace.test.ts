@@ -916,6 +916,12 @@ test('开发机诊断只检测 Agent 账号和项目 CLI',async t=>{
     assert.equal(info.agy,h.project.agyBin+' fixture 1.2.3');
     assert.deepEqual(Object.keys(info).sort(), ['agy','codex','home','user']);
     assert.deepEqual(await rpc.request('diagnostics',{project:h.project}), info);
+    assert.deepEqual(await h.w.probe(h.project), {
+      codex: true, agy: true, details: { codex: info.codex, agy: info.agy },
+    });
+    const unavailable = await h.w.probe({...h.project, agyBin: h.project.cwd});
+    assert.equal(unavailable.agy, false);
+    assert.equal(unavailable.details?.codex, info.codex);
     assert.equal(existsSync(join(h.project.cwd,'.unexpected-gh-call')), false);
   } finally {rpc.close();}
 });

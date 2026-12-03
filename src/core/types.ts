@@ -183,6 +183,7 @@ export interface DirectoryListing {
   directories: string[];
 }
 export type Probe = Record<Agent, boolean>;
+export type ProjectProbe = Probe & { details?: Record<Agent, string> };
 
 export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
 export interface Entry {

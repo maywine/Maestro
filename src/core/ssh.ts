@@ -118,7 +118,11 @@ export async function hostDiagnostics(project: AgentProject) {
 for bin do
   path=$(command -v "$bin") || path=
   version=
-  if test -n "$path"; then version=$(timeout 8 "$path" --version 2>/dev/null | head -1); fi
+  if test -f "$path" && test -x "$path"; then
+    version=$(timeout 8 "$path" --version 2>/dev/null | head -1)
+  else
+    path=
+  fi
   printf '%s\\000' "$path $version"
 done`;
   const r = execute('ssh', sshArgs(project,script,[project.codexBin, project.agyBin]), {timeout: 35000, windowsHide: true});

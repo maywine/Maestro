@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { Project, SessionState } from '../core/types.ts';
+import type { SessionState } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
 
 type Status = Awaited<ReturnType<typeof api.hostStatus>>;
@@ -14,12 +14,10 @@ const phases: Record<string, string> = {
 };
 function HostDetails({
   target,
-  projects,
   open,
   addProject,
 }: {
   target: string;
-  projects: Project[];
   open: (id: string, projectId?: string) => void;
   addProject: () => void;
 }) {
@@ -27,14 +25,12 @@ function HostDetails({
     [error, setError] = useState(''),
     [refresh, setRefresh] = useState(0),
     [busy, setBusy] = useState(false);
-  const matching = projects.filter((p) => p.target === target);
-  const [projectId, setProject] = useState(matching[0]?.id || '');
   useEffect(() => {
     let live = true,
       timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try {
-        const s = await api.hostStatus(target, projectId);
+        const s = await api.hostStatus(target);
         if (live) {
           setStatus(s);
           setError('');
@@ -50,7 +46,7 @@ function HostDetails({
       live = false;
       clearTimeout(timer);
     };
-  }, [target, refresh, projectId]);
+  }, [target, refresh]);
   async function install() {
     setBusy(true);
     setError('');
@@ -67,24 +63,6 @@ function HostDetails({
   const probe = status?.service?.probe;
   return (
     <section className="host-detail">
-      {matching.length > 1 && (
-        <label>
-          诊断项目
-          <select
-            value={projectId}
-            onChange={(e) => {
-              setStatus(undefined);
-              setProject(e.target.value);
-            }}
-          >
-            {matching.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
       {status ? (
         <>
           <dl>
@@ -100,17 +78,17 @@ function HostDetails({
                 <dd>
                   {agent.user} · {agent.home}
                 </dd>
-                <dt>Codex CLI</dt>
+                <dt>默认 Codex CLI</dt>
                 <dd>{agent.codex || '未找到'}</dd>
-                <dt>agy CLI</dt>
+                <dt>默认 agy CLI</dt>
                 <dd>{agent.agy || '未找到'}</dd>
               </>
             )}
             {probe && (
               <>
-                <dt>Codex CLI</dt>
+                <dt>默认 Codex CLI</dt>
                 <dd>{probe.codex ? '已找到' : '未找到'}</dd>
-                <dt>agy CLI</dt>
+                <dt>默认 agy CLI</dt>
                 <dd>{probe.agy ? '已找到' : '未找到'}</dd>
               </>
             )}
@@ -210,14 +188,12 @@ function HostDetails({
 
 export function Hosts({
   hosts,
-  projects,
   initial,
   close,
   open,
   addProject,
 }: {
   hosts: string[];
-  projects: Project[];
   initial?: string;
   close: () => void;
   open: (id: string, projectId?: string) => void;
@@ -255,7 +231,7 @@ export function Hosts({
               <Plus aria-hidden="true"/>添加开发机
             </button>
           </div>
-          <HostDetails key={selected} target={selected} projects={projects} open={open} addProject={() => addProject(selected)}/>
+          <HostDetails key={selected} target={selected} open={open} addProject={() => addProject(selected)}/>
         </>
       )}
     </Dialog>

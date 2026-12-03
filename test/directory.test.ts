@@ -85,7 +85,8 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
   });
   const store = new Store(':memory:');
   const project = { name: '测试', target: 'dev', cwd: '/project', codexBin: '/apps/codex', agyBin: 'agy' };
-  const projectId = store.addProject(project);
+  store.addProject(project);
+  let expectedPaths = { cwd: '/', codexBin: 'codex', agyBin: 'agy' };
   const unsupported = Object.assign(new Error('未知的服务请求'), { remote: true, code: -32000 });
   let version: string | Error = unsupported;
   let diagnosticError: Error | undefined = unsupported;
@@ -99,8 +100,9 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
         if (version instanceof Error) throw version;
         return version;
       }
-      assert.equal(params.project?.cwd, project.cwd);
-      assert.equal(params.project.codexBin, project.codexBin);
+      assert.equal(params.project?.cwd, expectedPaths.cwd);
+      assert.equal(params.project.codexBin, expectedPaths.codexBin);
+      assert.equal(params.project.agyBin, expectedPaths.agyBin);
       if (method === 'agentDiagnostics') {
         if (diagnosticError) throw diagnosticError;
         return {user:'fixture'};
@@ -112,7 +114,7 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
     close() {},
   } as Connection), {version:'test', archive:'', inspector:'scripts/maintenance.py'});
   t.after(async () => { await workspace.shutdown(); store.close(); });
-  const status = () => workspace.hostStatus('dev', projectId);
+  const status = () => workspace.hostStatus('dev');
 
   const old = await status();
   assert.equal(old.error, '');
@@ -139,6 +141,13 @@ test('开发机管理在旧服务上使用基础检测，保留真正的诊断�
   assert.equal(partial.service.version, '版本读取失败');
   assert.equal(partial.service.diagnosticError, version.message);
   assert.ok(!calls.includes('probe'));
+
+  expectedPaths = project;
+  diagnosticError = unsupported;
+  probeError = undefined;
+  assert.deepEqual(await workspace.probe(project), { codex: true, agy: false });
+  diagnosticError = new Error('项目目录无法访问');
+  await assert.rejects(workspace.probe(project), /项目目录无法访问/);
 });
 
 test('项目命令和只读 PR 查询使用会话的实际工作树', async t => {

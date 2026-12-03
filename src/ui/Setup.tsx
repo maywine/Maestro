@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
-import type { Agent, AgentProject, Probe, Project } from '../core/types.ts';
-import { useState } from 'react';
+import type { Agent, AgentProject, Project, ProjectProbe } from '../core/types.ts';
+import { Fragment, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Folder, FolderGit2, Laptop, LoaderCircle, Network, PlugZap, Server, SquareTerminal } from 'lucide-react';
 import { DirectoryPicker } from './DirectoryPicker.tsx';
 import { AgentIcon, agents, agentIds, api, Dialog, ErrorLine, explain } from './shared.tsx';
@@ -28,15 +28,15 @@ function probeLocation(p: AgentProject) {
   return JSON.stringify([p.target.trim(), p.cwd, p.codexBin?.trim() || 'codex', p.agyBin?.trim() || 'agy']);
 }
 
-function lastProbe(project?: Project): Probe | null {
+function lastProbe(project?: Project): ProjectProbe | null {
   if (!project) return null;
   try {
-    const saved: {location: string; result: Probe} | null = JSON.parse(localStorage.getItem('maestro.probe.' + project.id) || 'null');
+    const saved: {location: string; result: ProjectProbe} | null = JSON.parse(localStorage.getItem('maestro.probe.' + project.id) || 'null');
     return saved?.location === probeLocation(project) ? saved.result : null;
   } catch { return null; }
 }
 
-function rememberProbe(id: string, values: AgentProject, result: Probe) {
+function rememberProbe(id: string, values: AgentProject, result: ProjectProbe) {
   try { localStorage.setItem('maestro.probe.' + id, JSON.stringify({ location: probeLocation(values), result })); } catch {}
 }
 
@@ -113,10 +113,16 @@ export function ProjectForm({ project, projects = [], hosts = [], initialHost, c
       </details>
       </>}
       {!values.cwd && !selectedHost && <div className="field-note"><SquareTerminal size={15}/><span>首次连接前，请在本机终端用 <code>ssh {values.target || '主机别名'}</code> 确认主机指纹，并配置密钥登录。</span></div>}
-      {probe && <div className={'probe-result' + (probe.codex && probe.agy ? '' : ' partial')} role="status">SSH 和目录可用 · Codex {probe.codex ? '已找到' : '未找到'} · Antigravity {probe.agy ? '已找到' : '未找到'}</div>}
+      {probe && <div className={'probe-result' + (probe.codex && probe.agy ? '' : ' partial')} role="status">
+        SSH 和项目目录可用
+        <dl>{agentIds.map(key => <Fragment key={key}>
+          <dt>{agents[key]}</dt>
+          <dd>{probe.details?.[key] || (probe[key] ? '已找到' : '未找到')}</dd>
+        </Fragment>)}</dl>
+      </div>}
       <ErrorLine>{error}</ErrorLine>
       <footer className={values.cwd ? "form-actions" : "form-actions end"}>
-        {values.cwd && <button className="btn subtle" type="button" onClick={probeConnection}>{checking ? <LoaderCircle className="spin"/> : <PlugZap/>} 检测连接</button>}
+        {values.cwd && <button className="btn subtle" type="button" onClick={probeConnection}>{checking ? <LoaderCircle className="spin" aria-hidden="true"/> : <PlugZap aria-hidden="true"/>} {checking ? '正在检测…' : '检测连接'}</button>}
         <button className="btn primary" type="submit" value="save">{!values.cwd ? '连接并选择目录' : project ? '保存设置' : '添加项目'} <ArrowRight/></button>
       </footer>
     </fieldset>

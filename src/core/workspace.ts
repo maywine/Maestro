@@ -1,4 +1,4 @@
-import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
@@ -122,11 +122,9 @@ export class Workspace extends EventEmitter {
     this.change();
     return host;
   }
-  async hostStatus(target: string, projectId?: string) {
+  async hostStatus(target: string) {
     const host = sshTarget(target);
-    const configured = projectId ? this.store.project(projectId) : this.store.projects().find(p => p.target === host);
-    if (configured && configured.target !== host) throw new Error('项目属于其他开发机。');
-    const project = configured || {name: host,target: host,cwd:'/',codexBin:'codex',agyBin:'agy'};
+    const project = projectInput({ name: '开发机', target: host, cwd: '/' });
     const [login, maintenance, service] = await Promise.allSettled([
       hostExec(host,'id -un'), this.release ? maintenanceStatus(host,this.release) : Promise.reject(new Error('缺少安装包。')),
       this.remote(project).then(({rpc}) => readHostService(rpc, project))
@@ -216,7 +214,7 @@ export class Workspace extends EventEmitter {
     return readRemoteDirectory(host, directory);
   }
 
-  async probe(input: ProjectInput) {
+  async probe(input: ProjectInput): Promise<ProjectProbe> {
     const project = projectInput(input);
     let remote;
     try {
@@ -224,7 +222,10 @@ export class Workspace extends EventEmitter {
     } catch (err) {
       throw new Error('无法通过 SSH 连接 Maestro 服务。' + (err instanceof Error ? err.message : String(err)));
     }
-    return remote.rpc.request('probe', { project });
+    const diagnostics = await optionalHostRequest(remote.rpc.request('agentDiagnostics', { project }, 45000));
+    if (!diagnostics) return remote.rpc.request('probe', { project });
+    const { codex, agy } = diagnostics;
+    return { codex: Boolean(codex), agy: Boolean(agy), details: { codex, agy } };
   }
 
   createSession({ projectId, agent, title }: {projectId: string; agent: Agent; title?: string}) {

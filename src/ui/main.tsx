@@ -189,7 +189,7 @@ function App() {
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
-    {modal==='hosts' && <Hosts hosts={index?.hosts || []} projects={projects} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={h=>{setTarget(h);setModal('project');}}/>}
+    {modal==='hosts' && <Hosts hosts={index?.hosts || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={h=>{setTarget(h);setModal('project');}}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<button className="history-item" key={s.id+item.anchor} onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>

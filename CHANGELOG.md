@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.4.2 · 2026-12-03 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.2)
+
+- 「开发机管理」移除了「诊断项目」选择框。选择开发机后，可直接查看 Agent 运行账号默认使用的 Codex 和 agy 路径与版本。项目目录失效也不影响这项检查。
+- 在「项目设置」中点击「检测连接」，可查看当前填写的 CLI 路径实际对应的可执行文件和版本。连接仅支持基础检测的旧版服务时，仍可查看各 CLI 是否可用。
+
 ## v0.4.1 · 2026-12-02 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.1)
 
 - Antigravity 会话的底栏可显示工作目录、Git 分支，以及 Agent 报告的模型、思考强度、版本和上下文用量。

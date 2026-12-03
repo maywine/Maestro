@@ -120,7 +120,9 @@ form input.mono,form select.mono { font-size:13px; }
 .error-line,.chat-notice.error { color:var(--bad); background:var(--bad-bg); }
 .error-line,.probe-result { margin:12px 0 0; }
 .error-line svg,.chat-notice svg,.probe-result svg { margin-top:2px; }
-.probe-result { background:var(--good-bg); color:var(--good); }
+.probe-result { display:block; background:var(--good-bg); color:var(--good); }
+.probe-result dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:6px 0 0; }
+.probe-result dd { margin:0; }
 .remote-path { display:flex; gap:9px; align-items:center; color:var(--muted); font-size:12px; margin:0 0 17px; }
 .agent-choices { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:8px 0 21px; }
 .agent-choice { cursor:pointer; position:relative; display:flex; align-items:center; gap:9px; border:1px solid var(--line); border-radius:8px; padding:13px 10px; }
