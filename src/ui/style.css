@@ -347,6 +347,14 @@ form input.mono,form select.mono { font-size:13px; }
 }
 .review-file select { font-family:var(--mono); }
 .review-comment textarea { min-height:3.5em; resize:vertical; }
+.saved-reviews { margin-top:16px; border-top:1px solid var(--line); padding-top:12px; }
+.saved-reviews h3 { margin-bottom:6px; font-size:13px; }
+.saved-review { display:flex; align-items:baseline; gap:12px; padding:6px 0; }
+.saved-review details { flex:1; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+.saved-review summary { cursor:pointer; }
+.saved-review small { margin-left:8px; color:var(--warn); }
+.saved-review p,.saved-review pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; }
+.saved-review pre { max-height:12em; overflow:auto; padding:8px; border-radius:6px; background:var(--soft); font:12px/1.55 var(--mono); }
 .diff-viewer { margin:12px 0; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--nav); }
 .diff-toolbar,.diff-pages { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:7px 10px; background:var(--card); }
 .diff-toolbar { border-bottom:1px solid var(--line); }

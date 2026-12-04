@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
+import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
 import { PreviewImage, SavedImage } from './SavedImage.tsx';
@@ -170,7 +171,12 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
-  const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const { draft: savedDraft, savedImages, change, changeReview, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const contextStart = session.contextStart ?? 0;
+  const draftLoaded = !!savedDraft;
+  useEffect(() => {
+    if (draftLoaded) changeReview(previous => discardEarlierReview(previous, contextStart));
+  }, [draftLoaded, contextStart, changeReview]);
   const draft = savedDraft ?? emptyDraft;
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
   const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !draft.images.length;
@@ -362,7 +368,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       if (next) await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))});
       else await api.send({ id, confirmed, ...(clearCommand ? { expectedTurn: session.turn || '' } : {}), steerTurn: canSteer && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
       setConfirmed(false);
-      change(old => old === sent ? emptyDraft : old, clearCommand && !next ? '' : undefined);
+      change(old => old === sent ? emptyDraft : old);
       stick.current = true;
     } catch (err) { if (mounted.current) setError(explain(err)); }
     finally { locked.current = false; if (mounted.current) { setSending(false); input.current?.focus(); } }
@@ -465,7 +471,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
+    {review && <ReviewPanel contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;

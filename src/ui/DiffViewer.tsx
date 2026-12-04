@@ -1,19 +1,14 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
+import { lineLocation } from './reviewNotes.ts';
 import { type DiffLine, type DiffRow, splitDiffRows } from '../core/diffs.ts';
 
 const pageSize = 250;
 type View = 'unified' | 'split';
 
-export function lineLocation(line: DiffLine) {
-  if (line.old === undefined) return '新增 · 新文件第 ' + line.next + ' 行';
-  if (line.next === undefined) return '删除 · 旧文件第 ' + line.old + ' 行';
-  return '上下文 · 旧文件第 ' + line.old + ' 行，新文件第 ' + line.next + ' 行';
-}
-
-export function DiffViewer({ lines, selected, toggle, loading, path, expanded, onExpand }: {
+export function DiffViewer({ lines, selected, toggle, loading, path, patchKey, expanded, onExpand }: {
   lines: DiffLine[]; selected: number[]; toggle: (index: number) => void; loading: boolean;
-  path: string; expanded: boolean; onExpand: () => void;
+  path: string; patchKey: string; expanded: boolean; onExpand: () => void;
 }) {
   const [view, setView] = useState<View>('unified');
   const [wrap, setWrap] = useState(true);
@@ -34,8 +29,8 @@ export function DiffViewer({ lines, selected, toggle, loading, path, expanded, o
   const numberWidth = { width: `calc(${counts.digits}ch + 10px)` };
   const pages = Math.ceil(rows.length / pageSize);
   const current = Math.min(page, Math.max(0, pages - 1));
-  useLayoutEffect(() => { setPage(0); }, [lines]);
-  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [current, lines, view]);
+  useLayoutEffect(() => { setPage(0); }, [patchKey]);
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [current, patchKey, view]);
 
   function changeView(next: View) {
     if (next === view) return;

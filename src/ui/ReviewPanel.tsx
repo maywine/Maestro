@@ -1,45 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
-import { type DiffLine, filePatch, numberedDiff } from '../core/diffs.ts';
-import type { FileChange, Message } from '../core/types.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { numberedDiff } from '../core/diffs.ts';
+import type { Message } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain } from './shared.tsx';
 
 import { useSessionDraft } from './sessionDraft.ts';
-import { DiffViewer, lineLocation } from './DiffViewer.tsx';
+import { DiffViewer } from './DiffViewer.tsx';
 import { ActionRunner, PullRequest } from './ProjectActions.tsx';
 
-type SelectedLine = DiffLine & { index: number };
-type ReviewNote = { path: string; source: string; comment: string; lines: SelectedLine[] };
-
-function lineKey(line: DiffLine) {
-  return JSON.stringify([line.old, line.next, line.text]);
-}
+import { editReviewNote, locateReviewLines, readReviewNotes, reportedLines, savedReviewEntries, selectedLineText, turnReports, type ReviewNote } from './reviewNotes.ts';
 
 export function ReviewPanel({
-  id, open, reviewer,
+  id, contextStart, open, reviewer,
   messages, projectId, cwd,
   close,
   attach,
 }: {
-  id: string; open: (id: string) => void; reviewer: string;
+  id: string; contextStart: number; open: (id: string) => void; reviewer: string;
   messages: Message[]; projectId: string; cwd: string;
   close: () => void;
   attach: (body: string, clearReview?: boolean) => void;
 }) {
+  const scopeField = useRef<HTMLSelectElement>(null);
   const [pageKind,setPageKind] = useState('diff');
   const [expanded, setExpanded] = useState(false);
-  const groups = useMemo(() => {
-    const result = new Map<string, { time: number; files: FileChange[]; snapshot: boolean }>();
-    for (const m of messages) {
-      if (!m.fileChanges || !m.originTurn) continue;
-      const group = result.get(m.originTurn) || { time: m.time, files: [], snapshot: false };
-      if (m.label === '本轮累计变更') {
-        group.files = m.fileChanges;
-        group.snapshot = true;
-      } else if (!group.snapshot) group.files.push(...m.fileChanges);
-      result.set(m.originTurn, group);
-    }
-    return [...result].reverse();
-  }, [messages]);
+  const groups = useMemo(() => turnReports(messages), [messages]);
   const [scope, setScope] = useState('turn'),
     [turn, setTurn] = useState(''),
     [base, setBase] = useState('');
@@ -51,7 +35,7 @@ export function ReviewPanel({
   const [patchResult, setPatchResult] = useState<{ key: string; text?: string; error?: string }>();
   const [reload, setReload] = useState(0);
   const { draft, review, changeReview, error: draftError, retry } = useSessionDraft(id);
-  const notes: Record<string, ReviewNote> = useMemo(() => JSON.parse(review || '{}'), [review]);
+  const notes = useMemo(() => readReviewNotes(review, contextStart), [review, contextStart]);
   const currentTurn = groups.find(([key]) => key === turn) || groups[0];
   const group = currentTurn?.[1];
   const options = scope === 'turn' ? [...new Set(group?.files.map((f) => f.path))] : paths;
@@ -78,17 +62,12 @@ export function ReviewPanel({
       live = false;
     };
   }, [scope, base, id, reload]);
-  const noteKey = JSON.stringify([scope, scope === 'turn' ? currentTurn?.[0] : scope === 'branch' ? base : '', path]);
+  const comparison = scope === 'turn' ? currentTurn?.[0] : scope === 'branch' ? base : '';
+  const keyForPath = (filePath: string) => JSON.stringify([scope, comparison, filePath]);
+  const noteKey = keyForPath(path);
   const turnId = currentTurn?.[0];
   const source = scope === 'turn' ? '轮次 ' + turnId : scope === 'branch' ? '对比 ' + base : '工作区';
   const note = notes[noteKey];
-  const reportedPatch =
-    scope === 'turn'
-      ? group?.files
-          .filter((f) => f.path === path)
-          .map(filePatch)
-          .join('\n') || ''
-      : '';
   const patchKey = JSON.stringify([id, noteKey, reload]);
   useEffect(() => {
     if (scope === 'turn' || !path) return;
@@ -99,43 +78,38 @@ export function ReviewPanel({
     return () => { live = false; };
   }, [id, path, scope, base, patchKey]);
   const result = patchResult?.key === patchKey ? patchResult : undefined;
-  const patch = scope === 'turn' ? reportedPatch : result?.text || '';
-  const lines = useMemo(() => numberedDiff(patch), [patch]);
-  const currentLines = useMemo(() => new Map(lines.map((line, index) => [lineKey(line), index])), [lines]);
+  const lines = useMemo(() => scope === 'turn' ? reportedLines(group?.files || [], path) : numberedDiff(result?.text || ''),
+    [scope, group, path, result]);
+  const locate = useMemo(() => locateReviewLines(lines), [lines]);
   const selected = (note?.lines || []).flatMap(line => {
-    const index = currentLines.get(lineKey(line));
+    const index = locate(line);
     return index === undefined ? [] : [index];
   });
-  const entries = Object.values(notes).filter(entry => entry.comment.trim() || entry.lines.length);
-  const fileCount = new Set(entries.map(entry => entry.path)).size;
+  const entries = savedReviewEntries(notes);
+  const fileCount = new Set(entries.map(([, entry]) => entry.path)).size;
   const hasEarlierLines = (scope === 'turn' || result?.text !== undefined) &&
-    note?.lines.some(line => !currentLines.has(lineKey(line)));
+    note?.lines.some(line => locate(line) === undefined);
   function updateNote(edit: (entry: ReviewNote) => ReviewNote) {
     if (scope === 'turn' && turnId !== turn && turnId) setTurn(turnId);
     if (path !== file) setFile(path);
-    changeReview(previous => {
-      const all: Record<string, ReviewNote> = JSON.parse(previous || '{}');
-      const entry = edit(all[noteKey] || { path, source, comment: '', lines: [] });
-      if (entry.comment || entry.lines.length) all[noteKey] = entry;
-      else delete all[noteKey];
-      return Object.keys(all).length ? JSON.stringify(all) : '';
-    });
+    changeReview(previous => editReviewNote(previous, contextStart, noteKey, entry =>
+      edit(entry || { path, source, comment: '', lines: [] })));
   }
   function toggleLine(index: number) {
-    const line = lines[index];
-    const key = lineKey(line);
-    updateNote(entry => ({ ...entry, lines: entry.lines.some(item => lineKey(item) === key)
-      ? entry.lines.filter(item => lineKey(item) !== key)
-      : [...entry.lines, { ...line, index }].sort((a, b) => a.index - b.index) }));
+    updateNote(entry => {
+      const remaining = entry.lines.filter(item => locate(item) !== index);
+      if (remaining.length < entry.lines.length) return { ...entry, lines: remaining };
+      return { ...entry, lines: [...remaining, { ...lines[index], index }].sort((a, b) => a.index - b.index) };
+    });
   }
   function addToDraft(text: string) {
     attach(text);
     close();
   }
   function add() {
-    const body = entries.map(entry => [
+    const body = entries.map(([, entry]) => [
       entry.path + '（' + entry.source + '）',
-      ...entry.lines.map(line => lineLocation(line) + ' ' + line.text),
+      ...entry.lines.map(selectedLineText),
       entry.comment.trim(),
     ].filter(Boolean).join('\n')).join('\n\n');
     attach(body, true);
@@ -151,7 +125,7 @@ export function ReviewPanel({
       <div className="review-fields">
         <label>
           变更范围
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
+          <select ref={scopeField} value={scope} onChange={(e) => setScope(e.target.value)}>
             <option value="turn">会话轮次报告</option>
             <option value="workspace">整个工作区（含未提交文件）</option>
             <option value="branch">分支已提交变更</option>
@@ -195,9 +169,9 @@ export function ReviewPanel({
         <>
           {result?.error ? <ErrorLine>{result.error}</ErrorLine> :
             <DiffViewer lines={lines} selected={selected} toggle={toggleLine} loading={scope !== 'turn' && !result}
-              path={path} expanded={reading} onExpand={() => setExpanded(value => !value)}/>}
+              path={path} patchKey={patchKey} expanded={reading} onExpand={() => setExpanded(value => !value)}/>}
           {hasEarlierLines && <div className="tool-buttons">部分已选行来自刷新前的差异。
-            <button className="btn small" onClick={() => updateNote(entry => ({ ...entry, lines: entry.lines.filter(line => currentLines.has(lineKey(line))) }))}>移除旧选行</button>
+            <button className="btn small" onClick={() => updateNote(entry => ({ ...entry, lines: entry.lines.filter(line => locate(line) !== undefined) }))}>移除旧选行</button>
           </div>}
           <label className="review-comment">
             审阅意见
@@ -218,6 +192,26 @@ export function ReviewPanel({
           </p>
         )
       )}
+      {entries.length > 0 && <section className="saved-reviews" aria-label="待加入草稿的批注">
+        <h3>待加入草稿的批注（{entries.length}）</h3>
+        {entries.map(([key, entry]) => <div className="saved-review" key={key}>
+          <details>
+            <summary><code>{entry.path}</code> · {entry.source}
+              {!busy && !error && key === keyForPath(entry.path) && !options.includes(entry.path) && <small>当前差异中已无此文件</small>}
+            </summary>
+            {entry.comment && <p>{entry.comment}</p>}
+            {!!entry.lines.length && <pre>{entry.lines.map(selectedLineText).join('\n')}</pre>}
+          </details>
+          <button type="button" className="btn small" aria-label={'移除批注 · ' + entry.path + ' · ' + entry.source}
+            onClick={event => {
+              const row = event.currentTarget.closest('.saved-review');
+              const adjacent = row?.nextElementSibling || row?.previousElementSibling;
+              const next = adjacent?.querySelector('summary') || scopeField.current;
+              changeReview(previous => editReviewNote(previous, contextStart, key, () => undefined));
+              next?.focus();
+            }}>移除</button>
+        </div>)}
+      </section>}
       {(!!path || fileCount > 0) && <footer className="form-actions end">
         {!!selected.length && <span className="diff-selected" role="status">已选 {selected.length} 行</span>}
         <button className="btn primary" disabled={!fileCount} onClick={add}>
