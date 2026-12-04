@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 const call = <K extends keyof Requests>(method: K) => (...args: Parameters<Requests[K]>): ReturnType<Requests[K]> =>
   ipcRenderer.invoke('maestro:' + method, ...args) as ReturnType<Requests[K]>;
 contextBridge.exposeInMainWorld('maestro', {
+  supportsWsl: process.platform === 'win32',
   inspectTree: call('inspectTree'),
   archiveTree: call('archiveTree'),
   cleanTree: call('cleanTree'),

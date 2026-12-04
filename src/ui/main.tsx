@@ -128,7 +128,7 @@ function App() {
     if (project) setModal('project');
     else {
       if (narrow) setSidebar(false);
-      requestAnimationFrame(() => setupRef.current?.querySelector<HTMLElement>('input')?.focus());
+      requestAnimationFrame(() => setupRef.current?.querySelector<HTMLElement>('.setup-page :is(input, select)')?.focus());
     }
   }
   function addSession() {
@@ -152,13 +152,16 @@ function App() {
   const projectSaved = (id: string) => { select(id, null); setModal(''); };
   const sessionCreated = (id: string) => { if (project) select(project.id, id); setModal(''); };
   const close = () => setModal('');
+  const chooseHostDirectory = (host: string) => { setTarget(host); setModal('host-directory'); };
+  const manageHost = (host: string) => { setTarget(host); setModal('hosts'); };
+  const pendingCount = index?.inbox.length ?? 0;
   return <div className={'app-shell ' + (sidebar ? 'nav-open' : 'nav-closed')}>
     {drawer && <div className="nav-scrim" onClick={closeDrawer}/>}
     <aside ref={nav} id="project-navigation" className="sidebar" aria-label="项目与会话" role={drawer ? 'dialog' : undefined}
       aria-modal={drawer || undefined} onKeyDown={drawer ? drawerKeys : undefined} inert={!sidebar}>
       <Brand close={drawer ? closeDrawer : null}/>
       <div className="side-scroll">
-        <div className="workspace-actions"><button className="btn small" onClick={()=>setModal('inbox')}>待处理 {index?.inbox?.length || 0}</button>
+        <div className="workspace-actions"><button className="btn small" onClick={()=>setModal('inbox')}>待处理 {pendingCount}</button>
         <button className="btn small" onClick={()=>setModal('hosts')}>开发机管理</button></div>
         <section className="nav-group"><header><span>项目</span><button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button></header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
@@ -177,11 +180,13 @@ function App() {
       <header className="topbar"><button ref={toggle} className="icon" aria-label={sidebar ? '隐藏侧栏' : '显示侧栏'} aria-controls="project-navigation" aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}><PanelLeft size={18}/></button>
         <div className="breadcrumb"><span>工作区</span><ChevronRight size={13}/><b>{project?.name || '项目接入'}</b></div>
         <span className="top-info">{project ? <Server size={14}/> : <HardDrive size={14}/>}<code>{project?.target || '本机'}</code></span>
+        <span className="sr-only" role="status">{!sidebar && pendingCount > 0 ? '有 ' + pendingCount + ' 项待处理' : ''}</span>
+        {!sidebar && pendingCount > 0 && <button className="btn small pending-inbox" onClick={() => setModal('inbox')}>待处理 {pendingCount}</button>}
         {project && <button className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
         {!sidebar && session && <button className="btn small" onClick={addSession}><Plus size={14}/>新建会话</button>}
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
-      {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding saved={projectSaved}/> :
+      {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding hosts={index.hosts} manage={manageHost} choose={chooseHostDirectory}/> :
         session ? <Chat key={JSON.stringify([session.id, session.contextStart, focus?.id === session.id ? focus.token : null])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
@@ -189,13 +194,13 @@ function App() {
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
-    {modal==='hosts' && <Hosts hosts={index?.hosts || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={h=>{setTarget(h);setModal('project');}}/>}
+    {modal==='hosts' && <Hosts hosts={index?.hosts || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<button className="history-item" key={s.id+item.anchor} onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>
         <strong>{item.title}</strong><small>{p.target} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>;})}
     </Dialog>}
-    {modal === 'project' && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} saved={projectSaved}/></Dialog>}
+    {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
     {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
       <div className="tool-buttons"><button className="btn" onClick={() => setModal('trees')}>项目工作树</button>

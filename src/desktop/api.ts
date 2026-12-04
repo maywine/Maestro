@@ -18,6 +18,7 @@ export type Requests = {
 };
 export interface RequestTarget { projectId: string; sessionId: string; anchor: string }
 export interface DesktopApi extends Requests {
+  supportsWsl: boolean;
   onOpenRequest(callback: (target: RequestTarget) => void): () => void;
   onChange(callback: (change: {index: boolean; sessions: string[]}) => void): () => void;
 }

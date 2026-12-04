@@ -5,6 +5,12 @@ import { type DiffLine, type DiffRow, splitDiffRows } from '../core/diffs.ts';
 const pageSize = 250;
 type View = 'unified' | 'split';
 
+export function lineLocation(line: DiffLine) {
+  if (line.old === undefined) return '新增 · 新文件第 ' + line.next + ' 行';
+  if (line.next === undefined) return '删除 · 旧文件第 ' + line.old + ' 行';
+  return '上下文 · 旧文件第 ' + line.old + ' 行，新文件第 ' + line.next + ' 行';
+}
+
 export function DiffViewer({ lines, selected, toggle, loading, path, expanded, onExpand }: {
   lines: DiffLine[]; selected: number[]; toggle: (index: number) => void; loading: boolean;
   path: string; expanded: boolean; onExpand: () => void;
@@ -49,12 +55,10 @@ export function DiffViewer({ lines, selected, toggle, loading, path, expanded, o
     const checked = selected.includes(index);
     const shared = side === 'next' && line.kind === 'context';
     const inputId = prefix + '-' + index;
-    const old = line.old === undefined ? '' : '旧行 ' + line.old;
-    const next = line.next === undefined ? '' : '新行 ' + line.next;
     const className = line.kind + (checked ? ' selected' : '');
     return <>
       <td className={'diff-check ' + className}>{!shared &&
-        <input id={inputId} type="checkbox" aria-label={'选择' + [old, next].filter(Boolean).join('，')}
+        <input id={inputId} type="checkbox" aria-label={lineLocation(line) + '，' + line.text}
           checked={checked} onChange={() => toggle(index)}/>}</td>
       {side !== 'next' && <td className={'diff-number ' + className}>{line.old}</td>}
       {side !== 'old' && <td className={'diff-number ' + className}>{line.next}</td>}
