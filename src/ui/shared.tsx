@@ -1,6 +1,6 @@
 import type { DependencyList, ReactNode } from 'react';
 import type { Agent, Message, Session } from '../core/types.ts';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { CodeXml, Orbit, X, CircleAlert } from 'lucide-react';
 
 export const api = window.maestro;
@@ -23,7 +23,7 @@ export function ErrorLine({ children }: {children?: ReactNode}) {
 export function Dialog({ title, close, onEscape, children, wide = false }: {title: string; close: () => void; onEscape?: () => void; children: ReactNode; wide?: boolean}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();

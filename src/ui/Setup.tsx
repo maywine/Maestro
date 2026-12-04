@@ -3,12 +3,13 @@ import type { Agent, AgentProject, Project, ProjectProbe } from '../core/types.t
 import { Fragment, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Folder, FolderGit2, Laptop, LoaderCircle, Network, PlugZap, Server, SquareTerminal } from 'lucide-react';
 import { DirectoryPicker } from './DirectoryPicker.tsx';
+import { AddHostForm } from './Hosts.tsx';
 import { AgentIcon, agents, agentIds, api, Dialog, ErrorLine, explain } from './shared.tsx';
 
-export function RouteDiagram() {
-  return <div className="route-diagram" aria-label="连接方式：本机界面通过 SSH 访问远端开发机上的项目">
+function RouteDiagram({ connection }: {connection: string}) {
+  return <div className="route-diagram" aria-label={'通过 ' + connection + ' 访问开发机上的项目'}>
     <span className="route-node"><Laptop/><span>本机界面</span></span>
-    <span className="route-link"><i/><b>SSH</b><i/></span>
+    <span className="route-link"><i/><b>{connection}</b><i/></span>
     <span className="route-node"><Server/><span>开发机</span></span>
     <span className="route-link short"><i/></span>
     <span className="route-node"><FolderGit2/><span>项目目录</span></span>
@@ -40,14 +41,14 @@ function rememberProbe(id: string, values: AgentProject, result: ProjectProbe) {
   try { localStorage.setItem('maestro.probe.' + id, JSON.stringify({ location: probeLocation(values), result })); } catch {}
 }
 
-export function ProjectForm({ project, projects = [], hosts = [], initialHost, currentProject, saved, addAtNewLocation, configureCLI = false }: {
-  project?: Project; projects?: Project[]; hosts?:string[]; initialHost?:string; currentProject?: Project; saved: (id: string) => void; addAtNewLocation?: () => void; configureCLI?: boolean;
+export function ProjectForm({ project, projects = [], hosts = [], initialHost, currentProject, saved, addAtNewLocation, configureCLI = false, pickDirectory = false }: {
+  project?: Project; projects?: Project[]; hosts?:string[]; initialHost?:string; currentProject?: Project; saved: (id: string) => void; addAtNewLocation?: () => void; configureCLI?: boolean; pickDirectory?: boolean;
 }) {
   const targets = [...new Set([...hosts,...projects.map(p => p.target)])];
   const [selectedHost, setSelectedHost] = useState(initialHost || currentProject?.target || '');
   const [values, setValues] = useState(() => project || { ...blank, ...connectionFields(currentProject), target: initialHost || currentProject?.target || '' });
   const [error, setError] = useState('');
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState(pickDirectory);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState(() => lastProbe(project));
@@ -128,13 +129,26 @@ export function ProjectForm({ project, projects = [], hosts = [], initialHost, c
     </fieldset>
   </form>;
 }
-export function Onboarding({ saved }: {saved: (id: string) => void}) {
+export function Onboarding({ hosts, manage, choose }: {hosts: string[]; manage: (host: string) => void; choose: (host: string) => void}) {
+  const [selection, setSelection] = useState<string | null>(null);
+  const host = selection ?? hosts[0] ?? '';
+  const connection = host.startsWith('wsl:') ? 'WSL' : !host && api.supportsWsl ? 'SSH / WSL' : 'SSH';
   return <div className="scroll-page"><section className="setup-page">
     <div className="head-icon"><Network size={23}/></div>
     <h1>连接第一个项目</h1>
-    <p className="lead">在本机与 AI 对话，让 Codex 和 Antigravity 在远端项目里工作。</p>
-    <RouteDiagram/>
-    <ProjectForm saved={saved}/>
+    <p className="lead">{host ? '选择开发机上的项目目录，然后创建第一个会话。' : '连接开发机后，可以安装服务并选择项目目录。'}</p>
+    <RouteDiagram connection={connection}/>
+    {host ? <form className="project-form" onSubmit={event => { event.preventDefault(); choose(host); }}>
+      <label>开发机<select value={host} onChange={event => setSelection(event.target.value)}>
+        {hosts.map(target => <option key={target}>{target}</option>)}
+        <option value="">连接新开发机…</option>
+      </select></label>
+      <footer className="form-actions">
+        <button type="button" className="btn subtle" onClick={() => manage(host)}>开发机管理</button>
+        <button className="btn primary">选择项目目录 <ArrowRight/></button>
+      </footer>
+    </form> : <AddHostForm cancel={hosts.length ? () => setSelection(null) : undefined}
+      connected={target => { setSelection(target); manage(target); }}/>}
   </section></div>;
 }
 export function SessionForm({ project, created }: {project: Project; created: (id: string) => void}) {

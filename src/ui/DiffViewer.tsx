@@ -1,13 +1,14 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
+import { lineLocation } from './reviewNotes.ts';
 import { type DiffLine, type DiffRow, splitDiffRows } from '../core/diffs.ts';
 
 const pageSize = 250;
 type View = 'unified' | 'split';
 
-export function DiffViewer({ lines, selected, toggle, loading, path, expanded, onExpand }: {
+export function DiffViewer({ lines, selected, toggle, loading, path, patchKey, expanded, onExpand }: {
   lines: DiffLine[]; selected: number[]; toggle: (index: number) => void; loading: boolean;
-  path: string; expanded: boolean; onExpand: () => void;
+  path: string; patchKey: string; expanded: boolean; onExpand: () => void;
 }) {
   const [view, setView] = useState<View>('unified');
   const [wrap, setWrap] = useState(true);
@@ -28,8 +29,8 @@ export function DiffViewer({ lines, selected, toggle, loading, path, expanded, o
   const numberWidth = { width: `calc(${counts.digits}ch + 10px)` };
   const pages = Math.ceil(rows.length / pageSize);
   const current = Math.min(page, Math.max(0, pages - 1));
-  useLayoutEffect(() => { setPage(0); }, [lines]);
-  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [current, lines, view]);
+  useLayoutEffect(() => { setPage(0); }, [patchKey]);
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [current, patchKey, view]);
 
   function changeView(next: View) {
     if (next === view) return;
@@ -49,12 +50,10 @@ export function DiffViewer({ lines, selected, toggle, loading, path, expanded, o
     const checked = selected.includes(index);
     const shared = side === 'next' && line.kind === 'context';
     const inputId = prefix + '-' + index;
-    const old = line.old === undefined ? '' : '旧行 ' + line.old;
-    const next = line.next === undefined ? '' : '新行 ' + line.next;
     const className = line.kind + (checked ? ' selected' : '');
     return <>
       <td className={'diff-check ' + className}>{!shared &&
-        <input id={inputId} type="checkbox" aria-label={'选择' + [old, next].filter(Boolean).join('，')}
+        <input id={inputId} type="checkbox" aria-label={lineLocation(line) + '，' + line.text}
           checked={checked} onChange={() => toggle(index)}/>}</td>
       {side !== 'next' && <td className={'diff-number ' + className}>{line.old}</td>}
       {side !== 'old' && <td className={'diff-number ' + className}>{line.next}</td>}

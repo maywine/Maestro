@@ -2,13 +2,14 @@ import type { ReactNode, ClipboardEvent } from 'react';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
 import type { DraftImage } from './sessionDraft.ts';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
+import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
-import { SavedImage } from './SavedImage.tsx';
+import { PreviewImage, SavedImage } from './SavedImage.tsx';
 import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
@@ -17,7 +18,7 @@ import Markdown from 'react-markdown';
 import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
 import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
@@ -170,7 +171,12 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
-  const { draft: savedDraft, savedImages, change, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const { draft: savedDraft, savedImages, change, changeReview, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const contextStart = session.contextStart ?? 0;
+  const draftLoaded = !!savedDraft;
+  useEffect(() => {
+    if (draftLoaded) changeReview(previous => discardEarlierReview(previous, contextStart));
+  }, [draftLoaded, contextStart, changeReview]);
   const draft = savedDraft ?? emptyDraft;
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
   const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !draft.images.length;
@@ -180,6 +186,13 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const [nearBottom, setNearBottom] = useState(true);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
   const [handoff,setHandoff] = useState(false);
+  const actionsId = useId();
+  const moreActions = useRef<HTMLButtonElement>(null);
+  function runChatAction(action: () => void) {
+    document.getElementById(actionsId)?.hidePopover();
+    moreActions.current?.focus();
+    action();
+  }
   const focused = useRef(0);
   useEffect(()=>{
     if (!focus || focus.token===focused.current) return;
@@ -253,14 +266,14 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     source.scrollIntoView({ block: 'center' });
     source.focus({ preventScroll: true });
   }
-  const appendToDraft = useCallback((body: string) => {
+  const appendToDraft = useCallback((body: string, clearReview = false) => {
     setHistoryPosition(null);
     change(old => {
       let prefix = old.text;
       if (prefix && !prefix.endsWith('\n')) prefix += '\n';
       if (prefix && !prefix.endsWith('\n\n')) prefix += '\n';
       return { ...old, text: prefix + body };
-    });
+    }, clearReview ? '' : undefined);
     requestAnimationFrame(() => {
       const field = input.current;
       if (!field) return;
@@ -307,7 +320,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     function requestStop(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') || (event.target instanceof Element && event.target.closest('select'))) return;
+      if (document.querySelector('dialog[open], :popover-open, [role="dialog"][aria-modal="true"]') || (event.target instanceof Element && event.target.closest('select'))) return;
       event.preventDefault();
       setStopTurn(session.turn ?? null);
     }
@@ -370,16 +383,26 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     <SessionFooter session={session} project={project}/>
     {session.model && (session.model !== reported?.model || (session.effort && session.effort !== reported?.effort)) &&
       <div className="selected-model">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
+    {session.nativeId && <div className="native-id">
+      <span><MessageSquareText size={13} aria-hidden="true"/> 原生会话 ID</span>
+      <code>{session.nativeId}</code>
+      <CopyText key={session.nativeId} text={session.nativeId} label="复制原生会话 ID"/>
+    </div>}
   </>;
   const sourceId = session.handoff?.sourceId;
   const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
   return <div className="chat">
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
-      <div className="chat-heading"><h1>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
+      <div className="chat-heading"><h1 title={session.title}>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
       <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
-      <button className="btn small" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
-      <button className="icon" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
+      <button className="btn small chat-secondary" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
+      <button className="icon chat-secondary" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
+      <button ref={moreActions} className="icon chat-more" popoverTarget={actionsId} aria-label="更多会话操作" title="更多会话操作"><Ellipsis size={18}/></button>
+      <div id={actionsId} className="chat-actions" popover="auto" role="group" aria-label="会话操作">
+        <button disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
+        <button onClick={() => runChatAction(rename)}>重命名会话</button>
+      </div>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
     <div className="feed" data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
@@ -422,7 +445,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpToQuote}/>
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
           <div key={img.key}>{savedImages.includes(img)
-            ? <img src={`data:${img.mime};base64,${img.data}`} alt={img.name}/>
+            ? <PreviewImage thumbnail="draft-image" src={`data:${img.mime};base64,${img.data}`} name={img.name}/>
             : <span className="attachment-pending" role="status">{draftError ? '待保存' : '保存中…'}</span>}
             <button className="remove" title="移除图片" aria-label={'移除 ' + img.name} onClick={() => change(old => ({ ...old, images: old.images.filter(i => i.key !== img.key) }))}><X size={12}/></button></div>)}</div>}
         <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
@@ -441,11 +464,6 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       {compact
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}
-      {session.nativeId && <div className="native-id">
-        <span><MessageSquareText size={13} aria-hidden="true"/> 原生会话 ID</span>
-        <code>{session.nativeId}</code>
-        <CopyText key={session.nativeId} text={session.nativeId} label="复制原生会话 ID"/>
-      </div>}
     </div>
     {canStop && stopTurn === session.turn && <Dialog title="停止当前轮次？" close={() => setStopTurn(null)}>
       <p>停止「{session.title}」的本轮任务？</p>
@@ -453,7 +471,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
+    {review && <ReviewPanel contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;

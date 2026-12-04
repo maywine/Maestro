@@ -3,17 +3,18 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 export interface DraftImage extends ImageData { key: string; size: number }
 export interface Draft { text: string; images: DraftImage[] }
-interface Snapshot { draft: Draft | null; savedImages: DraftImage[]; error: string }
+interface StoredDraft extends Draft { review: string }
+interface Snapshot { draft: Draft | null; review: string; savedImages: DraftImage[]; error: string }
 export const emptyDraft: Draft = { text: '', images: [] };
 const sessions = new Map<string, ReturnType<typeof sessionDraft>>();
-const pendingDrafts = new Map<string, Draft>();
+const pendingDrafts = new Map<string, StoredDraft>();
 let opening: Promise<IDBDatabase> | null;
 
 function recoveryKey(id: string) { return 'maestro.draft-recovery.' + id; }
 
 window.addEventListener('pagehide', () => {
   for (const [id, draft] of pendingDrafts) {
-    const edits = { text: draft.text, keys: draft.images.map(image => image.key) };
+    const edits = { text: draft.text, keys: draft.images.map(image => image.key), review: draft.review };
     try { localStorage.setItem(recoveryKey(id), JSON.stringify(edits)); } catch {}
   }
 });
@@ -32,11 +33,11 @@ function openDatabase() {
 
 function sessionDraft(id: string, handoff: boolean) {
   let savedImages: DraftImage[] = [];
-  let snapshot: Snapshot = { draft: null, savedImages, error: '' };
+  let snapshot: Snapshot = { draft: null, review: '', savedImages, error: '' };
   let database: IDBDatabase, loading = false, discarded = false;
   const listeners = new Set<() => void>();
-  function publish(draft: Draft | null, error: string) {
-    snapshot = { draft, savedImages, error };
+  function publish(draft: Draft | null, error: string, review = snapshot.review) {
+    snapshot = { draft, review, savedImages, error };
     for (const listener of listeners) listener();
   }
   async function load() {
@@ -50,6 +51,7 @@ function sessionDraft(id: string, handoff: boolean) {
       const tx = database.transaction('parts');
       const store = tx.objectStore('parts');
       const text = store.get([id, 'text']), images = store.get([id, 'images']);
+      const review = store.get([id, 'review']);
       tx.oncomplete = () => {
         if (discarded) return;
         loading = false;
@@ -59,9 +61,10 @@ function sessionDraft(id: string, handoff: boolean) {
         if (typeof edits?.text === 'string' && Array.isArray(edits.keys)) {
           savedImages = savedImages.filter(image => edits.keys.includes(image.key));
           const restored = { text: edits.text, images: savedImages };
-          publish(restored, '');
-          persist(restored, null);
-        } else publish({ text: text.result ?? seed, images: savedImages }, '');
+          const restoredReview = typeof edits.review === 'string' ? edits.review : review.result ?? '';
+          publish(restored, '', restoredReview);
+          persist({ ...restored, review: restoredReview }, null);
+        } else publish({ text: text.result ?? seed, images: savedImages }, '', review.result ?? '');
       };
       tx.onabort = readFailed;
     } catch { readFailed(); }
@@ -70,14 +73,14 @@ function sessionDraft(id: string, handoff: boolean) {
     loading = false;
     publish(null, '无法读取本机草稿。');
   }
-  function persist(draft: Draft, previous: Draft | null) {
+  function persist(draft: StoredDraft, previous: StoredDraft | null) {
     if (discarded) return;
     pendingDrafts.set(id, draft);
     const failed = () => publish(snapshot.draft, '草稿未保存到本机。');
     try {
       const tx = database.transaction('parts', 'readwrite');
       const store = tx.objectStore('parts');
-      for (const part of ['text', 'images'] as const) {
+      for (const part of ['text', 'images', 'review'] as const) {
         if (draft[part] === previous?.[part]) continue;
         const key = [id, part];
         if (draft[part].length || (handoff && part === 'text')) store.put(draft[part], key);
@@ -97,22 +100,27 @@ function sessionDraft(id: string, handoff: boolean) {
       tx.commit();
     } catch { failed(); }
   }
+  function change(update: (previous: Draft) => Draft, review = snapshot.review) {
+    const previous = snapshot.draft;
+    if (discarded || !previous) return;
+    const draft = update(previous);
+    const previousReview = snapshot.review;
+    if (draft === previous && review === previousReview) return;
+    const error = snapshot.error;
+    publish(draft, error, review);
+    persist({ ...draft, review }, error ? null : { ...previous, review: previousReview });
+  }
   return {
     load,
     discard() { discarded = true; },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
     snapshot: () => snapshot,
-    change(update: (previous: Draft) => Draft) {
-      const previous = snapshot.draft;
-      if (discarded || !previous) return;
-      const draft = update(previous);
-      if (draft === previous) return;
-      const error = snapshot.error;
-      publish(draft, error);
-      persist(draft, error ? null : previous);
+    change,
+    changeReview(update: (review: string) => string) {
+      change(draft => draft, update(snapshot.review));
     },
     retry() {
-      if (snapshot.draft) persist(snapshot.draft, null);
+      if (snapshot.draft) persist({ ...snapshot.draft, review: snapshot.review }, null);
       else load();
     },
   };
@@ -152,5 +160,5 @@ export function useSessionDraft(id: string, handoff = false) {
   const record = sessions.get(id)!;
   const snapshot = useSyncExternalStore(record.subscribe, record.snapshot);
   useEffect(() => { record.load(); }, [record]);
-  return { ...snapshot, change: record.change, retry: record.retry };
+  return { ...snapshot, change: record.change, changeReview: record.changeReview, retry: record.retry };
 }

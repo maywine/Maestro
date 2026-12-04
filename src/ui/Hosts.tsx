@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { SessionState } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
@@ -168,7 +168,7 @@ function HostDetails({
           </button>
         )}
         <button
-          className="btn"
+          className={status?.login && !status.service ? 'btn primary' : 'btn'}
           disabled={
             !status?.login ||
             busy ||
@@ -178,7 +178,7 @@ function HostDetails({
         >
           {busy ? '正在准备镜像…' : status?.service ? '全部空闲后升级' : '安装服务'}
         </button>
-        <button className="btn primary" onClick={addProject}>
+        <button className={status?.service ? 'btn primary' : 'btn'} onClick={addProject}>
           选择项目目录
         </button>
       </footer>
@@ -238,11 +238,12 @@ export function Hosts({
   );
 }
 
-function AddHostForm({ cancel, connected }: { cancel: () => void; connected: (host: string) => void }) {
+export function AddHostForm({ cancel, connected }: { cancel?: () => void; connected: (host: string) => void }) {
   const [type, setType] = useState('ssh'),
     [address, setAddress] = useState('');
   const [login, setLogin] = useState('');
   const addressField = useRef<HTMLInputElement>(null);
+  const distroListId = useId();
   const [distros, setDistros] = useState<string[]>([]),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -265,6 +266,7 @@ function AddHostForm({ cancel, connected }: { cancel: () => void; connected: (ho
   }, [type]);
   return (
     <form
+      className="project-form"
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
@@ -283,51 +285,54 @@ function AddHostForm({ cancel, connected }: { cancel: () => void; connected: (ho
         }
       }}
     >
-      <div className="fields two">
-        <label>
-          连接方式
-          <select
-            value={type}
-            onChange={(e) => {
-              setType(e.target.value);
-              setAddress('');
-              setError('');
-            }}
-          >
-            <option value="ssh">SSH</option>
-            <option value="wsl">本机 WSL 2</option>
-          </select>
-        </label>
-        <label>
-          {type === 'wsl' ? 'WSL 发行版' : 'SSH 地址或别名'}
-          <input
-            ref={addressField}
-            required
-            list="wsl-distros"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder={type === 'wsl' ? 'Ubuntu' : 'dev@server'}
-          />
-        </label>
-      </div>
-      {type === 'wsl' && (
-        <label>
-          Linux 登录账号 <small>可选，默认使用发行版账号</small>
-          <input value={login} onChange={(e) => setLogin(e.target.value)} placeholder="例如 wine" />
-        </label>
-      )}
-      <datalist id="wsl-distros">
-        {distros.map((d) => (
-          <option key={d} value={d} />
-        ))}
-      </datalist>
-      <ErrorLine>{error}</ErrorLine>
-      <footer className="form-actions end">
-        <button type="button" className="btn" disabled={busy} onClick={cancel}>取消</button>
-        <button className="btn primary" disabled={busy}>
-          {busy ? '正在连接…' : '连接开发机'}
-        </button>
-      </footer>
+      <fieldset disabled={busy}>
+        <div className={api.supportsWsl ? 'fields two' : 'fields'}>
+          {api.supportsWsl && <label>
+            连接方式
+            <select
+              value={type}
+              onChange={(e) => {
+                setType(e.target.value);
+                setAddress('');
+                setError('');
+              }}
+            >
+              <option value="ssh">SSH</option>
+              <option value="wsl">本机 WSL 2</option>
+            </select>
+          </label>}
+          <label>
+            {type === 'wsl' ? 'WSL 发行版' : 'SSH 地址或别名'}
+            <input
+              ref={addressField}
+              required
+              list={type === 'wsl' ? distroListId : undefined}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={type === 'wsl' ? 'Ubuntu' : 'dev@server'}
+            />
+          </label>
+        </div>
+        {type === 'ssh' && <p className="field-note">首次连接前，请在本机终端用 ssh 确认主机指纹，并配置密钥登录。</p>}
+        {type === 'wsl' && (
+          <label>
+            Linux 登录账号 <small>可选，默认使用发行版账号</small>
+            <input value={login} onChange={(e) => setLogin(e.target.value)} placeholder="例如 wine" />
+          </label>
+        )}
+        <datalist id={distroListId}>
+          {distros.map((d) => (
+            <option key={d} value={d} />
+          ))}
+        </datalist>
+        <ErrorLine>{error}</ErrorLine>
+        <footer className="form-actions end">
+          {cancel && <button type="button" className="btn" onClick={cancel}>取消</button>}
+          <button className="btn primary" disabled={busy}>
+            {busy ? '正在连接…' : '连接开发机'}
+          </button>
+        </footer>
+      </fieldset>
     </form>
   );
 }
