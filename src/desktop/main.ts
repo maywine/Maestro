@@ -127,7 +127,10 @@ if (!app.requestSingleInstanceLock()) {
         notifyTimer = null;
       }, 50);
     });
-    electronSession.defaultSession.setPermissionRequestHandler((_wc, _perm, done) => done(false));
+    electronSession.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) => {
+      respond(permission === 'clipboard-sanitized-write' && contents === win?.webContents &&
+        details.isMainFrame && details.requestingUrl === page.href);
+    });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
     ]));
