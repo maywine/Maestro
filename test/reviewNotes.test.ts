@@ -50,3 +50,11 @@ test('待加入的批注独立于当前文件列表，移除一个来源后保�
   assert.deepEqual(savedReviewEntries(readReviewNotes(one, 4)), [[branchKey, { ...note, source: '对比 main', lines }]]);
   assert.equal(editReviewNote(one, 4, branchKey, () => undefined), '');
 });
+
+test('旧回放中缺少原生轮次的重复文件记录只出现一次', () => {
+  const live = {...report(1,1), originNativeTurn:'native-1', itemId:'patch'};
+  const replay = {...report(2,1), itemId:'patch'};
+  const other = {...report(3,1), itemId:'other'};
+  const groups = turnReports([live,replay,other]);
+  assert.deepEqual(groups.map(([key,g])=>[key,g.files.map(f=>f.messageId)]), [['one',[3]],['native-1',[1]]]);
+});

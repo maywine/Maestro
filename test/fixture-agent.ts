@@ -68,6 +68,13 @@ function finish(stopped = false) {
     codex('turn/completed', { turn: { id: turn, status: t.status } });
   }
 }
+function onMarker(name: string, action: () => void) {
+  const poll = setInterval(() => {
+    if (!existsSync(join(cwd, name))) return;
+    clearInterval(poll);
+    action();
+  }, 20);
+}
 function goalTurn(step: number) {
   const objective = history.goal!.objective;
   turn = randomUUID();
@@ -77,10 +84,27 @@ function goalTurn(step: number) {
   timer = setTimeout(() => {
     const path = step === 1 ? 'first.txt' : 'second.txt';
     const diff = '@@ -0,0 +1 @@\n+ready';
-    codex('item/completed', {item: {id:'patch', type:'fileChange', status:'completed', changes:[{path, diff}]}});
+    const patch = {id:'patch', type:'fileChange', status:'completed', changes:[{path, diff}]};
+    const current = history.turns.at(-1)!;
+    current.items.push(patch);
+    codex('item/completed', {item: patch});
     codex('turn/diff/updated', {diff: `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n${diff}`});
     codex('item/completed', { item: { type: 'agentMessage', id: 'goal-' + turn, text: '目标步骤 ' + step } });
-    history.turns.at(-1)!.status = 'completed';
+    if (objective === '核对多轮目标') {
+      if (step === 1) {
+        const question = {id:'call_goal', type:'agentMessage', text:'如何继续？', questions:[{title:'如何继续？', options:['继续']}]};
+        current.items.push(question);
+        codex('item/completed', {item:question});
+      } else {
+        onMarker('.disconnect-goal', () => {
+          current.status = 'completed';
+          persist();
+          process.exit(1);
+        });
+        return;
+      }
+    }
+    current.status = 'completed';
     codex('turn/completed', { turn: { id: turn, status: 'completed' } });
     if (history.goal?.status === 'active') {
       if (step === 1) { goalTurn(2); return; }
@@ -355,6 +379,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (agent === 'agy' && text.startsWith('/goal ')) {
       appendFileSync(join(cwd, '.agy-goal-prompts'), JSON.stringify({nativeId,text}) + '\n');
+      const reason = text.match(/^\/goal (max_tokens|max_turn_requests|refusal)$/u)?.[1];
+      if (reason) {
+        onMarker('.stop-' + reason, () => reply({stopReason: reason}));
+        continue;
+      }
       if (text.includes('等待')) continue;
     }
     if (text === '等待') continue;

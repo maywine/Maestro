@@ -52,6 +52,15 @@ func readQueued(db queryer, id, key string) (params, error) {
 	return item, err
 }
 
+func dispatchSessionMessage(tx *sql.Tx, s *session, p params, t *task, method string) (job, control, error) {
+	fields := strings.Fields(p.Message.Text)
+	if method == "agyGoal" || (s.Agent == "agy" && len(fields) > 0 && fields[0] == "/goal") {
+		return applyAgyGoal(tx, s, p, t)
+	}
+	next, err := startSessionMessage(tx, s, p, t)
+	return next, control{}, err
+}
+
 func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error) {
 	if active(s.State) || t != nil {
 		return job{}, errors.New("请等待本轮结束或先停止生成")

@@ -168,7 +168,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
   const latestQuestion = messages.findLast(m => m.questions?.some((_, index) =>
     !previousAnswers.has(questionItemKey(m.itemId, index))));
-  const missingChoices = agent === 'codex' && messages.some(m => m.itemId?.startsWith('call_') && !m.questions);
+  const missingChoices = agent === 'codex' && messages.some(m => m.kind === 'assistant' && ((m.itemId?.startsWith('call_') && !m.questions) || (m.questions?.length && !m.originNativeTurn)));
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
@@ -419,7 +419,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpToQuote}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
-            send={(text, turn, steer) => api.send({ id, confirmed, ...(steer ? { steerTurn: turn } : { expectedTurn: turn }), text, images: [] })}/>}
+            send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
         {(state === 'unknown' || session.outcome === 'failed') && <div tabIndex={-1} id={'outcome-'+session.turn} className="chat-notice notice"><span>{state==='unknown'?'请在开发机上确认原生任务是否已结束。':messages.findLast(m=>m.kind==='error')?.body || '本轮失败。'}</span>
           {state==='unknown' && <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>}</div>}

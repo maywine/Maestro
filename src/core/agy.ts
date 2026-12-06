@@ -178,10 +178,11 @@ export async function runAgy(ctx: AgentContext) {
   ctx.started('');
   const result = await rpc.request('session/prompt', { sessionId, prompt }, 0);
   if (result.stopReason === 'cancelled' || cancelled) return '已停止。';
-  if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
   if (command?.name === 'goal') {
     if (result.stopReason === 'end_turn') return 'Antigravity 目标轮次已完成。';
-    throw new Error('目标尚未确认完成。Antigravity 返回 ' + (result.stopReason || '未知状态') + '。');
+    const reasons: Record<string, string> = { max_tokens: '达到 token 上限', max_turn_requests: '达到轮次请求上限', refusal: '拒绝继续执行' };
+    throw new Error('Antigravity 目标已暂停。' + (reasons[result.stopReason ?? ''] || '未知停止原因') + '（' + (result.stopReason || '未提供') + '）。');
   }
+  if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
   if (command?.name === 'compact' && result.stopReason === 'end_turn') return 'agy 已处理上下文压缩命令。';
 }

@@ -3,7 +3,8 @@ import type { NotificationHandler } from '../core/rpc.ts';
 import type { AgyTool, CodexItem, Job, RpcResults } from '../core/protocol.ts';
 import type { Agent, AgentProject, Entry, HistoryPage } from '../core/types.ts';
 import { posix } from 'node:path';
-import { activity, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
+import { runsCodexGoal } from '../core/commands.ts';
+import { activity, codexToolKey, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
 import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.ts';
 import { agyModels, codexModels } from '../core/models.ts';
 import { Rpc, unsupported } from '../core/rpc.ts';
@@ -62,7 +63,7 @@ async function* projectPages(rpc: Rpc, job: Job) {
   } while (cursor);
 }
 
-function codexItem(item: CodexItem): Entry | undefined {
+function codexItem(item: CodexItem, goalTurn?: string): Entry | undefined {
   if (item.type === 'userMessage') {
     const body = [],
       images = [];
@@ -78,7 +79,7 @@ function codexItem(item: CodexItem): Entry | undefined {
   if (['agentMessage', 'plan'].includes(item.type))
     return { key: 'ai:' + item.id, kind: 'assistant', body: item.text, questions: item.questions || undefined };
   const desc = activity(item);
-  if (desc) return { key: 'tool:' + item.id, kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
+  if (desc) return { key: codexToolKey(item, goalTurn), kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
 }
 
 async function codexHistory(rpc: Rpc, job: Job, version?: string) {
@@ -112,17 +113,19 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   }
   if (job.mode === 'questionHistory') return turns.flatMap(t => t.items
     .filter(item => item.type === 'agentMessage' && item.questions?.length)
-    .map(item => ({ itemId: item.id, questions: item.questions })));
+    .map(item => ({ itemId: item.id, nativeTurn: t.id, questions: item.questions })));
   const active = thread.status?.type === 'active' || turns.at(-1)?.status === 'inProgress';
+  const recoveringGoal = job.mode === 'recover' && runsCodexGoal(job.message.text);
   const matching = job.mode === 'recover' ? turns.filter((t) => t.id === job.nativeTurn) : turns;
   const entries = matching.flatMap((turn) =>
     turn.items.flatMap((item) => {
-      const entry = codexItem(item);
+      const entry = codexItem(item, recoveringGoal ? turn.id : undefined);
       if (!entry || (job.mode === 'recover' && entry.kind === 'user')) return [];
       return [
         {
           ...entry,
           key: job.mode === 'recover' ? entry.key : turn.id + '/' + entry.key,
+          nativeTurn: entry.questions?.length ? turn.id : undefined,
           time: item.startedAtMs,
         },
       ];
@@ -131,7 +134,13 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   const last = matching.at(-1);
   const status = last?.status === 'interrupted' && last.completedAt == null ? 'unknown' : last?.status;
   if (job.mode === 'read') codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
-  return { entries, active, status, error: last?.error?.message, codexStatus };
+  let goalStatus: string | undefined;
+  let error = last?.error?.message;
+  if (recoveringGoal) {
+    try { goalStatus = (await rpc.request('thread/goal/get', {threadId})).goal?.status ?? 'cleared'; }
+    catch (cause) { goalStatus = 'unknown'; error = String(cause); }
+  }
+  return { entries, active, status, error, goalStatus, codexStatus };
 }
 
 export async function history(job: Job) {
@@ -201,7 +210,7 @@ export async function history(job: Job) {
   try {
     let agyVersion: string | undefined;
     if (agent === 'codex') {
-      const version = await initializeCodex(rpc);
+      const version = await initializeCodex(rpc, job.mode === 'recover' && runsCodexGoal(job.message.text));
       if (job.mode === 'models') return await codexModels(rpc);
       if (job.mode !== 'list') return await codexHistory(rpc, job, version);
     }

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
 
 type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
-type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; changes: string | null };
+type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; changes: string | null };
 export class Store {
   readonly db: DatabaseSync;
   private revision: number;
@@ -67,6 +67,8 @@ export class Store {
     `);
     this.revision = this.db.prepare('SELECT COALESCE(MAX(revision), 0) AS rev FROM messages').get()!.rev as number;
     this.transaction(() => {
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('message_questions') WHERE name='nativeTurn'").get())
+        this.db.exec('ALTER TABLE message_questions ADD COLUMN nativeTurn TEXT');
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='sidebarPosition'").get()) {
         this.db.exec(`
           ALTER TABLE sessions ADD COLUMN sidebarPosition INTEGER NOT NULL DEFAULT 0;
@@ -256,7 +258,7 @@ export class Store {
       if (found < 0) continue;
       matches.add(entry.key);
       this.db.prepare('UPDATE messages SET msgKey=? WHERE id=?').run('remote/' + entry.key, old[found].id);
-      if (entry.questions?.length) this.saveQuestions(old[found].id, entry.questions);
+      if (entry.questions?.length) this.saveQuestions(old[found].id, entry.questions, entry.nativeTurn);
       if (entry.fileChanges) this.saveChanges(old[found].id,entry.fileChanges);
       offset = found + 1;
     }
@@ -299,7 +301,7 @@ export class Store {
       }
       if (existing?.has(entry.key)) { cursor = seq; continue; }
       const messageId = this.entry(id, { ...entry, key: 'remote/' + entry.key });
-      if (entry.questions?.length) this.saveQuestions(messageId, entry.questions);
+      if (entry.questions?.length) this.saveQuestions(messageId, entry.questions, entry.nativeTurn);
       if (entry.fileChanges) this.saveChanges(messageId, entry.fileChanges);
       for (const img of entry.images || []) {
         this.db.prepare('INSERT INTO images VALUES (?,?,?,?,?)')
@@ -335,22 +337,23 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO message_changes VALUES(?,?)').run(messageId, JSON.stringify(files));
   }
 
-  saveQuestions(messageId: number, questions: Question[]) {
+  saveQuestions(messageId: number, questions: Question[], nativeTurn?: string) {
     this.pendingQuestions = undefined;
-    this.db.prepare('INSERT OR REPLACE INTO message_questions VALUES(?,?)').run(messageId, JSON.stringify(questions));
+    this.db.prepare(`INSERT INTO message_questions(messageId,data,nativeTurn) VALUES(?,?,?) ON CONFLICT(messageId)
+      DO UPDATE SET data=excluded.data,nativeTurn=COALESCE(excluded.nativeTurn,nativeTurn)`).run(messageId, JSON.stringify(questions), nativeTurn || null);
   }
 
   restoreQuestions(id: string, items: QuestionHistory[]) {
     return this.transaction(() => {
       let changed = false;
-      const messages = this.db.prepare(`SELECT id,msgKey FROM messages WHERE sessionId=? AND kind='assistant'
-        AND NOT EXISTS (SELECT 1 FROM message_questions WHERE messageId=messages.id)`).all(id) as {id: number; msgKey: string}[];
-      const questions = new Map(items.map(item => [item.itemId, item.questions]));
+      const messages = this.db.prepare(`SELECT m.id,m.msgKey,q.data FROM messages m LEFT JOIN message_questions q ON q.messageId=m.id
+        WHERE m.sessionId=? AND m.kind='assistant' AND q.nativeTurn IS NULL`).all(id) as {id: number; msgKey: string; data: string | null}[];
+      const questions = new Map(items.map(item => [item.itemId, item]));
       for (const row of messages) {
         const key = row.msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
-        const list = key ? questions.get(key) : undefined;
-        if (!list?.length) continue;
-        this.saveQuestions(row.id, list);
+        const item = key ? questions.get(key) : undefined;
+        if (!item?.questions.length || (row.data && !item.nativeTurn)) continue;
+        this.saveQuestions(row.id, item.questions, item.nativeTurn);
         this.db.prepare('UPDATE messages SET revision=? WHERE id=?').run(++this.revision, row.id);
         changed = true;
       }
@@ -360,10 +363,10 @@ export class Store {
 
   history(id: string, after = 0) {
     this.session(id);
-    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
+    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
       LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND revision>? ORDER BY id`).all(id, after) as unknown as MessageRow[];
     const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
-    const messages = rows.map(({msgKey, data, changes, ...fields}): Message => {
+    const messages = rows.map(({msgKey, data, nativeTurn, changes, ...fields}): Message => {
       const m: Message = { ...fields, images: images.all(fields.id) as unknown as SavedImage[] };
       if (changes) m.fileChanges = JSON.parse(changes);
       else if (m.kind === 'tool' && m.label.startsWith('修改文件')) {
@@ -384,13 +387,12 @@ export class Store {
         const native = /^(?:turn-diff|native-turn):(.+)$/u.exec(parts[2] || '');
         if (native) m.originNativeTurn = native[1];
       }
+      if (m.fileChanges) m.itemId = msgKey.match(/\/tool:([^/]+)$/u)?.[1];
       if (m.kind === 'assistant') m.itemId = msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
       if (data) {
         m.questions = JSON.parse(data);
-        const live = /^remote\/([^/]+)\/ai:/.exec(msgKey);
         const imported = /^remote\/history\/([^/]+)\/ai:/.exec(msgKey);
-        if (live) m.originTurn = live[1];
-        if (imported) m.originNativeTurn = imported[1];
+        m.originNativeTurn = nativeTurn || imported?.[1];
       }
       return m;
     });

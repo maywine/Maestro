@@ -10,8 +10,9 @@ import { agentName, directoryPath, messageInput, projectInput, sshTarget } from 
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
 import { liveSessionCommand, sessionCommand } from './commands.ts';
 
-type Mutation = 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
+  expectedNativeTurn?: string;
   turn?: string;
   message?: MessageInput;
   confirmed?: boolean;
@@ -661,7 +662,7 @@ export class Workspace extends EventEmitter {
     }
   }
 
-  send({ id, text, images, confirmed, steerTurn, expectedTurn }: SendInput) {
+  send({ id, text, images, confirmed, steerTurn, expectedTurn, expectedNativeTurn }: SendInput) {
     const message = messageInput({ text, images });
     this.checkWorkingDirectory(id);
     const command = sessionCommand(message.text);
@@ -694,6 +695,7 @@ export class Workspace extends EventEmitter {
     }
     if (steerTurn) {
       if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
+      if (expectedNativeTurn !== undefined) return this.queue('answerQuestion', id, { turn: steerTurn, expectedNativeTurn, message });
       return this.queue('steer', id, { turn: steerTurn, message });
     }
     return this.queue('send', id, { message, confirmed: !!confirmed, preference: this.store.modelPreference(id),
@@ -757,7 +759,10 @@ export class Workspace extends EventEmitter {
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
-            if (op.method === 'agyGoal') {
+            if (op.method === 'answerQuestion') {
+              const result = await optionalHostRequest(rpc.request('answerQuestion', p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再向当前轮次提交回答。'), {remote:true});
+            } else if (op.method === 'agyGoal') {
               const result = await optionalHostRequest(rpc.request('agyGoal', p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用 Antigravity 目标。'), {remote:true});
             } else if (op.method === 'codexCommand') {

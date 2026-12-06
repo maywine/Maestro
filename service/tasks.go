@@ -26,9 +26,10 @@ type message struct {
 }
 
 type params struct {
-	Routine    *routineSpec `json:"routine,omitempty"`
-	Tree       *treeRequest `json:"tree,omitempty"`
-	Preference *struct {
+	ExpectedNativeTurn string       `json:"expectedNativeTurn,omitempty"`
+	Routine            *routineSpec `json:"routine,omitempty"`
+	Tree               *treeRequest `json:"tree,omitempty"`
+	Preference         *struct {
 		Model  string `json:"model"`
 		Effort string `json:"effort,omitempty"`
 	} `json:"preference,omitempty"`
@@ -209,12 +210,7 @@ func (sv *server) mutate(method string, p params) error {
 			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
 		case "send", "agyGoal":
-			fields := strings.Fields(p.Message.Text)
-			if method == "agyGoal" || (s.Agent == "agy" && len(fields) > 0 && fields[0] == "/goal") {
-				next, command, err = applyAgyGoal(tx, &s, p, t)
-			} else {
-				next, err = startSessionMessage(tx, &s, p, t)
-			}
+			next, command, err = dispatchSessionMessage(tx, &s, p, t, method)
 			if err != nil {
 				return err
 			}
@@ -287,7 +283,10 @@ func (sv *server) mutate(method string, p params) error {
 				s.State = "idle"
 			}
 			s.QueuePaused = false
-		case "steer", "promoteQueued", "codexCommand":
+		case "steer", "promoteQueued", "codexCommand", "answerQuestion":
+			if method == "answerQuestion" && (p.ExpectedNativeTurn == "" || p.ExpectedNativeTurn != s.NativeTurn) {
+				return errors.New("原生轮次已变化，请核对当前任务后再提交回答")
+			}
 			if t == nil || s.Agent != "codex" || (method != "codexCommand" && s.NativeTurn == "") || s.Compacting || (s.State != "running" && s.State != "waiting") {
 				return errors.New("此轮已结束或尚不能追加消息")
 			}
@@ -511,11 +510,13 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			}
 			e = entry{Kind: "error", Body: p.Error}
 		default:
-			var out struct{ Note string }
+			var out struct{ Note, GoalStatus string }
 			if err := json.Unmarshal(p.Result, &out); err != nil {
 				return err
 			}
-			if out.Note == "已停止。" {
+			if out.GoalStatus == "active" {
+				s.Outcome = "goalActive"
+			} else if out.Note == "已停止。" || out.GoalStatus == "paused" || out.GoalStatus == "blocked" || out.GoalStatus == "usageLimited" || out.GoalStatus == "budgetLimited" {
 				s.Outcome = "interrupted"
 			}
 			if out.Note != "" {

@@ -185,8 +185,9 @@ func (sv *server) fireRoutine(id, cwd, operation string, now int64) (string, err
 				return err
 			}
 			sessionID = rand.Text()
-			s := session{ID: sessionID, Project: proj, Agent: spec.Agent}
-			next, err = prepareTurn(tx, &s, params{ID: sessionID, Project: proj, Agent: spec.Agent, Operation: rand.Text(), Message: message{Text: spec.Prompt}})
+			s := session{ID: sessionID, Project: proj, Agent: spec.Agent, State: "idle"}
+			p := params{ID: sessionID, Project: proj, Agent: spec.Agent, Operation: rand.Text(), Message: message{Text: spec.Prompt}}
+			next, _, err = dispatchSessionMessage(tx, &s, p, nil, "send")
 			if err != nil {
 				return err
 			}

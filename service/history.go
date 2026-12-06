@@ -23,10 +23,11 @@ func nativeSession(q queryer, p params) (string, error) {
 }
 
 type snapshot struct {
-	CodexStatus   *codexStatus
-	AgyStatus     *agentStatus
-	Entries       []entry
-	Status, Error string
+	CodexStatus               *codexStatus
+	AgyStatus                 *agentStatus
+	Entries                   []entry
+	Status, Error, GoalStatus string
+	Active                    bool
 }
 
 func (sv *server) commandCatalog(ctx context.Context, p params) (json.RawMessage, error) {
@@ -191,7 +192,16 @@ func (sv *server) reconcile(s session) {
 	if s.Native != "" {
 		p := params{ID: s.ID, Project: s.Project, Native: s.Native, Agent: s.Agent}
 		var data json.RawMessage
-		data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", NativeTurn: s.NativeTurn})
+		if s.Agent == "codex" {
+			err = sv.j.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.body') FROM events
+				WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? LIMIT 1`, s.ID, s.Turn+"/user").Scan(&p.Message.Text)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+		}
+		if err == nil {
+			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", NativeTurn: s.NativeTurn})
+		}
 		if err == nil {
 			err = json.Unmarshal(data, &h)
 		}
@@ -215,6 +225,24 @@ func (sv *server) reconcile(s session) {
 				current.State = "idle"
 				current.Outcome = h.Status
 				reason = map[string]string{"completed": "已从原生记录确认本轮完成。", "failed": "原生记录显示本轮失败。", "interrupted": "原生记录显示本轮已停止。"}[h.Status] + h.Error
+			}
+		}
+		if h.GoalStatus != "" {
+			current.State, current.Outcome = "idle", "interrupted"
+			switch {
+			case h.Active || h.GoalStatus == "unknown":
+				current.State, current.Outcome = "unknown", "unknown"
+				reason = "请先核对 Codex 原生目标和正在执行的轮次，再决定是否恢复。" + h.Error
+			case h.GoalStatus == "active":
+				current.Outcome = "goalNeedsResume"
+				reason = "连接已中断，原生目标仍为执行中。发送 /goal resume 继续执行，或发送 /goal pause 暂停目标。"
+			case h.GoalStatus == "complete":
+				current.Outcome = "completed"
+				reason = "已从 Codex 原生目标确认完成。"
+			case h.GoalStatus == "cleared":
+				reason = "Codex 原生目标已清除。"
+			default:
+				reason = "Codex 目标已停止推进。发送 /goal status 查看状态，准备继续时发送 /goal resume。"
 			}
 		}
 		if err := add(tx, current, entry{Kind: "notice", Body: reason}); err != nil {

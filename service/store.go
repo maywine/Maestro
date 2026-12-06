@@ -74,6 +74,7 @@ type session struct {
 	Imported     bool            `json:"imported"`
 }
 type entry struct {
+	NativeTurn  string          `json:"nativeTurn,omitempty"`
 	FileChanges json.RawMessage `json:"fileChanges,omitempty"`
 	Questions   json.RawMessage `json:"questions,omitempty"`
 	Key         string          `json:"key"`

@@ -13,13 +13,12 @@ export async function goalControl(rpc: Pick<Connection, 'request'>, threadId: st
   const params = { threadId, origin: 'user' };
   if (action === 'clear') {
     const { cleared } = await rpc.request('thread/goal/clear', params);
-    return cleared ? '目标已清除。' : goalSummary(null);
+    return {note: cleared ? '目标已清除。' : goalSummary(null), goalStatus: 'cleared'};
   }
-  if (action === 'pause') {
-    const { goal } = await rpc.request('thread/goal/set', { ...params, status: 'paused' });
-    return goalSummary(goal);
-  }
-  return goalSummary((await rpc.request('thread/goal/get', { threadId })).goal);
+  const { goal } = action === 'pause'
+    ? await rpc.request('thread/goal/set', { ...params, status: 'paused' })
+    : await rpc.request('thread/goal/get', { threadId });
+  return {note: goalSummary(goal), goalStatus: goal?.status};
 }
 
 type GoalPlan = { goal: ThreadGoal } | { activate: { objective?: string } };

@@ -17,6 +17,10 @@ export function liveSessionCommand(text: string) {
   return !!command && (command.name === 'fast' || (command.name === 'goal' && ['', 'status', 'pause', 'clear'].includes(command.args)));
 }
 
+export function runsCodexGoal(text: string) {
+  return sessionCommand(text)?.name === 'goal' && !liveSessionCommand(text);
+}
+
 export async function chooseModel(ctx: AgentContext, models: Option[], requested: string, current?: string) {
   if (!models.length) throw new Error('当前 Agent 没有提供可选模型。');
   if (requested) {

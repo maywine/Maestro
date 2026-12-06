@@ -40,9 +40,21 @@ export function editReviewNote(text: string, contextStart: number, key: string, 
 
 type ReportedFile = FileChange & { messageId: number; patchNumber: number };
 export function turnReports(messages: Message[]) {
+  const nativeItems = new Map<string, Message[]>();
+  for (const m of messages) {
+    if (!m.originNativeTurn || !m.itemId || !m.fileChanges) continue;
+    const key = JSON.stringify([m.originTurn, m.itemId]);
+    const items = nativeItems.get(key);
+    if (items) items.push(m);
+    else nativeItems.set(key, [m]);
+  }
   const groups = new Map<string, { time: number; files: ReportedFile[]; snapshot: boolean }>();
   for (const message of messages) {
     if (!message.fileChanges || !message.originTurn) continue;
+    if (!message.originNativeTurn && message.itemId) {
+      const live = nativeItems.get(JSON.stringify([message.originTurn, message.itemId]));
+      if (live?.some(m => JSON.stringify(m.fileChanges) === JSON.stringify(message.fileChanges))) continue;
+    }
     const turn = message.originNativeTurn || message.originTurn;
     const group = groups.get(turn) || { time: message.time, files: [], snapshot: false };
     if (message.label === '本轮累计变更') {

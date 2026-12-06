@@ -123,7 +123,7 @@ async function run(job: Job) {
   steer = null;
   command = undefined;
   await Promise.all(supplements);
-  return { note };
+  return typeof note === 'object' ? note : { note };
 }
 let started = false;
 lines.on('line', (line) => {

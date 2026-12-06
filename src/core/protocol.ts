@@ -269,6 +269,7 @@ export interface RpcResults {
   'thread/settings/update': unknown;
   'config/read': { config: { model?: string; service_tier?: string | null; features?: { fast_mode?: boolean } } };
   agyGoal: boolean;
+  answerQuestion: unknown;
   codexCommand: unknown;
   'account/rateLimits/read': { rateLimits?: RateLimits; rateLimitsByLimitId?: { codex?: RateLimits } };
   'turn/start': { turn: CodexTurn };

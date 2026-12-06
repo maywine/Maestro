@@ -6,9 +6,13 @@ import type { CodexStatus, ImageData } from './types.ts';
 import { unsupported } from './rpc.ts';
 import { readGitBranch } from './ssh.ts';
 import { codexModels } from './models.ts';
-import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, sessionCommand, splitInvocation } from './commands.ts';
+import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, runsCodexGoal, sessionCommand, splitInvocation } from './commands.ts';
 
 const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本次' }];
+
+export function codexToolKey(item: CodexItem, goalTurn?: string) {
+  return (item.type === 'fileChange' && goalTurn ? 'native-turn:' + goalTurn + '/' : '') + 'tool:' + item.id;
+}
 
 export function activity(item: CodexItem): [string, string] | null {
   switch (item.type) {
@@ -110,7 +114,7 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
 export async function runCodex(ctx: AgentContext) {
   let threadId: string, turnId: string, accepting = false;
   const command = sessionCommand(ctx.message.text);
-  const goalRun = command?.name === 'goal' && !liveSessionCommand(ctx.message.text) ? new CodexGoalRun(() => turnId) : undefined;
+  const goalRun = runsCodexGoal(ctx.message.text) ? new CodexGoalRun(() => turnId) : undefined;
   let status: CodexStatus, weeklyRevision = 0;
   const earlyUsage = new Map<string, TokenUsage>();
   function updateStatus(patch: Partial<CodexStatus>) {
@@ -181,12 +185,12 @@ export async function runCodex(ctx: AgentContext) {
       const item = p.item;
       const done = method === 'item/completed';
       if (item.type === 'agentMessage' || item.type === 'plan') {
-        if (done && (item.text || item.questions?.length)) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text || '', questions: item.questions || undefined });
+        if (done && (item.text || item.questions?.length)) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text || '', questions: item.questions || undefined, nativeTurn: item.questions?.length ? p.turnId || turnId : undefined });
         return;
       }
       const desc = activity(item);
       if (!desc) return;
-      const key = goalRun && item.type === 'fileChange' && p.turnId ? 'native-turn:' + p.turnId + '/tool:' + item.id : 'tool:' + item.id;
+      const key = codexToolKey(item, goalRun ? p.turnId : undefined);
       const failed = item.status === 'failed' || item.status === 'declined';
       const status = done ? (failed ? '未完成' : '已结束') : '运行中';
       const output = item.type === 'commandExecution' && !item.aggregatedOutput ? commands.get(key) : '';
@@ -289,7 +293,7 @@ export async function runCodex(ctx: AgentContext) {
     if (live.name === 'fast') return fastCommand(ctx, liveRpc, live.args, {
       id: threadId, model: status.model, tier: status.serviceTier, updated: serviceTier => updateStatus({ serviceTier }),
     });
-    return goalControl(liveRpc, threadId, live.args);
+    return (await goalControl(liveRpc, threadId, live.args)).note;
   });
   if (goalRun && goalPlan) {
     try { return await goalRun.run(ctx, rpc, threadId, goalPlan, listen); }
