@@ -18,7 +18,7 @@ import (
 var serviceVersion = "dev"
 
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
-	if p.Agent == "agy" && (method == "commands" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
+	if p.Agent == "agy" && (method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
 		done := make(chan struct{})
 		for {
 			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
@@ -71,7 +71,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "queuedText":
 		item, err := readQueued(sv.j, p.ID, p.Key)
 		return item.Message.Text, err
-	case "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "codexCommand", "enqueue", "withdraw", "resumeQueue", "acknowledge":
+	case "agyGoal", "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "codexCommand", "enqueue", "withdraw", "resumeQueue", "acknowledge":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}

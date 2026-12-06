@@ -176,7 +176,7 @@ func (sv *server) mutate(method string, p params) error {
 	t := sv.tasks[p.ID]
 	err = sv.j.transact(func(tx *sql.Tx) error {
 		s, err := load(tx, p.ID)
-		if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear") {
+		if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear" || method == "agyGoal") {
 			s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
 		} else if err != nil {
 			return err
@@ -208,24 +208,13 @@ func (sv *server) mutate(method string, p params) error {
 			}
 			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
-		case "send":
-			if active(s.State) || t != nil {
-				return errors.New("请等待本轮结束或先停止生成")
+		case "send", "agyGoal":
+			fields := strings.Fields(p.Message.Text)
+			if method == "agyGoal" || (s.Agent == "agy" && len(fields) > 0 && fields[0] == "/goal") {
+				next, command, err = applyAgyGoal(tx, &s, p, t)
+			} else {
+				next, err = startSessionMessage(tx, &s, p, t)
 			}
-			if (s.State == "unknown" || s.Imported) && !p.Confirmed {
-				return errors.New("请先检查原任务并确认终端已结束本轮")
-			}
-			if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
-				return errors.New("缺少消息")
-			}
-			var count int
-			if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
-				return err
-			}
-			if count > 0 {
-				return errors.New("请先继续或撤回已排队的消息")
-			}
-			next, err = prepareTurn(tx, &s, p)
 			if err != nil {
 				return err
 			}
@@ -281,6 +270,7 @@ func (sv *server) mutate(method string, p params) error {
 				return errors.New("请先检查远端任务")
 			}
 			s.State = "idle"
+			acknowledgeAgyGoal(&s)
 			s.Outcome = "checked"
 			if err := add(tx, &s, entry{Kind: "notice", Body: "已手动核对远端任务。"}); err != nil {
 				return err
@@ -293,6 +283,7 @@ func (sv *server) mutate(method string, p params) error {
 				return errors.New("请先核对远端轮次")
 			}
 			if s.State == "unknown" {
+				acknowledgeAgyGoal(&s)
 				s.State = "idle"
 			}
 			s.QueuePaused = false
@@ -345,10 +336,7 @@ func (sv *server) mutate(method string, p params) error {
 			if p.Key != "" && !slices.ContainsFunc(s.Requests, func(q question) bool { return q.Key == p.Key && q.Picker }) {
 				return errors.New("该选择已结束")
 			}
-			s.QueuePaused = true
-			s.State = "stopping"
-			s.Requests = nil
-			command = control{Type: "stop"}
+			command = stopSession(&s)
 		}
 		if err := recordState(tx, &s); err != nil {
 			return err
@@ -377,6 +365,13 @@ func (sv *server) mutate(method string, p params) error {
 		sv.deliver(t, command)
 	}
 	return nil
+}
+
+func stopSession(s *session) control {
+	s.QueuePaused = true
+	s.State = "stopping"
+	s.Requests = nil
+	return control{Type: "stop"}
 }
 
 func (sv *server) deliver(t *task, c control) {
@@ -463,6 +458,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 		case "started":
 			s.NativeTurn = p.NativeTurn
+			if g := s.AgyGoal; g != nil && g.Turn == j.Turn && (g.Status == "starting" || g.Status == "resuming") {
+				g.Status = "running"
+			}
 		case "question":
 			if s.State != "stopping" {
 				s.Requests = append(s.Requests, p.Question)
@@ -522,6 +520,16 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			}
 			if out.Note != "" {
 				e = entry{Kind: "notice", Body: out.Note}
+			}
+		}
+		if g := s.AgyGoal; g != nil && g.Turn == j.Turn {
+			finishAgyGoal(s, j.Turn)
+			if e.Kind == "notice" && s.Outcome == "interrupted" {
+				if s.AgyGoal == nil {
+					e.Body = "目标已清除。"
+				} else {
+					e.Body = g.summary()
+				}
 			}
 		}
 		s.Requests = nil

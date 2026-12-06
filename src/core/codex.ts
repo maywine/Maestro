@@ -6,7 +6,7 @@ import type { CodexStatus, ImageData } from './types.ts';
 import { unsupported } from './rpc.ts';
 import { readGitBranch } from './ssh.ts';
 import { codexModels } from './models.ts';
-import { chooseInvocation, chooseItem, chooseModel, liveCodexCommand, sessionCommand, splitInvocation } from './commands.ts';
+import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, sessionCommand, splitInvocation } from './commands.ts';
 
 const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本次' }];
 
@@ -110,7 +110,7 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
 export async function runCodex(ctx: AgentContext) {
   let threadId: string, turnId: string, accepting = false;
   const command = sessionCommand(ctx.message.text);
-  const goalRun = command?.name === 'goal' && !liveCodexCommand(ctx.message.text) ? new CodexGoalRun(() => turnId) : undefined;
+  const goalRun = command?.name === 'goal' && !liveSessionCommand(ctx.message.text) ? new CodexGoalRun(() => turnId) : undefined;
   let status: CodexStatus, weeklyRevision = 0;
   const earlyUsage = new Map<string, TokenUsage>();
   function updateStatus(patch: Partial<CodexStatus>) {
@@ -284,7 +284,7 @@ export async function runCodex(ctx: AgentContext) {
   ctx.setCommand(async message => {
     if (startupEvents) await Promise.race([listening.promise, rpc.closed]);
     if (!accepting) throw new Error('当前轮次已结束。');
-    if (!liveCodexCommand(message.text) || message.images.length) throw new Error('请在本轮结束后使用此命令。');
+    if (!liveSessionCommand(message.text) || message.images.length) throw new Error('请在本轮结束后使用此命令。');
     const live = sessionCommand(message.text)!;
     if (live.name === 'fast') return fastCommand(ctx, liveRpc, live.args, {
       id: threadId, model: status.model, tier: status.serviceTier, updated: serviceTier => updateStatus({ serviceTier }),

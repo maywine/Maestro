@@ -222,6 +222,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (agent === 'agy') {
       if (method === 'session/load') update({sessionUpdate: 'usage_update', used: 0, size: 100000});
       const availableCommands = [{ name: 'demo', description: 'Demo' }];
+      if (existsSync(join(cwd, '.goal-available'))) availableCommands.push({ name: 'goal', description: 'Start a goal' });
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
@@ -351,6 +352,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         codex('item/completed',{item});
         codex('turn/diff/updated',{diff:'diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n'+diff});
       }
+    }
+    if (agent === 'agy' && text.startsWith('/goal ')) {
+      appendFileSync(join(cwd, '.agy-goal-prompts'), JSON.stringify({nativeId,text}) + '\n');
+      if (text.includes('等待')) continue;
     }
     if (text === '等待') continue;
     if (agent === 'agy') {

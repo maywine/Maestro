@@ -50,6 +50,7 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
+	AgyGoal      *agyGoal        `json:"agyGoal,omitempty"`
 	ServiceTier  string          `json:"serviceTier,omitempty"`
 	ContextStart int64           `json:"contextStart,omitempty"`
 	ContextTitle string          `json:"contextTitle,omitempty"`

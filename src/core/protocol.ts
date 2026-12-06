@@ -268,6 +268,7 @@ export interface RpcResults {
   'thread/goal/clear': { cleared: boolean };
   'thread/settings/update': unknown;
   'config/read': { config: { model?: string; service_tier?: string | null; features?: { fast_mode?: boolean } } };
+  agyGoal: boolean;
   codexCommand: unknown;
   'account/rateLimits/read': { rateLimits?: RateLimits; rateLimitsByLimitId?: { codex?: RateLimits } };
   'turn/start': { turn: CodexTurn };

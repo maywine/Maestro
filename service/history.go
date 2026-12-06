@@ -169,6 +169,7 @@ func (sv *server) recoverTasks() error {
 	for _, s := range lost {
 		err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
 			current.State = "recovering"
+			finishAgyGoal(current, s.Turn)
 			for _, q := range current.Requests {
 				if err := add(tx, current, entry{Kind: "notice", Body: "服务重启前的待处理请求：" + q.Title + "\n" + q.Details}); err != nil {
 					return err

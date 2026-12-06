@@ -1,3 +1,4 @@
+import type { Agent } from './types.ts';
 import type { AgentContext } from './protocol.ts';
 import type { Command, Option } from './types.ts';
 export function sessionCommand(text: string) {
@@ -6,12 +7,12 @@ export function sessionCommand(text: string) {
   return match && { name: match[1], args: match[2] || '' };
 }
 
-export function isCodexModeCommand(text: string) {
+export function isModeCommand(agent: Agent, text: string) {
   const command = sessionCommand(text.trim());
-  return command?.name === 'goal' || command?.name === 'fast';
+  return command?.name === 'goal' || (agent === 'codex' && command?.name === 'fast');
 }
 
-export function liveCodexCommand(text: string) {
+export function liveSessionCommand(text: string) {
   const command = sessionCommand(text.trim());
   return !!command && (command.name === 'fast' || (command.name === 'goal' && ['', 'status', 'pause', 'clear'].includes(command.args)));
 }

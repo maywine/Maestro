@@ -5,7 +5,7 @@ import type { DraftImage } from './sessionDraft.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
-import { isCodexModeCommand, liveCodexCommand } from '../core/commands.ts';
+import { isModeCommand, liveSessionCommand } from '../core/commands.ts';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
@@ -223,8 +223,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const showModels = draft.text.trim() === '/model' && !draft.images.length && !recalling;
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
-  const modeCommand = agent === 'codex' && isCodexModeCommand(draft.text);
-  const liveCommand = modeCommand && liveCodexCommand(draft.text) && !session.compacting && ['running','waiting'].includes(state);
+  const modeCommand = isModeCommand(agent, draft.text);
+  const liveCommand = modeCommand && liveSessionCommand(draft.text) && !session.compacting && ['running','waiting'].includes(state);
   const canDeliver = !unavailable && (canSteer || (canSend && !active));
   const canClear = canSend && state === 'idle' && !session.queue?.length;
   const readyToSend = !!savedDraft && (clearCommand ? canClear : modeCommand && active ? liveCommand && !unavailable : canDeliver) && !sending && !uploading;
@@ -370,7 +370,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     const sent = draft;
     try {
       if (next) await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))});
-      else await api.send({ id, confirmed, ...(clearCommand ? { expectedTurn: session.turn || '' } : {}), steerTurn: (liveCommand || canSteer) && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
+      else await api.send({ id, confirmed, ...(clearCommand || (agent === 'agy' && modeCommand) ? { expectedTurn: session.turn || '' } : {}), steerTurn: (liveCommand || canSteer) && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
       setConfirmed(false);
       change(old => old === sent ? emptyDraft : old);
       stick.current = true;

@@ -52,6 +52,29 @@ func readQueued(db queryer, id, key string) (params, error) {
 	return item, err
 }
 
+func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error) {
+	if active(s.State) || t != nil {
+		return job{}, errors.New("请等待本轮结束或先停止生成")
+	}
+	if (s.State == "unknown" || s.Imported) && !p.Confirmed {
+		return job{}, errors.New("请先检查原任务并确认终端已结束本轮")
+	}
+	if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
+		return job{}, errors.New("缺少消息")
+	}
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
+		return job{}, err
+	}
+	if count > 0 {
+		return job{}, errors.New("请先继续或撤回已排队的消息")
+	}
+	if s.State == "unknown" && p.Confirmed {
+		acknowledgeAgyGoal(s)
+	}
+	return prepareTurn(tx, s, p)
+}
+
 func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	s.Project = p.Project
 	s.Turn = p.Operation

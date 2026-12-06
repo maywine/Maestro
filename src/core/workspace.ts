@@ -8,9 +8,9 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
-import { liveCodexCommand, sessionCommand } from './commands.ts';
+import { liveSessionCommand, sessionCommand } from './commands.ts';
 
-type Mutation = 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
   turn?: string;
   message?: MessageInput;
@@ -665,9 +665,15 @@ export class Workspace extends EventEmitter {
     const message = messageInput({ text, images });
     this.checkWorkingDirectory(id);
     const command = sessionCommand(message.text);
-    if (this.store.session(id).agent === 'codex' && (command?.name === 'goal' || command?.name === 'fast')) {
+    const agent = this.store.session(id).agent;
+    if (command?.name === 'goal' || (agent === 'codex' && command?.name === 'fast')) {
       if (message.images.length) throw new Error('请先移除图片，再使用会话命令。');
-      if (steerTurn && liveCodexCommand(message.text)) return this.queue('codexCommand', id, { turn: steerTurn, message });
+      if (agent === 'agy') {
+        const turn = steerTurn ?? expectedTurn;
+        return this.queue('agyGoal', id, {message, confirmed: !!confirmed, preference: this.store.modelPreference(id),
+          ...(turn !== undefined ? {turn} : {})});
+      }
+      if (steerTurn && liveSessionCommand(message.text)) return this.queue('codexCommand', id, { turn: steerTurn, message });
     }
     if (!command && !steerTurn) {
       const review = this.store.db.prepare('SELECT url,base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
@@ -751,7 +757,10 @@ export class Workspace extends EventEmitter {
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
-            if (op.method === 'codexCommand') {
+            if (op.method === 'agyGoal') {
+              const result = await optionalHostRequest(rpc.request('agyGoal', p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用 Antigravity 目标。'), {remote:true});
+            } else if (op.method === 'codexCommand') {
               const result = await optionalHostRequest(rpc.request(op.method, p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用运行中的会话命令。'), {remote:true});
             } else if (op.method === 'clear') {
