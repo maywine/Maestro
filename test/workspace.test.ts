@@ -710,6 +710,7 @@ test('离线删除隔离在途同步，保留未获回执的消息', async t => 
   await began.promise;
   db.db.prepare('INSERT INTO outbox VALUES(?,?,?)').run(id, 'send', '{}');
   assert.throws(() => w.deleteSession(id), /操作回执/);
+  assert.throws(() => w.deleteProject(projectId), /操作回执/);
   db.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
   w.deleteSession(id);
   sync.reject(Error('SSH 已断开'));
@@ -717,6 +718,57 @@ test('离线删除隔离在途同步，保留未获回执的消息', async t => 
   assert.deepEqual(w.index().sessions, []);
   assert.equal(w.offline.has(id), false);
   assert.equal(w.nextSync.has(id), false);
+});
+
+test('删除项目只清除该项目的本机数据，可重新打开开发机上的历史', async t => {
+  const h = await setup(t);
+  const other = h.w.addProject({...h.project, name: '共用目录的项目'});
+  const kept = h.w.createSession({projectId: other, agent: 'codex'});
+  const source = h.w.createSession({projectId: h.id, agent: 'codex', title: '审阅'});
+  const handoff = h.w.createHandoff(source, '交接草稿');
+  h.w.saveAction(h.id, {id: '', name: '检查', command: 'pwd'});
+  h.w.saveAction(other, {id: '', name: '保留', command: 'pwd'});
+  await h.w.send({id: source, text: '异步选择', images: [png]});
+  const running = await h.matches(source, (s, messages) => messages.some(m => m.questions?.length) && s);
+  const attachment = h.w.store.history(source).messages.flatMap(m => m.images)[0];
+  assert.throws(() => h.w.deleteProject(h.id), /审阅.*结束当前轮次/);
+  await h.w.enqueue({id: source, text: '稍后处理', expectedTurn: running.turn});
+  const queued = await h.matches(source, s => s.queue?.[0]);
+  assert.throws(() => h.w.deleteProject(h.id), /队列/);
+  assert.equal(h.w.handoffDraft(handoff), '交接草稿');
+  assert.deepEqual(h.w.index().deletedDrafts, []);
+  await h.w.withdraw(source, queued.id);
+  await h.w.stop(source);
+  await h.matches(source, s => s.state === 'idle');
+  for (const id of [source, kept]) {
+    await h.w.refreshModels(id);
+    await h.w.refreshCommands(id);
+  }
+  await h.w.refreshCommands(handoff);
+  h.w.deleteProject(h.id);
+  h.w.deleteProject(h.id);
+  await h.detach(); h.attach();
+  const index = h.w.index();
+  assert.deepEqual(index.projects.map(p => p.id), [other]);
+  assert.deepEqual(index.sessions.map(s => s.id), [kept]);
+  assert.deepEqual(index.deletedDrafts, [source, handoff].sort());
+  assert.deepEqual(index.inbox, []);
+  assert.throws(() => h.w.store.image(attachment.id), /图片不存在/);
+  assert.deepEqual(h.w.projectActions(h.id), []);
+  assert.equal(h.w.projectActions(other)[0].name, '保留');
+  for (const table of ['command_catalogs', 'model_catalogs']) {
+    const scopes = h.w.store.db.prepare('SELECT scope FROM ' + table).all();
+    assert.deepEqual(scopes.map(row => JSON.parse(String(row.scope))[0]), [other]);
+  }
+  assert.deepEqual(h.w.store.db.prepare('PRAGMA foreign_key_check').all(), []);
+  h.w.deleteProject(other);
+  const empty = h.w.addProject(h.project);
+  h.w.deleteProject(empty);
+  assert.deepEqual(h.w.index().projects, []);
+  assert.deepEqual(h.w.index().hosts, [h.project.target]);
+  const projectId = h.w.addProject(h.project);
+  const restored = await h.w.openHistory({projectId, agent: 'codex', nativeId: running.nativeId!});
+  assert.ok(h.w.store.history(restored.id).messages.some(m => m.questions?.length));
 });
 
 for (const agent of ['codex', 'agy'] as const) {
@@ -853,7 +905,9 @@ test('工作树与项目历史隔离，清空、重新打开、删除本机会�
   git('add','.');
   git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','base');
   const operation=randomUUID(), spec={projectId:h.id,agent:'codex' as const,operation};
-  const id=await h.w.createTreeSession(spec);
+  const creation = h.w.createTreeSession(spec);
+  assert.throws(() => h.w.deleteProject(h.id), /工作树创建/);
+  const id=await creation;
   assert.equal(await h.w.createTreeSession(spec),id);
   const tree=h.w.store.tree(id)!;
   assert.notEqual(tree.cwd,h.project.cwd);
@@ -878,6 +932,10 @@ test('工作树与项目历史隔离，清空、重新打开、删除本机会�
   assert.ok((await h.w.listHistory({projectId:h.id,agent:'codex',treeId:operation})).sessions.some(s=>s.nativeId===nativeId));
   const restored=await h.w.openHistory({projectId:h.id,agent:'codex',nativeId,treeId:operation});
   assert.equal(h.w.store.tree(restored.id)?.cwd,tree.cwd);
+  h.w.deleteProject(h.id);
+  assert.deepEqual(h.w.index().worktrees, []);
+  assert.equal(readFileSync(join(tree.cwd,fileName),'utf8'),'local\n');
+  assert.ok(git('worktree','list','--porcelain').toString().includes('worktree ' + tree.cwd));
 });
 
 test('跨项目待处理列表区分技能、授权及异步回答，过期选择不能停止新任务',async t=>{
@@ -1096,4 +1154,68 @@ test('项目任务在桌面离线时定时运行，合并重复触发并跳过�
   assert.equal((await h.w.routineList(h.id))[0].next,0);
   await h.w.routineDelete(h.id,task.id);
   assert.deepEqual(await h.w.routineList(h.id),[]);
+});
+
+test('Codex 目标按原生会话保存，支持运行中查询、暂停、继续多轮和清除', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const send = (text: string) => h.w.send({ id, text });
+  assert.throws(() => h.w.send({id, text:'/goal 测试', images:[png]}), /移除图片/);
+  await send('/goal');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '此会话没有目标。');
+  assert.equal(h.w.store.session(id).nativeId, null);
+  await send('/goal 可暂停');
+  const active = await h.matches(id, s => s.nativeTurn && s.state === 'running' && s);
+  await h.w.send({id, text:'/goal', steerTurn: active.turn});
+  await h.w.send({id, text:'/goal pause', steerTurn: active.turn});
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停'));
+  await h.detach(); h.attach();
+  await send('/goal edit 继续验证');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停 · 继续验证'));
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成') && ms.some(m => m.body === '目标步骤 2'));
+  await send('/goal clear');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '目标已清除。');
+  assert.equal(h.w.store.session(id).nativeId, active.nativeId);
+  await send('/goal');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '此会话没有目标。');
+});
+
+test('Codex 快速模式按会话切换并在重连后作用于原生轮次', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  async function command(text: string, result: string) {
+    await h.w.send({id, text});
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes(result));
+  }
+  await command('/fast status', '快速模式已关闭');
+  await command('/fast', '快速模式已开启');
+  assert.equal(h.w.store.session(id).nativeId, null);
+  await h.detach(); await h.stopService(); await h.start(); h.attach();
+  await command('check tier priority', '首轮完成');
+  await command('/fast status', '快速模式已开启');
+  await h.w.send({id, text:'等待'});
+  const running = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
+  await h.w.send({id, text:'/fast off', steerTurn:running.turn});
+  await h.w.stop(id, running.turn);
+  await h.matches(id, s => s.state === 'idle');
+  await command('check tier default', '续聊完成');
+  await command('/fast invalid', '用法为 /fast');
+  await h.w.refreshModels(id);
+  h.w.selectModel({ id, model: 'second-model', effort: 'low' });
+  await command('/fast on', '不支持快速模式');
+  await command('/fast status', '不支持快速模式');
+});
+
+
+test('停止 Codex 目标会暂停原生目标和排队消息', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.send({ id, text: '/goal 可暂停' });
+  const running = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
+  await h.w.enqueue({id, text:'稍后再执行', expectedTurn:running.turn});
+  await h.w.stop(id, running.turn);
+  await h.matches(id, s => s.state === 'idle' && s.outcome === 'interrupted' && s.queuePaused && s.queue?.length === 1);
+  const native = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + running.nativeId + '.json'), 'utf8'));
+  assert.equal(native.goal.status, 'paused');
 });

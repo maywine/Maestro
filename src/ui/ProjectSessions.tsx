@@ -69,7 +69,8 @@ export function ProjectSessions({ sessions, currentId, select, remove, add, hist
           setDragged(session.id);
         }}
         onDragEnd={endDrag} onClick={() => select(session)}>
-        <AgentIcon agent={session.agent} size={15}/><span><b>{session.title}</b><small>{agents[session.agent]} · {sessionStatus(session)}</small></span>
+        <AgentIcon agent={session.agent} size={16}/>
+        <span><b>{session.title}</b><small>{agents[session.agent]} · <span data-state={session.offline ? 'offline' : session.state}>{sessionStatus(session)}</span></small></span>
       </button>
       {arranging && movable ? <>
         <button className="icon move-session" disabled={index === 0} aria-label={'上移会话 · ' + session.title}

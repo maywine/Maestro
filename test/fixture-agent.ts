@@ -1,4 +1,4 @@
-import type { CodexTurn } from '../src/core/protocol.ts';
+import type { CodexTurn, ThreadGoal } from '../src/core/protocol.ts';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
@@ -26,10 +26,11 @@ const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id 
 const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
 let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
 let timer: NodeJS.Timeout | undefined;
-let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string};
+let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; goal?: ThreadGoal};
 type InputBlock = {type: string; text?: string; url?: string; data?: string; mimeType?: string; name?: string; path?: string};
 let model = 'fixture-model';
 let effort = 'medium';
+let serviceTier: string | null = null;
 const configOptions = () => [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
   options: ['fixture-model', 'second-model'].map(value => ({ value, name: value })) },
   { id: 'thinking', type: 'select', category: 'thought_level', currentValue: effort,
@@ -133,8 +134,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'model/list') {
     if (!p.cursor) appendFileSync(join(cwd, '.catalog-reads'), 'codex\n');
     reply({ data: [{ model: p.cursor ? 'second-model' : model, displayName: p.cursor ? 'Second' : 'First',
-      supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
+      isDefault: !p.cursor, serviceTiers: p.cursor ? [] : [{id:'priority', name:'Fast'}], supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
       defaultReasoningEffort: p.cursor ? 'low' : null }], nextCursor: p.cursor ? null : 'next' });
+  } else if (method === 'config/read') {
+    reply({config: {model: 'fixture-model'}});
+  } else if (method === 'thread/settings/update') {
+    if (p.threadId !== nativeId) { error('wrong thread settings'); continue; }
+    serviceTier = p.serviceTier;
+    reply({});
   } else if (method === 'skills/list') {
     reply({ data: [{ cwd, skills: [{ name: 'demo', enabled: true, path: join(cwd, 'SKILL.md') }, { name: 'hidden', enabled: false, path: '/disabled' }] }] });
   } else if (method === 'session/set_config_option') {
@@ -187,10 +194,46 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
+    serviceTier = p.serviceTier ?? null;
     model = p.model ?? model;
     effort = p.config?.model_reasoning_effort ?? effort;
-    reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, reasoningEffort: 'medium',
+    reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
       thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
+  } else if (method?.startsWith('thread/goal/')) {
+    if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
+    if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
+    if (method === 'thread/goal/get') { reply({ goal: history.goal ?? null }); continue; }
+    if (p.origin !== 'user') { error('missing user origin'); continue; }
+    if (method === 'thread/goal/clear') {
+      const cleared = !!history.goal;
+      delete history.goal;
+      persist(); reply({cleared}); codex('thread/goal/cleared', {});
+      continue;
+    }
+    const objective = p.objective ?? history.goal?.objective;
+    if (!objective) { error('no current goal'); continue; }
+    history.goal = { objective, status: p.status, tokensUsed: 10, tokenBudget: null };
+    persist(); reply({ goal: history.goal }); codex('thread/goal/updated', { goal: history.goal });
+    if (p.status === 'active') {
+      const run = (step: number) => {
+        turn = randomUUID();
+        text = objective;
+        history.turns.push({ id: turn, status: 'inProgress', items: [] });
+        codex('turn/started', { turn: { id: turn } });
+        timer = setTimeout(() => {
+          codex('item/completed', { item: { type: 'agentMessage', id: 'goal-' + turn, text: '目标步骤 ' + step } });
+          history.turns.at(-1)!.status = 'completed';
+          codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+          if (history.goal?.status === 'active') {
+            if (step === 1) { run(2); return; }
+            history.goal.status = 'complete';
+            codex('thread/goal/updated', { goal: history.goal });
+          }
+          persist();
+        }, objective === '可暂停' && step === 1 ? 1400 : 60);
+      };
+      run(1);
+    }
   } else if (method === 'thread/compact/start') {
     if (nativeId !== p.threadId || !resumed) { error('wrong thread for compact'); continue; }
     turn = randomUUID();
@@ -211,6 +254,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
+    if (text.startsWith('check tier ') && serviceTier !== text.slice(11)) { error('incorrect native service tier'); continue; }
     if (text === 'check parameters' && (model !== 'second-model' || effort !== 'high' || (agent === 'codex' && p.effort !== 'high'))) {
       error('incorrect native model or reasoning effort'); continue;
     }

@@ -1,20 +1,23 @@
 import type { Rpc } from './rpc.ts';
 import type { Model } from './types.ts';
 import type { AgyModel } from './protocol.ts';
-export async function codexModels(rpc: Rpc): Promise<Model[]> {
+export async function codexModelCatalog(rpc: Rpc) {
   const models = [], seen = new Set();
   let cursor: string | undefined;
   do {
     const page = await rpc.request('model/list', { cursor, limit: 100 });
-    for (const m of page.data) if (!m.hidden && m.model) {
-      models.push({ id: m.model, label: m.displayName || m.model, isDefault: m.isDefault,
-        defaultEffort: m.defaultReasoningEffort, efforts: (m.supportedReasoningEfforts || []).map(e => e.reasoningEffort) });
-    }
+    models.push(...page.data.filter(m => !m.hidden && m.model));
     cursor = page.nextCursor;
     if (cursor && seen.has(cursor)) throw new Error('模型列表返回了重复的分页游标。');
     seen.add(cursor);
   } while (cursor);
   return models;
+}
+
+export async function codexModels(rpc: Rpc): Promise<Model[]> {
+  const catalog = await codexModelCatalog(rpc);
+  return catalog.map(m => ({ id: m.model, label: m.displayName || m.model, isDefault: m.isDefault,
+    defaultEffort: m.defaultReasoningEffort, efforts: (m.supportedReasoningEfforts || []).map(e => e.reasoningEffort) }));
 }
 
 export function agyModels(rows: AgyModel[]): Model[] {

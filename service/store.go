@@ -43,12 +43,14 @@ type agentStatus struct {
 }
 type codexStatus struct {
 	agentStatus
-	Weekly *struct {
+	ServiceTier string `json:"serviceTier,omitempty"`
+	Weekly      *struct {
 		Remaining float64 `json:"remaining"`
 		ResetsAt  int64   `json:"resetsAt,omitempty"`
 	} `json:"weekly,omitempty"`
 }
 type session struct {
+	ServiceTier  string          `json:"serviceTier,omitempty"`
 	ContextStart int64           `json:"contextStart,omitempty"`
 	ContextTitle string          `json:"contextTitle,omitempty"`
 	QueuePaused  bool            `json:"queuePaused,omitempty"`

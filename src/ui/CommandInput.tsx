@@ -13,6 +13,10 @@ const common: Suggestion[] = [
   { name: 'clear', description: '清空聊天视图并重置当前上下文', insert: '/clear' },
   { name: 'help', description: '查看命令帮助', insert: '/help' },
 ];
+const codexControls: Suggestion[] = [
+  { name: 'goal', description: '查看目标，输入目标文字，或使用 pause、resume、clear', insert: '/goal' },
+  { name: 'fast', description: '切换快速模式，或使用 on、off、status', insert: '/fast' },
+];
 const token = /^\/[\p{L}\p{N}_.:-]*$/u;
 const skill = /^\/skills? ([\p{L}\p{N}_.:-]*)$/u;
 
@@ -21,6 +25,7 @@ function suggestions(agent: Agent, text: string, commands: Command[], active: bo
   const query = (sub ? sub[1] : text.slice(1)).toLowerCase();
   const options = sub ? [] : common.filter(c => (!active || c.name === 'model') &&
     (c.name !== 'compact' || agent === 'codex' || commands.some(cmd => cmd.name === 'compact')));
+  if (!sub && agent === 'codex') options.push(...codexControls);
   const seen = new Set();
   if (!active) {
     for (const { name, description } of commands) {

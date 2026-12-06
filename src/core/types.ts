@@ -69,6 +69,7 @@ export interface AgentStatus {
 }
 export interface QuotaBucket { group: string; window: string; remaining: number; resetsAt?: string }
 export interface CodexStatus extends AgentStatus {
+  serviceTier?: string;
   weekly?: { remaining: number; resetsAt?: number };
 }
 export interface StoredSession {

@@ -3,6 +3,7 @@ import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
 import type { RequestTarget } from '../desktop/api.ts';
 import type { Session } from '../core/types.ts';
+import type { ReactNode } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
@@ -29,20 +30,24 @@ function Rename({ session, close }: {session: Session; close: () => void}) {
     <footer className="form-actions end"><button className="btn primary">保存</button></footer>
   </form></Dialog>;
 }
-function DeleteSession({ session, close }: {session: Session; close: () => void}) {
+function ConfirmDelete({ title, action, blocked, remove, close, children }: {
+  title: string; action: string; blocked?: string; remove: () => Promise<void>; close: () => void; children: ReactNode;
+}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  async function remove() {
-    if (busy || session.deletionBlock) return;
+  const cancel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { cancel.current?.focus(); }, []);
+  async function confirm() {
+    if (busy || blocked) return;
     setBusy(true); setError('');
-    try { await api.deleteSession(session.id); }
+    try { await remove(); }
     catch (err) { setError(explain(err)); setBusy(false); }
   }
-  return <Dialog title={'删除「' + session.title + '」？'} close={() => { if (!busy) close(); }}>
-    <p>这会清除本机保存的消息、截图和草稿。开发机上的原生会话历史会保留。</p>
-    <ErrorLine>{session.deletionBlock || error}</ErrorLine>
+  return <Dialog title={title} close={() => { if (!busy) close(); }}>
+    {children}
+    <ErrorLine>{blocked || error}</ErrorLine>
     <footer className="form-actions end">
-      <button className="btn" autoFocus disabled={busy} onClick={close}>取消</button>
-      <button className="btn danger" disabled={busy || !!session.deletionBlock} onClick={remove}>{busy ? '正在删除…' : '删除会话'}</button>
+      <button ref={cancel} className="btn" disabled={busy} onClick={close}>取消</button>
+      <button className="btn danger" disabled={busy || !!blocked} onClick={confirm}>{busy ? '正在删除…' : action}</button>
     </footer>
   </Dialog>;
 }
@@ -75,11 +80,15 @@ function App() {
   const [focus,setFocus] = useState<{id:string;anchor:string; token:number}>();
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleteTarget = sessions.find(s => s.id === deleteId);
+  const [deleteProjectId, setDeleteProjectId] = useState<string | null>(null);
+  const projectToDelete = projects.find(p => p.id === deleteProjectId);
+  const blockedSession = projectSessions.find(s => s.deletionBlock);
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const [sidebar, setSidebar] = useState(!narrowWindow.matches);
   const nav = useRef<HTMLElement>(null), toggle = useRef<HTMLButtonElement>(null);
   const drawer = narrow && sidebar;
   const setupRef = useRef<HTMLElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const running = sessions.filter(s => !s.offline && ['connecting','running','waiting','stopping','recovering'].includes(s.state)).length;
   useEffect(() => {
     function resize(event: MediaQueryListEvent) { setNarrow(event.matches); setSidebar(!event.matches); }
@@ -99,6 +108,12 @@ function App() {
     }
     (nav.current?.querySelector<HTMLElement>('.session-link[aria-current="true"]') || nav.current?.querySelector<HTMLElement>('.new-session'))?.focus();
   }, [deleteId, deleteTarget, drawer, projectSessions.length]);
+  useEffect(() => {
+    if (!deleteProjectId || projectToDelete) return;
+    setDeleteProjectId(null);
+    setModal('');
+    (settingsButton.current || setupRef.current?.querySelector<HTMLElement>('.setup-page select'))?.focus();
+  }, [deleteProjectId, projectToDelete]);
   function closeDrawer() {
     setSidebar(false);
     requestAnimationFrame(() => toggle.current?.focus());
@@ -119,6 +134,7 @@ function App() {
   openRequest.current = target => {
     setModal('');
     setDeleteId(null);
+    setDeleteProjectId(null);
     select(target.projectId,target.sessionId);
     setFocus({id:target.sessionId,anchor:target.anchor,token:Date.now()});
   };
@@ -161,12 +177,12 @@ function App() {
       aria-modal={drawer || undefined} onKeyDown={drawer ? drawerKeys : undefined} inert={!sidebar}>
       <Brand close={drawer ? closeDrawer : null}/>
       <div className="side-scroll">
-        <div className="workspace-actions"><button className="btn small" onClick={()=>setModal('inbox')}>待处理 {pendingCount}</button>
+        <div className="workspace-actions"><button className="btn small" onClick={()=>setModal('inbox')}>待处理 <span className={'inbox-count' + (pendingCount ? ' pending' : '')}>{pendingCount}</span></button>
         <button className="btn small" onClick={()=>setModal('hosts')}>开发机管理</button></div>
         <section className="nav-group"><header><span>项目</span><button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button></header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
           {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/>{host}</button>
-          {projects.filter(p=>p.target===host).map(p => <button key={p.id} className={'project-link ' + (project?.id === p.id ? 'selected' : '')} onClick={() => select(p.id, null)} aria-current={project?.id === p.id ? 'true' : undefined}>
+          {projects.filter(p=>p.target===host).map(p => <button key={p.id} title={p.name} className={'project-link ' + (project?.id === p.id ? 'selected' : '')} onClick={() => select(p.id, null)} aria-current={project?.id === p.id ? 'true' : undefined}>
             <FolderGit2 size={17}/><span>{p.name}</span>{sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting') ? <small className="nav-wait">等待确认</small> : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
           </button>)}</div>)}
         </section>
@@ -182,7 +198,7 @@ function App() {
         <span className="top-info">{project ? <Server size={14}/> : <HardDrive size={14}/>}<code>{project?.target || '本机'}</code></span>
         <span className="sr-only" role="status">{!sidebar && pendingCount > 0 ? '有 ' + pendingCount + ' 项待处理' : ''}</span>
         {!sidebar && pendingCount > 0 && <button className="btn small pending-inbox" onClick={() => setModal('inbox')}>待处理 {pendingCount}</button>}
-        {project && <button className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
+        {project && <button ref={settingsButton} className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
         {!sidebar && session && <button className="btn small" onClick={addSession}><Plus size={14}/>新建会话</button>}
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
@@ -202,14 +218,34 @@ function App() {
     </Dialog>}
     {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
-    {modal === 'settings' && project && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
+    {modal === 'settings' && project && (!deleteProjectId || projectToDelete?.id === project.id) && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
       <div className="tool-buttons"><button className="btn" onClick={() => setModal('trees')}>项目工作树</button>
-      <button className="btn" onClick={() => setModal('routines')}>项目任务</button></div></Dialog>}
+      <button className="btn" onClick={() => setModal('routines')}>项目任务</button></div>
+      <footer className="form-actions"><button className="btn danger" onClick={() => setDeleteProjectId(project.id)}>删除项目…</button></footer></Dialog>}
+    {modal === 'settings' && projectToDelete && projectToDelete.id === project?.id && <ConfirmDelete
+      title={'删除项目「' + projectToDelete.name + '」？'} action="删除项目"
+      blocked={blockedSession && '请先处理会话「' + blockedSession.title + '」。' + blockedSession.deletionBlock}
+      close={() => setDeleteProjectId(null)} remove={async () => {
+        await api.deleteProject(projectToDelete.id);
+        try {
+          localStorage.removeItem('maestro.probe.' + projectToDelete.id);
+          for (const key of Object.keys(localStorage)) {
+            if (key.startsWith('maestro.routineRun.' + projectToDelete.id + '.')) localStorage.removeItem(key);
+          }
+        } catch {}
+      }}>
+      <p className="remote-path"><code>{projectToDelete.target}</code><ChevronRight size={13}/><code>{projectToDelete.cwd}</code></p>
+      <p>将从本机删除项目设置和项目命令。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
+      <p>开发机保留项目文件、Git 工作树和原生会话历史。已启用的定时任务会继续运行。</p>
+    </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
       sessions={projectSessions} open={sessionCreated} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
-    {deleteTarget && <DeleteSession key={deleteId} session={deleteTarget} close={() => setDeleteId(null)}/>}
+    {deleteTarget && <ConfirmDelete key={deleteId} title={'删除「' + deleteTarget.title + '」？'} action="删除会话"
+      blocked={deleteTarget.deletionBlock} close={() => setDeleteId(null)} remove={() => api.deleteSession(deleteTarget.id)}>
+      <p>这会清除本机保存的消息、截图和草稿。开发机上的原生会话历史会保留。</p>
+    </ConfirmDelete>}
     {modal === 'rename' && session && <Rename session={session} close={close}/>}
   </div>;
 }

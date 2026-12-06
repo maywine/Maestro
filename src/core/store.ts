@@ -190,13 +190,29 @@ export class Store {
   }
 
   deleteSession(id: string) {
-    this.transaction(() => {
-      this.clearMessages(id);
-      this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
-      this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
-      this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
-      this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
-      this.db.prepare('INSERT OR IGNORE INTO deleted_session_drafts VALUES(?)').run(id);
+    this.transaction(() => this.removeSessionData(id));
+  }
+
+  private removeSessionData(id: string) {
+    this.clearMessages(id);
+    this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
+    this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
+    this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
+    this.db.prepare('DELETE FROM sessions WHERE id=?').run(id);
+    this.db.prepare('INSERT OR IGNORE INTO deleted_session_drafts VALUES(?)').run(id);
+  }
+
+  deleteProject(id: string, checkSession: (sessionId: string, title: string) => void) {
+    return this.transaction(() => {
+      const sessions = this.db.prepare('SELECT id,title FROM sessions WHERE projectId=?').all(id) as {id: string; title: string}[];
+      for (const session of sessions) checkSession(session.id, session.title);
+      for (const session of sessions) this.removeSessionData(session.id);
+      this.db.prepare("DELETE FROM model_catalogs WHERE json_extract(scope,'$[0]')=?").run(id);
+      this.db.prepare("DELETE FROM command_catalogs WHERE json_extract(scope,'$[0]')=?").run(id);
+      this.db.prepare('DELETE FROM tree_lifecycle WHERE tree IN (SELECT id FROM worktrees WHERE projectId=?)').run(id);
+      this.db.prepare('DELETE FROM worktrees WHERE projectId=?').run(id);
+      this.db.prepare('DELETE FROM projects WHERE id=?').run(id);
+      return sessions.map(session => session.id);
     });
   }
 

@@ -6,6 +6,16 @@ export function sessionCommand(text: string) {
   return match && { name: match[1], args: match[2] || '' };
 }
 
+export function isCodexModeCommand(text: string) {
+  const command = sessionCommand(text.trim());
+  return command?.name === 'goal' || command?.name === 'fast';
+}
+
+export function liveCodexCommand(text: string) {
+  const command = sessionCommand(text.trim());
+  return !!command && (command.name === 'fast' || (command.name === 'goal' && ['', 'status', 'pause', 'clear'].includes(command.args)));
+}
+
 export async function chooseModel(ctx: AgentContext, models: Option[], requested: string, current?: string) {
   if (!models.length) throw new Error('当前 Agent 没有提供可选模型。');
   if (requested) {

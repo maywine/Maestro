@@ -47,6 +47,7 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	ServiceTier string `json:"serviceTier,omitempty"`
 	params
 	BusyDirectories []string     `json:"busyDirectories,omitempty"`
 	Effort          string       `json:"effort,omitempty"`
@@ -58,6 +59,8 @@ type job struct {
 	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
+	Note        string          `json:"note,omitempty"`
+	ServiceTier string          `json:"serviceTier,omitempty"`
 	Key         string          `json:"key"`
 	Model       string          `json:"model,omitempty"`
 	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
@@ -203,7 +206,7 @@ func (sv *server) mutate(method string, p params) error {
 			if waiting {
 				return errors.New("请先处理排队消息，再重置上下文")
 			}
-			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort,
+			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
 		case "send":
 			if active(s.State) || t != nil {
@@ -293,8 +296,8 @@ func (sv *server) mutate(method string, p params) error {
 				s.State = "idle"
 			}
 			s.QueuePaused = false
-		case "steer", "promoteQueued":
-			if t == nil || s.Agent != "codex" || s.NativeTurn == "" || s.Compacting || (s.State != "running" && s.State != "waiting") {
+		case "steer", "promoteQueued", "codexCommand":
+			if t == nil || s.Agent != "codex" || (method != "codexCommand" && s.NativeTurn == "") || s.Compacting || (s.State != "running" && s.State != "waiting") {
 				return errors.New("此轮已结束或尚不能追加消息")
 			}
 			if len(t.steers) >= cap(t.input) || len(t.input) == cap(t.input) {
@@ -311,6 +314,9 @@ func (sv *server) mutate(method string, p params) error {
 				return err
 			}
 			command = control{Type: "steer", Key: p.Operation, NativeTurn: s.NativeTurn, Message: &p.Message}
+			if method == "codexCommand" {
+				command.Type = method
+			}
 		case "answer":
 			if t == nil || s.State != "waiting" {
 				return errors.New("请求已经结束")
@@ -361,7 +367,7 @@ func (sv *server) mutate(method string, p params) error {
 	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" || method == "editQueued" {
 		return sv.drainLocked(p.ID)
 	} else if command.Type != "" {
-		if command.Type == "steer" {
+		if command.Type == "steer" || command.Type == "codexCommand" {
 			pending := pendingSteer{message: p.Message}
 			if method == "promoteQueued" {
 				pending.queuedKey = p.Key
@@ -407,6 +413,11 @@ func (sv *server) process(j job, t *task, p packet) error {
 					return err
 				}
 			}
+			if p.Error == "" && p.Note != "" {
+				if err := add(tx, s, entry{Key: s.Turn + "/command/" + p.Key, Kind: "notice", Body: p.Note}); err != nil {
+					return err
+				}
+			}
 			if msg.queuedKey != "" {
 				if p.Error != "" {
 					s.QueuePaused = true
@@ -426,6 +437,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 		case "agyStatus":
 			if s.Agent == "agy" && s.Turn == j.Turn {
 				s.AgyStatus = p.AgyStatus
+			}
+		case "serviceTier":
+			if s.Agent == "codex" && s.Turn == j.Turn {
+				s.ServiceTier = p.ServiceTier
 			}
 		case "codexStatus":
 			if s.Agent == "codex" && s.Turn == j.Turn {

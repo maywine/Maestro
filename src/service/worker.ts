@@ -17,23 +17,32 @@ process.stdout.on('error', (err) => {
 const write = (packet: object) => process.stdout.write(JSON.stringify(packet) + '\n');
 let rpc: Rpc, interrupt: (() => unknown) | undefined, steer: Steer | null;
 let stopping = false, ready: (() => void) | undefined, stopTimer: NodeJS.Timeout | undefined;
-type Supplement = {type: 'steer'; key: string; nativeTurn: string; message: Job['message']};
+let command: ((message: Job['message']) => Promise<string>) | undefined;
+type Supplement = {type: 'steer' | 'codexCommand'; key: string; nativeTurn: string; message: Job['message']};
 type Control = Supplement | {type: 'ready' | 'stop'} | {type: 'answer'; key: string; answer?: string};
 let nativeReady = false;
 const questions = new Map<string, (answer: string | null) => void>();
+let commandFinished = Promise.resolve();
 const supplements = new Set<Promise<void>>();
 async function supplement(packet: Supplement) {
   try {
+    if (packet.type === 'codexCommand') {
+      if (!command || stopping) throw new Error('当前轮次无法处理会话命令。');
+      const note = await command(messageInput(packet.message));
+      write({ type: 'steered', key: packet.key, note });
+      return;
+    }
     if (!steer || stopping) throw new Error('本轮已结束或正在停止。');
     await steer(packet.nativeTurn, packet.key, messageInput(packet.message));
     write({ type: 'steered', key: packet.key });
   } catch (error) {
-    write({ type: 'steered', key: packet.key, error: '追加消息未获确认。' + (error instanceof Error ? error.message : String(error)) });
+    write({ type: 'steered', key: packet.key, error: (packet.type === 'codexCommand' ? '会话命令失败。' : '追加消息未获确认。') + (error instanceof Error ? error.message : String(error)) });
   }
 }
 function control(packet: Control) {
-  if (packet.type === 'steer') {
-    const work = supplement(packet);
+  if (packet.type === 'steer' || packet.type === 'codexCommand') {
+    const work = packet.type === 'codexCommand' ? commandFinished.then(() => supplement(packet)) : supplement(packet);
+    if (packet.type === 'codexCommand') commandFinished = work;
     supplements.add(work);
     work.finally(() => supplements.delete(work));
     return;
@@ -62,7 +71,9 @@ async function run(job: Job) {
     if ('active' in snapshot && snapshot.active) throw new Error('原终端仍在执行任务。请在终端结束本轮后继续。');
   }
   const ctx: AgentContext = {
-    session: { nativeId: job.nativeId, model: job.model, effort: job.effort },
+    session: { nativeId: job.nativeId, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
+    setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
+    setCommand: fn => { command = fn; },
     setModel: model => write({ type: 'model', model }),
     previousStatus: job.codexStatus,
     previousAgyStatus: job.agyStatus,
@@ -110,6 +121,7 @@ async function run(job: Job) {
   };
   const note = await (job.agent === 'codex' ? runCodex(ctx) : runAgy(ctx));
   steer = null;
+  command = undefined;
   await Promise.all(supplements);
   return { note };
 }
