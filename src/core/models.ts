@@ -1,7 +1,7 @@
 import type { Rpc } from './rpc.ts';
 import type { Model } from './types.ts';
 import type { AgyModel } from './protocol.ts';
-export async function codexModelCatalog(rpc: Rpc) {
+export async function codexModelCatalog(rpc: Pick<Rpc, 'request'>) {
   const models = [], seen = new Set();
   let cursor: string | undefined;
   do {

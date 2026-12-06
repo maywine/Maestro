@@ -26,7 +26,7 @@ const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id 
 const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
 let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
 let timer: NodeJS.Timeout | undefined;
-let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; goal?: ThreadGoal};
+let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; serviceTier?: string; goal?: ThreadGoal};
 type InputBlock = {type: string; text?: string; url?: string; data?: string; mimeType?: string; name?: string; path?: string};
 let model = 'fixture-model';
 let effort = 'medium';
@@ -67,6 +67,28 @@ function finish(stopped = false) {
     }
     codex('turn/completed', { turn: { id: turn, status: t.status } });
   }
+}
+function goalTurn(step: number) {
+  const objective = history.goal!.objective;
+  turn = randomUUID();
+  text = objective;
+  history.turns.push({ id: turn, status: 'inProgress', items: [] });
+  codex('turn/started', { turn: { id: turn } });
+  timer = setTimeout(() => {
+    const path = step === 1 ? 'first.txt' : 'second.txt';
+    const diff = '@@ -0,0 +1 @@\n+ready';
+    codex('item/completed', {item: {id:'patch', type:'fileChange', status:'completed', changes:[{path, diff}]}});
+    codex('turn/diff/updated', {diff: `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n${diff}`});
+    codex('item/completed', { item: { type: 'agentMessage', id: 'goal-' + turn, text: '目标步骤 ' + step } });
+    history.turns.at(-1)!.status = 'completed';
+    codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+    if (history.goal?.status === 'active') {
+      if (step === 1) { goalTurn(2); return; }
+      history.goal.status = 'complete';
+      codex('thread/goal/updated', { goal: history.goal });
+    }
+    persist();
+  }, objective === '可暂停' && step === 1 ? 1400 : 60);
 }
 function ask() {
   if (agent === 'agy')
@@ -132,6 +154,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { data: rows.map((h) => ({ id: h.id, cwd, name: h.name, updatedAt: Date.now() / 1000 })) },
     );
   } else if (method === 'model/list') {
+    if (existsSync(join(cwd, '.delay-live-model-list'))) {
+      const delayed = setInterval(() => {
+        if (!existsSync(join(cwd, '.release-model-list'))) return;
+        clearInterval(delayed);
+        reply({data: [], nextCursor: null});
+        writeFileSync(join(cwd, '.late-model-reply'), '');
+      }, 40).unref();
+      continue;
+    }
     if (!p.cursor) appendFileSync(join(cwd, '.catalog-reads'), 'codex\n');
     reply({ data: [{ model: p.cursor ? 'second-model' : model, displayName: p.cursor ? 'Second' : 'First',
       isDefault: !p.cursor, serviceTiers: p.cursor ? [] : [{id:'priority', name:'Fast'}], supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
@@ -194,7 +225,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
-    serviceTier = p.serviceTier ?? null;
+    if (method === 'thread/resume' && history.goal?.status === 'active') {
+      appendFileSync(join(cwd, '.resumed-active-goal'), nativeId + '\n');
+      goalTurn(1);
+    }
+    serviceTier = p.serviceTier ?? history.serviceTier ?? null;
     model = p.model ?? model;
     effort = p.config?.model_reasoning_effort ?? effort;
     reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
@@ -212,27 +247,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const objective = p.objective ?? history.goal?.objective;
     if (!objective) { error('no current goal'); continue; }
-    history.goal = { objective, status: p.status, tokensUsed: 10, tokenBudget: null };
+    if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
+    history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
     persist(); reply({ goal: history.goal }); codex('thread/goal/updated', { goal: history.goal });
     if (p.status === 'active') {
-      const run = (step: number) => {
-        turn = randomUUID();
-        text = objective;
-        history.turns.push({ id: turn, status: 'inProgress', items: [] });
-        codex('turn/started', { turn: { id: turn } });
-        timer = setTimeout(() => {
-          codex('item/completed', { item: { type: 'agentMessage', id: 'goal-' + turn, text: '目标步骤 ' + step } });
-          history.turns.at(-1)!.status = 'completed';
-          codex('turn/completed', { turn: { id: turn, status: 'completed' } });
-          if (history.goal?.status === 'active') {
-            if (step === 1) { run(2); return; }
-            history.goal.status = 'complete';
-            codex('thread/goal/updated', { goal: history.goal });
-          }
-          persist();
-        }, objective === '可暂停' && step === 1 ? 1400 : 60);
-      };
-      run(1);
+      goalTurn(1);
     }
   } else if (method === 'thread/compact/start') {
     if (nativeId !== p.threadId || !resumed) { error('wrong thread for compact'); continue; }

@@ -1,6 +1,6 @@
 import { CodexGoalRun, fastCommand, goalControl, goalSummary } from './codexCommands.ts';
 import { patchFiles } from './diffs.ts';
-import type { AgentContext, CodexItem, CodexTurn, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
+import type { AgentContext, CodexItem, CodexTurn, Notification, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
 import type { CodexStatus, ImageData } from './types.ts';
 import { unsupported } from './rpc.ts';
@@ -34,7 +34,7 @@ export function threadStatus(response: ThreadResponse, version?: string): CodexS
   const { thread } = response;
   return {
     model: response.model ?? thread.model,
-    serviceTier: response.serviceTier || undefined,
+    serviceTier: response.serviceTier === null ? 'default' : response.serviceTier,
     effort: Object.hasOwn(response, 'reasoningEffort') ? response.reasoningEffort : thread.reasoningEffort,
     cwd: response.cwd ?? thread.cwd,
     branch: thread.gitInfo?.branch,
@@ -128,7 +128,9 @@ export async function runCodex(ctx: AgentContext) {
   const earlyCompletions = new Map<string, CodexTurn>();
   const commands = new Map<string, string>();
   const detailsByItem = new Map<string, string>();
-  const notify: NotificationHandler = (...[method, p]) => {
+  let startupEvents: Notification[] | undefined = goalRun ? [] : undefined;
+  const listening = Promise.withResolvers<void>();
+  const handleNotification: NotificationHandler = (...[method, p]) => {
     if (method === 'account/rateLimits/updated' && accepting) {
       const weekly = weeklyLimit(p.rateLimits);
       if (weekly) { weeklyRevision++; updateStatus({ weekly }); }
@@ -158,12 +160,12 @@ export async function runCodex(ctx: AgentContext) {
       else earlyUsage.set(p.turnId, p.tokenUsage);
     } else if (method === 'thread/settings/updated') {
       const { model, effort, cwd, serviceTier } = p.threadSettings;
-      updateStatus({ model, effort, cwd, serviceTier, branch: cwd === status.cwd ? status.branch : undefined,
+      updateStatus({ model, effort, cwd, ...(serviceTier !== undefined && { serviceTier: serviceTier ?? 'default' }), branch: cwd === status.cwd ? status.branch : undefined,
         context: model === status.model ? status.context : undefined });
     } else if (method === 'model/rerouted') {
       updateStatus({ model: p.toModel, context: undefined });
     } else if (method === 'turn/diff/updated') {
-      ctx.entry({key:goalRun ? 'turn-diff:' + p.turnId : 'turn-diff',kind:'tool',label:'本轮累计变更',body:p.diff,fileChanges:patchFiles(p.diff)});
+      ctx.entry({key:goalRun && p.turnId ? 'turn-diff:' + p.turnId : 'turn-diff',kind:'tool',label:'本轮累计变更',body:p.diff,fileChanges:patchFiles(p.diff)});
     } else if (method === 'turn/completed') {
       if (!turnId) earlyCompletions.set(p.turn.id, p.turn);
       else if (p.turn.id === turnId) completed(p.turn);
@@ -184,7 +186,7 @@ export async function runCodex(ctx: AgentContext) {
       }
       const desc = activity(item);
       if (!desc) return;
-      const key = 'tool:' + item.id;
+      const key = goalRun && item.type === 'fileChange' && p.turnId ? 'native-turn:' + p.turnId + '/tool:' + item.id : 'tool:' + item.id;
       const failed = item.status === 'failed' || item.status === 'declined';
       const status = done ? (failed ? '未完成' : '已结束') : '运行中';
       const output = item.type === 'commandExecution' && !item.aggregatedOutput ? commands.get(key) : '';
@@ -194,7 +196,12 @@ export async function runCodex(ctx: AgentContext) {
     }
   };
 
+  const notify: NotificationHandler = (...event) => {
+    if (startupEvents) startupEvents.push(event);
+    else handleNotification(...event);
+  };
   const request: RequestHandler = async (...[method, p, id]) => {
+    if (goalRun && !accepting) await Promise.race([listening.promise, rpc.closed]);
     if (!accepting || p.threadId !== threadId) throw unsupported(method);
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'item/permissions/requestApproval') {
       const grant = method === 'item/permissions/requestApproval';
@@ -222,8 +229,9 @@ export async function runCodex(ctx: AgentContext) {
     if (ctx.message.images.length) throw new Error('请先移除图片，再使用会话命令。');
     if (command.name === 'fast') return fastCommand(ctx, rpc, command.args);
     if (!goalRun) return ctx.session.nativeId ? goalControl(rpc, ctx.session.nativeId, command.args) : goalSummary(null);
-    if ((command.args === 'resume' || /^edit(?:\s|$)/u.test(command.args)) && !ctx.session.nativeId) return goalSummary(null);
   }
+  const goalPlan = goalRun && command ? await goalRun.prepare(ctx, rpc, command.args) : undefined;
+  if (typeof goalPlan === 'string') return goalPlan;
   const invocation = goalRun ? {} : await codexInput(ctx, rpc);
   if (invocation.note) return invocation.note;
   const settings = { cwd: ctx.project.cwd, model: ctx.session.model || undefined, serviceTier: ctx.session.serviceTier,
@@ -242,10 +250,16 @@ export async function runCodex(ctx: AgentContext) {
   if (!threadId || (ctx.session.nativeId && threadId !== ctx.session.nativeId)) throw new Error('远端返回了不同的原生会话 ID。');
   if (ctx.session.serviceTier && (thread.serviceTier || 'default') !== ctx.session.serviceTier)
     throw new Error('Codex 未确认快速档位，请使用 /fast off 或切换到支持的模型。');
-  if (!goalRun || ctx.session.nativeId) await ctx.ready(threadId);
+  if (!goalRun) await ctx.ready(threadId);
   const initial = threadStatus(thread, version);
   updateStatus({ ...initial, context: initial.model && initial.model === ctx.previousStatus?.model ? ctx.previousStatus.context : undefined });
-  accepting = true;
+  function listen() {
+    accepting = true;
+    for (const event of startupEvents ?? []) handleNotification(...event);
+    startupEvents = undefined;
+    listening.resolve();
+  }
+  if (!goalRun) listen();
   if (!initial.branch && initial.cwd === ctx.project.cwd) {
     readGitBranch(ctx.project).then(branch => {
       if (accepting && branch && status.cwd === initial.cwd) updateStatus({ branch });
@@ -266,14 +280,19 @@ export async function runCodex(ctx: AgentContext) {
       if (result.turnId !== expectedTurnId) throw new Error('回执轮次不匹配。');
     } finally { clearTimeout(timer); }
   });
+  const liveRpc: Pick<Rpc, 'request'> = { request: (method, params) => rpc.request(method, params, 15000, 'reject') };
   ctx.setCommand(async message => {
+    if (startupEvents) await Promise.race([listening.promise, rpc.closed]);
+    if (!accepting) throw new Error('当前轮次已结束。');
     if (!liveCodexCommand(message.text) || message.images.length) throw new Error('请在本轮结束后使用此命令。');
     const live = sessionCommand(message.text)!;
-    if (live.name === 'fast') return fastCommand(ctx, rpc, live.args, { id: threadId, model: status.model, tier: status.serviceTier });
-    return goalControl(rpc, threadId, live.args);
+    if (live.name === 'fast') return fastCommand(ctx, liveRpc, live.args, {
+      id: threadId, model: status.model, tier: status.serviceTier, updated: serviceTier => updateStatus({ serviceTier }),
+    });
+    return goalControl(liveRpc, threadId, live.args);
   });
-  if (goalRun && command) {
-    try { return await goalRun.run(ctx, rpc, threadId, command.args); }
+  if (goalRun && goalPlan) {
+    try { return await goalRun.run(ctx, rpc, threadId, goalPlan, listen); }
     finally { accepting = false; }
   }
   if (invocation.compact) {

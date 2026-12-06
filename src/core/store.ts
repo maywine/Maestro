@@ -380,6 +380,10 @@ export class Store {
       }
       const parts = msgKey.split('/');
       if (parts[0] === 'remote') m.originTurn = parts[1] === 'history' ? parts[2] : parts[1];
+      if (parts[0] === 'remote' && m.fileChanges && parts[1] !== 'history') {
+        const native = /^(?:turn-diff|native-turn):(.+)$/u.exec(parts[2] || '');
+        if (native) m.originNativeTurn = native[1];
+      }
       if (m.kind === 'assistant') m.itemId = msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
       if (data) {
         m.questions = JSON.parse(data);

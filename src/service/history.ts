@@ -83,10 +83,11 @@ function codexItem(item: CodexItem): Entry | undefined {
 
 async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   const threadId = job.nativeId;
-  let { thread } = await rpc.request('thread/read', { threadId, includeTurns: false });
+  const metadata = await rpc.request('thread/read', { threadId, includeTurns: false });
+  let { thread } = metadata;
   if (thread.id !== threadId || !sameDirectory(thread.cwd, job.project.cwd))
     throw new Error('原生会话不属于此项目。');
-  const codexStatus = threadStatus({ thread }, version);
+  const codexStatus = threadStatus(metadata, version);
   if (job.mode === 'codexStatus') {
     codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
     return { codexStatus };

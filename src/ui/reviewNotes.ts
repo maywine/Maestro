@@ -43,7 +43,8 @@ export function turnReports(messages: Message[]) {
   const groups = new Map<string, { time: number; files: ReportedFile[]; snapshot: boolean }>();
   for (const message of messages) {
     if (!message.fileChanges || !message.originTurn) continue;
-    const group = groups.get(message.originTurn) || { time: message.time, files: [], snapshot: false };
+    const turn = message.originNativeTurn || message.originTurn;
+    const group = groups.get(turn) || { time: message.time, files: [], snapshot: false };
     if (message.label === '本轮累计变更') {
       group.files = [];
       group.snapshot = true;
@@ -54,7 +55,7 @@ export function turnReports(messages: Message[]) {
       occurrences.set(file.path, occurrence);
       group.files.push({ ...file, messageId: message.id, patchNumber: occurrence });
     }
-    groups.set(message.originTurn, group);
+    groups.set(turn, group);
   }
   return [...groups].reverse();
 }

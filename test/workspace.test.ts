@@ -13,6 +13,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../src/core/store.ts';
+import { turnReports } from '../src/ui/reviewNotes.ts';
 import { Workspace } from '../src/core/workspace.ts';
 import { messageInput, projectInput } from '../src/core/input.ts';
 import { Rpc } from '../src/core/rpc.ts';
@@ -469,7 +470,7 @@ test('Codex 底栏按会话保存有效用量，打开旧会话能补读状态',
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
   await h.w.send({ id, text: '底栏' });
   const status = await h.matches(id, s => s.state === 'idle' && s.codexStatus);
-  assert.deepEqual(status, { model: 'routed-model', effort: 'high', cwd: h.project.cwd, branch: 'test-branch', version: '1.2.3',
+  assert.deepEqual(status, { model: 'routed-model', effort: 'high', serviceTier: 'default', cwd: h.project.cwd, branch: 'test-branch', version: '1.2.3',
     context: { tokens: 21000, window: 120000 }, weekly: { remaining: 77, resetsAt: 1900000000 } });
   assert.deepEqual(h.w.store.history(id).messages.map(m => m.kind), ['user', 'tool', 'assistant']);
   execFileSync('git', ['init', '--quiet', '--initial-branch=actual-branch', h.project.cwd]);
@@ -490,6 +491,7 @@ test('Codex 底栏按会话保存有效用量，打开旧会话能补读状态',
   assert.equal(backfilled.cwd, h.project.cwd);
   assert.equal(backfilled.weekly?.remaining, 82);
   assert.equal(backfilled.context, undefined);
+  assert.equal(backfilled.serviceTier, undefined);
   assert.equal(h.w.store.history(id).messages.length, 3);
 });
 
@@ -1174,6 +1176,10 @@ test('Codex 目标按原生会话保存，支持运行中查询、暂停、继�
   await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停 · 继续验证'));
   await send('/goal resume');
   await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成') && ms.some(m => m.body === '目标步骤 2'));
+  const maestroTurn = h.w.index().sessions.find(session => session.id === id)!.turn;
+  const reports = turnReports(h.w.store.history(id).messages.filter(m => m.originTurn === maestroTurn));
+  assert.deepEqual(reports.map(([, group]) => group.files.map(f => f.path)), [['second.txt'], ['first.txt']]);
+  assert.equal(new Set(reports.map(([native]) => native)).size, 2);
   await send('/goal clear');
   await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '目标已清除。');
   assert.equal(h.w.store.session(id).nativeId, active.nativeId);
@@ -1218,4 +1224,67 @@ test('停止 Codex 目标会暂停原生目标和排队消息', async t => {
   await h.matches(id, s => s.state === 'idle' && s.outcome === 'interrupted' && s.queuePaused && s.queue?.length === 1);
   const native = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + running.nativeId + '.json'), 'utf8'));
   assert.equal(native.goal.status, 'paused');
+});
+
+test('已有活动目标拒绝替换，恢复时保留早到的轮次直到原生完成', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId: h.id, agent: 'codex'});
+  await h.w.send({id, text:'准备'});
+  const nativeId = await h.matches(id, s => s.state === 'idle' && s.nativeId);
+  const file = join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json');
+  const native = JSON.parse(readFileSync(file, 'utf8'));
+  native.goal = {objective:'可暂停', status:'active', tokensUsed:10};
+  writeFileSync(file, JSON.stringify(native));
+  await h.w.send({id, text:'/goal 另一个目标'});
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('已有目标'));
+  assert.equal(existsSync(join(h.project.cwd, '.resumed-active-goal')), false);
+  await h.w.send({id, text:'/goal resume'});
+  const turn = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s.turn);
+  await h.w.send({id, text:'/goal pause', steerTurn:turn});
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停'));
+  assert.equal(h.w.store.history(id).messages.filter(m => m.body === '目标步骤 1').length, 1);
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).turns.at(-1).status, 'completed');
+});
+
+test('首条目标被拒绝后仍能创建原生聊天', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id, agent:'codex'});
+  await h.w.send({id, text:'/goal ' + 'a'.repeat(4001)});
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('4000'));
+  assert.equal(h.w.store.session(id).nativeId, null);
+  await h.w.send({id, text:'继续聊天'});
+  await h.matches(id, (s, ms) => s.state === 'idle' && s.nativeId && ms.at(-1)?.body === '首轮完成');
+});
+
+test('导入会话的未知档位需要明确设置，恢复后的原生档位可直接查询和切换', async t => {
+  const h = await setup(t);
+  const nativeId = randomUUID();
+  const record = join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json');
+  writeFileSync(record, JSON.stringify({id:nativeId, name:'终端', cwd:h.project.cwd, turns:[], serviceTier:'priority'}));
+  const {id} = await h.w.openHistory({projectId:h.id, nativeId, agent:'codex'});
+  for (const text of ['/fast status','/fast']) {
+    await h.w.send({id, text, confirmed:true});
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('/fast on 或 /fast off'));
+  }
+  await h.w.send({id, text:'check tier priority', confirmed:true});
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '续聊完成');
+  await h.w.send({id, text:'/fast status', confirmed:true});
+  await h.matches(id, (s,ms) => s.state === 'idle' && ms.at(-1)?.body === '快速模式已开启。');
+  await h.w.send({id, text:'/fast', confirmed:true});
+  await h.matches(id, (s,ms) => s.state === 'idle' && ms.at(-1)?.body.startsWith('快速模式已关闭'));
+  await h.w.send({id, text:'check tier default', confirmed:true});
+  await h.matches(id, (s,ms) => s.state === 'idle' && ms.at(-1)?.body === '续聊完成');
+});
+
+test('快速模式查询超时后原生轮次仍可接收审批并完成回复', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id, agent:'codex'});
+  await h.w.send({id, text:'审批'});
+  const waiting = await h.matches(id, s => s.state === 'waiting' && s.requests.length > 0 && s);
+  writeFileSync(join(h.project.cwd, '.delay-live-model-list'), '');
+  await assert.rejects(h.w.send({id, text:'/fast status', steerTurn:waiting.turn}), /model\/list 超时/);
+  writeFileSync(join(h.project.cwd, '.release-model-list'), '');
+  await until(() => existsSync(join(h.project.cwd, '.late-model-reply')));
+  await h.w.answer({id, key:waiting.requests[0].key, answer:'yes'});
+  await h.matches(id, (s,ms) => s.state === 'idle' && s.outcome === 'completed' && ms.some(m => m.body === '首轮完成'));
 });

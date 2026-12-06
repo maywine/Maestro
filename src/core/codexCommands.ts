@@ -1,6 +1,6 @@
 import { codexModelCatalog } from './models.ts';
 import type { AgentContext, CodexTurn, ThreadGoal } from './protocol.ts';
-import type { Rpc } from './rpc.ts';
+import type { Connection, Rpc } from './rpc.ts';
 
 export function goalSummary(goal: ThreadGoal | null) {
   if (!goal) return '此会话没有目标。';
@@ -9,7 +9,7 @@ export function goalSummary(goal: ThreadGoal | null) {
   return '目标' + (labels[goal.status] || goal.status) + ' · ' + goal.objective + '\n已用 ' + goal.tokensUsed + budget + ' tokens';
 }
 
-export async function goalControl(rpc: Rpc, threadId: string, action: string) {
+export async function goalControl(rpc: Pick<Connection, 'request'>, threadId: string, action: string) {
   const params = { threadId, origin: 'user' };
   if (action === 'clear') {
     const { cleared } = await rpc.request('thread/goal/clear', params);
@@ -22,10 +22,13 @@ export async function goalControl(rpc: Rpc, threadId: string, action: string) {
   return goalSummary((await rpc.request('thread/goal/get', { threadId })).goal);
 }
 
+type GoalPlan = { goal: ThreadGoal } | { activate: { objective?: string } };
+
 export class CodexGoalRun {
   private readonly done = Promise.withResolvers<string | CodexTurn>();
   private terminal?: string;
   private active = false;
+  private listening = false;
   private stopping = false;
   private readonly currentTurn: () => string;
 
@@ -47,11 +50,11 @@ export class CodexGoalRun {
   }
 
   private finishIfIdle() {
-    if (!this.currentTurn() && this.terminal !== undefined) this.done.resolve(this.terminal);
+    if (this.listening && !this.currentTurn() && this.terminal !== undefined) this.done.resolve(this.terminal);
   }
 
-  async run(ctx: AgentContext, rpc: Rpc, threadId: string, args: string) {
-    const existing = (await rpc.request('thread/goal/get', { threadId })).goal;
+  async prepare(ctx: AgentContext, rpc: Rpc, args: string): Promise<GoalPlan | string> {
+    const existing = ctx.session.nativeId ? (await rpc.request('thread/goal/get', { threadId: ctx.session.nativeId })).goal : null;
     const resume = args === 'resume';
     const edit = /^edit(?:\s|$)/u.test(args);
     if ((resume || edit) && !existing) return goalSummary(null);
@@ -62,7 +65,15 @@ export class CodexGoalRun {
       if (!answer?.trim()) return '已取消修改目标。';
       objective = answer.trim();
     }
-    if (!ctx.session.nativeId) await ctx.ready(threadId);
+    if (edit) {
+      const { goal } = await rpc.request('thread/goal/set', { threadId: ctx.session.nativeId, origin: 'user', objective });
+      return goal.status === 'active' ? { goal } : goalSummary(goal);
+    }
+    if (resume && existing?.status === 'active') return { goal: existing };
+    return { activate: resume ? {} : { objective } };
+  }
+
+  async run(ctx: AgentContext, rpc: Rpc, threadId: string, plan: GoalPlan, listen: () => void) {
     const params = { threadId, origin: 'user' };
     ctx.setInterrupt(async () => {
       this.stopping = true;
@@ -74,11 +85,16 @@ export class CodexGoalRun {
         else this.done.resolve('已停止。');
       }
     });
-    const { goal } = await rpc.request('thread/goal/set', { ...params, status: edit ? existing!.status : 'active',
-      ...(resume ? {} : { objective }) });
+    const goal = 'goal' in plan ? plan.goal : (await rpc.request('thread/goal/set', {
+      ...params, ...plan.activate, status: 'active',
+    })).goal;
+    this.active = goal.status === 'active';
+    await ctx.ready(threadId);
+    if (this.active) ctx.entry({ kind: 'notice', body: goalSummary(goal) });
+    listen();
+    this.listening = true;
+    this.finishIfIdle();
     if (goal.status !== 'active') return goalSummary(goal);
-    ctx.entry({ kind: 'notice', body: goalSummary(goal) });
-    this.active = true;
     const end = await Promise.race([this.done.promise, rpc.closed.then(error => { throw error; })]);
     if (typeof end === 'string') return this.stopping ? '已停止。' : end;
     if (end.status === 'failed') throw new Error(end.error?.message || 'Codex 目标执行失败。');
@@ -86,7 +102,7 @@ export class CodexGoalRun {
   }
 }
 
-export async function fastCommand(ctx: AgentContext, rpc: Rpc, args: string, thread?: { id: string; model?: string; tier?: string | null }) {
+export async function fastCommand(ctx: AgentContext, rpc: Pick<Connection, 'request'>, args: string, thread?: { id: string; model?: string; tier?: string; updated: (tier: string) => void }) {
   if (!['', 'on', 'off', 'status'].includes(args)) throw new Error('用法为 /fast [on|off|status]。');
   if (args === 'off') return setTier('default');
   const { config } = await rpc.request('config/read', { cwd: ctx.project.cwd });
@@ -96,7 +112,10 @@ export async function fastCommand(ctx: AgentContext, rpc: Rpc, args: string, thr
   const fast = option?.serviceTiers?.find(tier => tier.name.toLowerCase() === 'fast' || tier.id === 'priority')?.id
     ?? (option?.additionalSpeedTiers?.some(tier => tier === 'fast' || tier === 'priority') ? 'priority' : undefined);
   const enabled = !!fast && config.features?.fast_mode !== false;
-  const current = ctx.session.serviceTier || thread?.tier || ctx.previousStatus?.serviceTier || config.service_tier || option?.defaultServiceTier;
+  const knownTier = thread?.tier ?? ctx.session.serviceTier ?? ctx.previousStatus?.serviceTier;
+  if (enabled && knownTier === undefined && (thread || ctx.session.nativeId) && (args === '' || args === 'status'))
+    return '尚无法确认此会话的快速档位。请使用 /fast on 或 /fast off 明确设置。';
+  const current = knownTier ?? config.service_tier ?? option?.defaultServiceTier;
   const on = enabled && current === fast;
   if (args === 'status') return enabled ? '快速模式' + (on ? '已开启。' : '已关闭。') : '当前模型或配置不支持快速模式。';
   const enable = args === 'on' || !on;
@@ -104,7 +123,10 @@ export async function fastCommand(ctx: AgentContext, rpc: Rpc, args: string, thr
   return setTier(enable ? fast! : 'default');
 
   async function setTier(tier: string) {
-    if (thread) await rpc.request('thread/settings/update', { threadId: thread.id, serviceTier: tier });
+    if (thread) {
+      await rpc.request('thread/settings/update', { threadId: thread.id, serviceTier: tier });
+      thread.updated(tier);
+    }
     ctx.setServiceTier(tier);
     return tier === 'default' ? '快速模式已关闭，后续轮次使用标准速度。' : '快速模式已开启，将用于后续轮次，可能消耗更多额度。';
   }

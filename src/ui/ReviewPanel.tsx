@@ -137,7 +137,7 @@ export function ReviewPanel({
             <select value={currentTurn?.[0]} onChange={(e) => setTurn(e.target.value)}>
               {groups.map(([key, g]) => (
                 <option key={key} value={key}>
-                  {new Date(g.time).toLocaleString('zh-CN')} · {key.slice(0, 8)}
+                  {new Date(g.time).toLocaleString('zh-CN')} · {key.slice(-8)}
                 </option>
               ))}
             </select>
