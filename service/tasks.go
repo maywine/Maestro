@@ -48,7 +48,10 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
-	ServiceTier string `json:"serviceTier,omitempty"`
+	GoalAction      goalAction      `json:"goalAction,omitempty"`
+	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
+	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
+	ServiceTier     string          `json:"serviceTier,omitempty"`
 	params
 	BusyDirectories []string     `json:"busyDirectories,omitempty"`
 	Effort          string       `json:"effort,omitempty"`
@@ -60,20 +63,21 @@ type job struct {
 	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
-	Note        string          `json:"note,omitempty"`
-	ServiceTier string          `json:"serviceTier,omitempty"`
-	Key         string          `json:"key"`
-	Model       string          `json:"model,omitempty"`
-	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
-	AgyStatus   *agentStatus    `json:"agyStatus,omitempty"`
-	Type        string          `json:"type"`
-	Native      string          `json:"nativeId"`
-	NativeTurn  string          `json:"nativeTurn"`
-	Entry       entry           `json:"entry"`
-	Question    question        `json:"question"`
-	Result      json.RawMessage `json:"result"`
-	Error       string          `json:"error"`
-	Uncertain   bool            `json:"uncertain"`
+	GoalCheckpoint *goalCheckpoint `json:"goalCheckpoint,omitempty"`
+	Note           string          `json:"note,omitempty"`
+	ServiceTier    string          `json:"serviceTier,omitempty"`
+	Key            string          `json:"key"`
+	Model          string          `json:"model,omitempty"`
+	CodexStatus    *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus      *agentStatus    `json:"agyStatus,omitempty"`
+	Type           string          `json:"type"`
+	Native         string          `json:"nativeId"`
+	NativeTurn     string          `json:"nativeTurn"`
+	Entry          entry           `json:"entry"`
+	Question       question        `json:"question"`
+	Result         json.RawMessage `json:"result"`
+	Error          string          `json:"error"`
+	Uncertain      bool            `json:"uncertain"`
 }
 type control struct {
 	NativeTurn string   `json:"nativeTurn,omitempty"`
@@ -215,6 +219,9 @@ func (sv *server) mutate(method string, p params) error {
 				return err
 			}
 		case "enqueue":
+			if active(s.State) && s.GoalAction.manages() {
+				s.QueuePaused = true
+			}
 			if s.State == "unknown" || (s.Imported && !active(s.State) && !p.Confirmed) {
 				return errors.New("请先核对远端任务")
 			}
@@ -268,10 +275,16 @@ func (sv *server) mutate(method string, p params) error {
 			s.State = "idle"
 			acknowledgeAgyGoal(&s)
 			s.Outcome = "checked"
+			if s.GoalNeedsResume {
+				s.Outcome = "goalNeedsResume"
+			}
 			if err := add(tx, &s, entry{Kind: "notice", Body: "已手动核对远端任务。"}); err != nil {
 				return err
 			}
 		case "resumeQueue":
+			if s.GoalNeedsResume {
+				return errors.New("请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续队列")
+			}
 			if s.Imported && !p.Confirmed {
 				return errors.New("请先核对原生会话")
 			}
@@ -447,16 +460,28 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 			e.Key = s.Turn + "/" + e.Key
 			return add(tx, s, e)
+		case "goalCheckpoint":
+			c := p.GoalCheckpoint
+			if !s.GoalAction.executes() || c == nil || c.Native == "" || (s.Native != "" && s.Native != c.Native) {
+				return errors.New("原生目标历史位置无效")
+			}
+			s.GoalCheckpoint = c
 		case "native":
 			if p.Native == "" || (s.Native != "" && s.Native != p.Native) {
 				return errors.New("原生会话 ID 不匹配")
 			}
 			s.Native = p.Native
+			if s.GoalAction.executes() {
+				s.GoalNeedsResume = false
+			}
 			if s.State != "stopping" {
 				s.State = "running"
 			}
 		case "started":
 			s.NativeTurn = p.NativeTurn
+			if s.GoalCheckpoint != nil && p.NativeTurn != "" {
+				s.GoalCheckpoint.Turn, s.GoalCheckpoint.After = p.NativeTurn, false
+			}
 			if g := s.AgyGoal; g != nil && g.Turn == j.Turn && (g.Status == "starting" || g.Status == "resuming") {
 				g.Status = "running"
 			}
@@ -470,7 +495,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 		}
 		return recordState(tx, s)
 	})
-	if err == nil && p.Type == "native" {
+	if err == nil && (p.Type == "native" || p.Type == "goalCheckpoint") {
 		sv.deliver(t, control{Type: "ready"})
 	}
 	if err == nil && p.Type == "steered" {
@@ -496,7 +521,6 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 		var e entry
 		s.State = "idle"
 		s.Compacting = false
-		s.Outcome = "completed"
 		switch {
 		case err != nil:
 			s.State = "recovering"
@@ -510,18 +534,11 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			}
 			e = entry{Kind: "error", Body: p.Error}
 		default:
-			var out struct{ Note, GoalStatus string }
+			var out turnResult
 			if err := json.Unmarshal(p.Result, &out); err != nil {
 				return err
 			}
-			if out.GoalStatus == "active" {
-				s.Outcome = "goalActive"
-			} else if out.Note == "已停止。" || out.GoalStatus == "paused" || out.GoalStatus == "blocked" || out.GoalStatus == "usageLimited" || out.GoalStatus == "budgetLimited" {
-				s.Outcome = "interrupted"
-			}
-			if out.Note != "" {
-				e = entry{Kind: "notice", Body: out.Note}
-			}
+			e = s.finishTurn(out)
 		}
 		if g := s.AgyGoal; g != nil && g.Turn == j.Turn {
 			finishAgyGoal(s, j.Turn)
@@ -533,8 +550,11 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 				}
 			}
 		}
+		if s.GoalNeedsResume && s.State == "idle" {
+			s.Outcome = "goalNeedsResume"
+		}
 		s.Requests = nil
-		if s.Outcome != "completed" || s.State != "idle" {
+		if (!s.GoalAction.manages() && s.Outcome != "completed") || s.GoalNeedsResume || s.State != "idle" {
 			s.QueuePaused = true
 		}
 		if e.Kind != "" {

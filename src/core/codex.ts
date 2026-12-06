@@ -1,4 +1,4 @@
-import { CodexGoalRun, fastCommand, goalControl, goalSummary } from './codexCommands.ts';
+import { CodexGoalRun, fastCommand, goalControl, goalResult } from './codexCommands.ts';
 import { patchFiles } from './diffs.ts';
 import type { AgentContext, CodexItem, CodexTurn, Notification, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
@@ -10,8 +10,8 @@ import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, runsCode
 
 const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本次' }];
 
-export function codexToolKey(item: CodexItem, goalTurn?: string) {
-  return (item.type === 'fileChange' && goalTurn ? 'native-turn:' + goalTurn + '/' : '') + 'tool:' + item.id;
+export function codexItemKey(kind: 'ai' | 'tool', id: string, goalTurn?: string) {
+  return (goalTurn ? 'native-turn:' + goalTurn + '/' : '') + kind + ':' + id;
 }
 
 export function activity(item: CodexItem): [string, string] | null {
@@ -156,6 +156,7 @@ export async function runCodex(ctx: AgentContext) {
         return;
       }
     }
+    const goalTurn = goalRun ? p.turnId || turnId : undefined;
     if (turnId && p.turnId && p.turnId !== turnId) return;
     if (method === 'turn/started' && compactStarted) {
       compactStarted(p.turn.id);
@@ -176,21 +177,21 @@ export async function runCodex(ctx: AgentContext) {
     } else if (method === 'error' && p.willRetry) {
       ctx.entry({ key: 'retry', kind: 'notice', body: 'Codex 正在重试。' + (p.error?.message || '') });
     } else if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
-      ctx.entry({ key: 'ai:' + p.itemId, kind: 'assistant', body: p.delta, append: true });
+      ctx.entry({ key: codexItemKey('ai', p.itemId, goalTurn), kind: 'assistant', body: p.delta, append: true });
     } else if (method === 'item/commandExecution/outputDelta') {
-      const key = 'tool:' + p.itemId;
+      const key = codexItemKey('tool', p.itemId, goalTurn);
       commands.set(key, (commands.get(key) || '') + p.delta);
       ctx.entry({ key, kind: 'tool', label: '执行命令 · 运行中', body: p.delta, append: true });
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = p.item;
       const done = method === 'item/completed';
       if (item.type === 'agentMessage' || item.type === 'plan') {
-        if (done && (item.text || item.questions?.length)) ctx.entry({ key: 'ai:' + item.id, kind: 'assistant', body: item.text || '', questions: item.questions || undefined, nativeTurn: item.questions?.length ? p.turnId || turnId : undefined });
+        if (done && (item.text || item.questions?.length)) ctx.entry({ key: codexItemKey('ai', item.id, goalTurn), kind: 'assistant', body: item.text || '', questions: item.questions || undefined, nativeTurn: item.questions?.length ? p.turnId || turnId : undefined });
         return;
       }
       const desc = activity(item);
       if (!desc) return;
-      const key = codexToolKey(item, goalRun ? p.turnId : undefined);
+      const key = codexItemKey('tool', item.id, goalTurn);
       const failed = item.status === 'failed' || item.status === 'declined';
       const status = done ? (failed ? '未完成' : '已结束') : '运行中';
       const output = item.type === 'commandExecution' && !item.aggregatedOutput ? commands.get(key) : '';
@@ -232,16 +233,25 @@ export async function runCodex(ctx: AgentContext) {
   if (command?.name === 'fast' || command?.name === 'goal') {
     if (ctx.message.images.length) throw new Error('请先移除图片，再使用会话命令。');
     if (command.name === 'fast') return fastCommand(ctx, rpc, command.args);
-    if (!goalRun) return ctx.session.nativeId ? goalControl(rpc, ctx.session.nativeId, command.args) : goalSummary(null);
+    if (!goalRun) return ctx.session.nativeId ? goalControl(rpc, ctx.session.nativeId, command.args) : goalResult(null);
   }
   const goalPlan = goalRun && command ? await goalRun.prepare(ctx, rpc, command.args) : undefined;
-  if (typeof goalPlan === 'string') return goalPlan;
+  if (goalPlan && 'goalStatus' in goalPlan) return goalPlan;
   const invocation = goalRun ? {} : await codexInput(ctx, rpc);
   if (invocation.note) return invocation.note;
   const settings = { cwd: ctx.project.cwd, model: ctx.session.model || undefined, serviceTier: ctx.session.serviceTier,
     config: ctx.session.effort ? { model_reasoning_effort: ctx.session.effort } : undefined };
   let thread: ThreadResponse;
   if (ctx.session.nativeId) {
+    if (!goalPlan && ctx.session.goalNeedsResume) throw new Error('请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续会话。');
+    if (goalPlan) {
+      const id = ctx.session.nativeId;
+      const metadata = await rpc.request('thread/read', { threadId: id, includeTurns: false });
+      const last = metadata.thread.historyMode === 'paginated'
+        ? (await rpc.request('thread/turns/list', { threadId: id, sortDirection: 'desc', limit: 1, itemsView: 'full' })).data[0]
+        : (await rpc.request('thread/read', { threadId: id, includeTurns: true })).thread.turns.at(-1);
+      await ctx.checkpoint({ nativeId: id, turnId: last?.id ?? '', after: true });
+    }
     try {
       thread = await rpc.request('thread/resume', { threadId: ctx.session.nativeId, ...settings, excludeTurns: true });
     } catch (error) {
@@ -254,6 +264,7 @@ export async function runCodex(ctx: AgentContext) {
   if (!threadId || (ctx.session.nativeId && threadId !== ctx.session.nativeId)) throw new Error('远端返回了不同的原生会话 ID。');
   if (ctx.session.serviceTier && (thread.serviceTier || 'default') !== ctx.session.serviceTier)
     throw new Error('Codex 未确认快速档位，请使用 /fast off 或切换到支持的模型。');
+  if (goalPlan && !ctx.session.nativeId) await ctx.checkpoint({ nativeId: threadId, turnId: '', after: true });
   if (!goalRun) await ctx.ready(threadId);
   const initial = threadStatus(thread, version);
   updateStatus({ ...initial, context: initial.model && initial.model === ctx.previousStatus?.model ? ctx.previousStatus.context : undefined });

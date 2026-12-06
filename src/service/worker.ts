@@ -20,7 +20,7 @@ let stopping = false, ready: (() => void) | undefined, stopTimer: NodeJS.Timeout
 let command: ((message: Job['message']) => Promise<string>) | undefined;
 type Supplement = {type: 'steer' | 'codexCommand'; key: string; nativeTurn: string; message: Job['message']};
 type Control = Supplement | {type: 'ready' | 'stop'} | {type: 'answer'; key: string; answer?: string};
-let nativeReady = false;
+let nativeReady = false, checkpointReady = false;
 const questions = new Map<string, (answer: string | null) => void>();
 let commandFinished = Promise.resolve();
 const supplements = new Set<Promise<void>>();
@@ -70,8 +70,15 @@ async function run(job: Job) {
     const snapshot = await history({ ...job, mode: 'inspect' });
     if ('active' in snapshot && snapshot.active) throw new Error('原终端仍在执行任务。请在终端结束本轮后继续。');
   }
+  async function persist(packet: object) {
+    const ack = Promise.withResolvers<void>();
+    ready = ack.resolve;
+    write(packet);
+    await Promise.race([ack.promise, rpc.closed.then(err => { throw err; })]);
+    if (stopping) throw new Error('连接已停止。');
+  }
   const ctx: AgentContext = {
-    session: { nativeId: job.nativeId, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
+    session: { nativeId: job.nativeId, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },
     setModel: model => write({ type: 'model', model }),
@@ -83,19 +90,14 @@ async function run(job: Job) {
     entry: (entry) => write({ type: 'entry', entry }),
     codexStatus: (codexStatus) => write({ type: 'codexStatus', codexStatus }),
     connect: (notify, request) => (rpc = new Rpc(openAgent(job.project, job.agent, job.nativeId), notify, request)),
+    checkpoint: async goalCheckpoint => {
+      await persist({ type: 'goalCheckpoint', goalCheckpoint });
+      checkpointReady = true;
+    },
     ready: async (nativeId) => {
       if (!nativeId || (job.nativeId && nativeId !== job.nativeId))
         throw new Error('远端返回了不同的原生会话 ID。');
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          ready = resolve;
-          write({ type: 'native', nativeId });
-        }),
-        rpc.closed.then((err) => {
-          throw err;
-        }),
-      ]);
-      if (stopping) throw new Error('连接已停止。');
+      await persist({ type: 'native', nativeId });
       nativeReady = true;
     },
     started: (nativeTurn) => write({ type: 'started', nativeTurn }),
@@ -136,8 +138,8 @@ lines.on('line', (line) => {
   run(packet)
     .then((result) => write({ type: 'done', result: result || {} }))
     .catch((error) => {
-      if (stopping && !nativeReady) write({ type: 'done', result: { note: '已停止。' } });
-      else write({ type: 'failure', error: error.message, uncertain: nativeReady && !!rpc?.error });
+      if (stopping && !nativeReady && !checkpointReady) write({ type: 'done', result: { note: '已停止。' } });
+      else write({ type: 'failure', error: error.message, uncertain: (nativeReady || checkpointReady) && !!rpc?.error });
     })
     .finally(() => {
       clearTimeout(stopTimer);

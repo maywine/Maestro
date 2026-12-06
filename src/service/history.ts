@@ -4,7 +4,7 @@ import type { AgyTool, CodexItem, Job, RpcResults } from '../core/protocol.ts';
 import type { Agent, AgentProject, Entry, HistoryPage } from '../core/types.ts';
 import { posix } from 'node:path';
 import { runsCodexGoal } from '../core/commands.ts';
-import { activity, codexToolKey, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
+import { activity, codexItemKey, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
 import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.ts';
 import { agyModels, codexModels } from '../core/models.ts';
 import { Rpc, unsupported } from '../core/rpc.ts';
@@ -63,7 +63,7 @@ async function* projectPages(rpc: Rpc, job: Job) {
   } while (cursor);
 }
 
-function codexItem(item: CodexItem, goalTurn?: string): Entry | undefined {
+function codexItem(item: CodexItem, goalTurn?: string, legacyKeys = false): Entry | undefined {
   if (item.type === 'userMessage') {
     const body = [],
       images = [];
@@ -77,9 +77,9 @@ function codexItem(item: CodexItem, goalTurn?: string): Entry | undefined {
     return { key: 'user:' + item.id, kind: 'user', body: body.join('\n'), images };
   }
   if (['agentMessage', 'plan'].includes(item.type))
-    return { key: 'ai:' + item.id, kind: 'assistant', body: item.text, questions: item.questions || undefined };
+    return { key: codexItemKey('ai', item.id, legacyKeys ? undefined : goalTurn), kind: 'assistant', body: item.text, questions: item.questions || undefined };
   const desc = activity(item);
-  if (desc) return { key: codexToolKey(item, goalTurn), kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
+  if (desc) return { key: codexItemKey('tool', item.id, legacyKeys && item.type !== 'fileChange' ? undefined : goalTurn), kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
 }
 
 async function codexHistory(rpc: Rpc, job: Job, version?: string) {
@@ -93,20 +93,34 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
     codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
     return { codexStatus };
   }
+  const recoveringGoal = job.mode === 'recover' && (job.goalAction === 'start' || job.goalAction === 'resume' || (!job.goalAction && runsCodexGoal(job.message.text)));
+  const recoveringControl = job.mode === 'recover' && !!job.goalAction && !recoveringGoal;
+  let goalStatus: string | undefined, goalError: string | undefined;
+  if (recoveringGoal || recoveringControl) {
+    try { goalStatus = (await rpc.request('thread/goal/get', { threadId })).goal?.status ?? 'cleared'; }
+    catch (cause) { goalStatus = 'unknown'; goalError = String(cause); }
+  }
+  if (recoveringControl) return { goalStatus, active: thread.status?.type === 'active', error: goalError };
+  const anchor = job.goalCheckpoint?.turnId ?? job.nativeTurn;
   let turns;
   if (thread.historyMode === 'paginated') {
     turns = [];
     let cursor;
+    const seen = new Set<string>();
     do {
       const page: RpcResults['thread/turns/list'] = await rpc.request('thread/turns/list', {
         threadId,
         cursor,
-        sortDirection: 'asc',
+        sortDirection: recoveringGoal ? 'desc' : 'asc',
         itemsView: 'full',
       });
       turns.push(...page.data);
+      if (recoveringGoal && anchor && page.data.some(turn => turn.id === anchor)) break;
       cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw new Error('远端返回了重复的轮次分页游标。');
+      if (cursor) seen.add(cursor);
     } while (cursor);
+    if (recoveringGoal) turns.reverse();
   } else {
     ({ thread } = await rpc.request('thread/read', { threadId, includeTurns: true }));
     turns = thread.turns;
@@ -115,11 +129,20 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
     .filter(item => item.type === 'agentMessage' && item.questions?.length)
     .map(item => ({ itemId: item.id, nativeTurn: t.id, questions: item.questions })));
   const active = thread.status?.type === 'active' || turns.at(-1)?.status === 'inProgress';
-  const recoveringGoal = job.mode === 'recover' && runsCodexGoal(job.message.text);
-  const matching = job.mode === 'recover' ? turns.filter((t) => t.id === job.nativeTurn) : turns;
+  let matching = turns;
+  if (job.mode === 'recover') {
+    const checkpoint = job.goalCheckpoint;
+    if (recoveringGoal) {
+      const index = turns.findIndex(t => t.id === anchor);
+      if (index >= 0) matching = turns.slice(index + (checkpoint?.after ? 1 : 0));
+      else if (!(checkpoint?.after && anchor === '')) {
+        throw new Error('无法定位上次同步的 Codex 原生轮次，请核对远端历史。');
+      }
+    } else matching = turns.filter(t => t.id === anchor);
+  }
   const entries = matching.flatMap((turn) =>
     turn.items.flatMap((item) => {
-      const entry = codexItem(item, recoveringGoal ? turn.id : undefined);
+      const entry = codexItem(item, recoveringGoal ? turn.id : undefined, recoveringGoal && !job.goalCheckpoint);
       if (!entry || (job.mode === 'recover' && entry.kind === 'user')) return [];
       return [
         {
@@ -134,12 +157,7 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   const last = matching.at(-1);
   const status = last?.status === 'interrupted' && last.completedAt == null ? 'unknown' : last?.status;
   if (job.mode === 'read') codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
-  let goalStatus: string | undefined;
-  let error = last?.error?.message;
-  if (recoveringGoal) {
-    try { goalStatus = (await rpc.request('thread/goal/get', {threadId})).goal?.status ?? 'cleared'; }
-    catch (cause) { goalStatus = 'unknown'; error = String(cause); }
-  }
+  const error = goalError || last?.error?.message;
   return { entries, active, status, error, goalStatus, codexStatus };
 }
 
@@ -210,7 +228,7 @@ export async function history(job: Job) {
   try {
     let agyVersion: string | undefined;
     if (agent === 'codex') {
-      const version = await initializeCodex(rpc, job.mode === 'recover' && runsCodexGoal(job.message.text));
+      const version = await initializeCodex(rpc, job.mode === 'recover' && (!!job.goalAction || runsCodexGoal(job.message.text)));
       if (job.mode === 'models') return await codexModels(rpc);
       if (job.mode !== 'list') return await codexHistory(rpc, job, version);
     }

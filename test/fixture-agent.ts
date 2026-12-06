@@ -89,7 +89,9 @@ function goalTurn(step: number) {
     current.items.push(patch);
     codex('item/completed', {item: patch});
     codex('turn/diff/updated', {diff: `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n${diff}`});
-    codex('item/completed', { item: { type: 'agentMessage', id: 'goal-' + turn, text: '目标步骤 ' + step } });
+    const answer = { type: 'agentMessage', id: 'goal-answer', text: '目标步骤 ' + step };
+    current.items.push(answer);
+    codex('item/completed', { item: answer });
     if (objective === '核对多轮目标') {
       if (step === 1) {
         const question = {id:'call_goal', type:'agentMessage', text:'如何继续？', questions:[{title:'如何继续？', options:['继续']}]};
@@ -106,6 +108,26 @@ function goalTurn(step: number) {
     }
     current.status = 'completed';
     codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+    if ((objective === '轮次交界' || objective === '位置已过期') && step === 1) {
+      if (objective === '位置已过期') history.turns.pop();
+      history.turns.push({ id: randomUUID(), status: 'completed', items: [
+        { type: 'agentMessage', id: answer.id, text: '历史中的最终回复' },
+        { ...patch, changes: [{ path: 'second.txt', diff }] },
+      ] });
+      history.goal!.status = 'complete';
+      persist();
+      process.exitCode = 1;
+      process.stdin.destroy();
+      return;
+    }
+    if (objective === '预算检查' && step === 1) {
+      onMarker('.reach-budget', () => {
+        history.goal!.status = 'budgetLimited';
+        persist();
+        codex('thread/goal/updated', { goal: history.goal });
+      });
+      return;
+    }
     if (history.goal?.status === 'active') {
       if (step === 1) { goalTurn(2); return; }
       history.goal.status = 'complete';
@@ -211,7 +233,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       error('原生历史不存在');
       continue;
     }
-    reply({ thread: JSON.parse(readFileSync(record(p.threadId), 'utf8')) });
+    const thread = JSON.parse(readFileSync(record(p.threadId), 'utf8'));
+    if (existsSync(join(cwd, '.paginated-goals'))) {
+      thread.historyMode = 'paginated';
+      thread.turns = [];
+    }
+    reply({ thread });
+  } else if (method === 'thread/turns/list') {
+    const { turns } = JSON.parse(readFileSync(record(p.threadId), 'utf8'));
+    if (p.sortDirection === 'desc') turns.reverse();
+    const index = Number(p.cursor ?? 0);
+    reply({ data: turns.slice(index, index + 1), nextCursor: index + 1 < turns.length ? String(index + 1) : null });
   } else if (
     ['session/new', 'session/load', 'session/resume', 'thread/start', 'thread/resume'].includes(method)
   ) {
@@ -274,8 +306,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!objective) { error('no current goal'); continue; }
     if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
     history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
+    if (p.status === 'active' && objective === '清除后启动') {
+      persist();
+      codex('thread/goal/cleared', {});
+      reply({ goal: history.goal });
+      timer = setTimeout(() => {
+        codex('thread/goal/updated', { goal: history.goal });
+        goalTurn(1);
+      }, 200);
+      continue;
+    }
     persist(); reply({ goal: history.goal }); codex('thread/goal/updated', { goal: history.goal });
-    if (p.status === 'active') {
+    if (p.status === 'active' && objective === '开始事件前断开') {
+      history.turns.push({ id: randomUUID(), status: 'completed', items: [
+        { type: 'agentMessage', id: 'goal-answer', text: '离线完成的第一轮' },
+      ] });
+      history.goal.status = 'complete';
+      persist();
+      process.exitCode = 1;
+      process.stdin.destroy();
+    } else if (p.status === 'active') {
       goalTurn(1);
     }
   } else if (method === 'thread/compact/start') {

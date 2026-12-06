@@ -1,5 +1,5 @@
 import { agyChanges } from './diffs.ts';
-import type { AgentContext, AgyCapabilities, AgyTool, Notification } from './protocol.ts';
+import type { AgentContext, AgyCapabilities, AgyTool, GoalResult, Notification } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
 import type { Command } from './types.ts';
 import { unsupported } from './rpc.ts';
@@ -61,7 +61,7 @@ export function agyCommandUpdates() {
   };
 }
 
-export async function runAgy(ctx: AgentContext) {
+export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | undefined> {
   let sessionId: string, accepting = false, textKey: string | null;
   let sequence = 0;
   const tools = new Map<string, AgyTool>();
@@ -171,18 +171,21 @@ export async function runAgy(ctx: AgentContext) {
       throw new Error('agy 未声明此命令。输入 / 查看当前会话可用的命令。');
     }
   }
-  if (cancelled) return '已停止。';
+  if (cancelled) return command?.name === 'goal' ? { note: '已停止。', goalStatus: 'paused' } : '已停止。';
   accepting = true;
   const prompt: ({type: 'text'; text: string} | {type: 'image'; mimeType: string; data: string})[] = ctx.message.images.map(img => ({ type: 'image' as const, mimeType: img.mime, data: img.data }));
   if (text) prompt.unshift({ type: 'text', text });
   ctx.started('');
   const result = await rpc.request('session/prompt', { sessionId, prompt }, 0);
-  if (result.stopReason === 'cancelled' || cancelled) return '已停止。';
   if (command?.name === 'goal') {
-    if (result.stopReason === 'end_turn') return 'Antigravity 目标轮次已完成。';
+    if (result.stopReason === 'cancelled' || cancelled) return { note: '已停止。', goalStatus: 'paused' };
+    if (result.stopReason === 'end_turn') return { note: 'Antigravity 目标轮次已完成。', goalStatus: 'complete' };
     const reasons: Record<string, string> = { max_tokens: '达到 token 上限', max_turn_requests: '达到轮次请求上限', refusal: '拒绝继续执行' };
-    throw new Error('Antigravity 目标已暂停。' + (reasons[result.stopReason ?? ''] || '未知停止原因') + '（' + (result.stopReason || '未提供') + '）。');
+    const reason = result.stopReason ?? '';
+    const goalStatus = reason === 'refusal' ? 'blocked' : Object.hasOwn(reasons, reason) ? 'usageLimited' : 'unknown';
+    return { goalStatus, failed: true, note: 'Antigravity 目标已暂停。' + (reasons[reason] || '未知停止原因') + '（' + (reason || '未提供') + '）。' };
   }
+  if (result.stopReason === 'cancelled' || cancelled) return '已停止。';
   if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
   if (command?.name === 'compact' && result.stopReason === 'end_turn') return 'agy 已处理上下文压缩命令。';
 }

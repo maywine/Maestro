@@ -1386,6 +1386,12 @@ test('Antigravity 目标达到上限或被拒绝时保留目标并暂停队列',
     assert.deepEqual(paused.queue?.map(q=>q.text),['后续检查']);
     await h.w.send({id,text:'/goal status'});
     assert.match(h.w.store.history(id).messages.at(-1)!.body,/目标已暂停/);
+    await h.w.send({id,text:'/goal resume'});
+    await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('（' + reason + '）'));
+    await h.w.send({id,text:'/goal edit 正常执行'});
+    await h.w.send({id,text:'/goal resume'});
+    await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+    assert.equal(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body==='后续检查').length,1);
   }
 });
 
@@ -1419,6 +1425,8 @@ test('Codex 多轮目标的回答核对原生轮次，断线后按目标状态�
   const sent = JSON.parse(readFileSync(join(h.project.cwd,'.maestro-fixture-steers'),'utf8').trim());
   assert.equal(sent.expectedTurnId,running.nativeTurn);
   const before = h.w.store.history(id).messages.filter(m=>m.fileChanges?.length);
+  await h.w.enqueue({id, text:'队列一', expectedTurn:running.turn});
+  await h.w.enqueue({id, text:'队列二', expectedTurn:running.turn});
   writeFileSync(join(h.project.cwd,'.disconnect-goal'), '');
   const recovered = await h.matches(id,(s,ms) => ms.at(-1)?.body.includes('/goal resume') && s);
   assert.equal(recovered.state,'idle');
@@ -1428,5 +1436,89 @@ test('Codex 多轮目标的回答核对原生轮次，断线后按目标状态�
   assert.deepEqual(records.map(m=>m.id),before.map(m=>m.id));
   assert.deepEqual(turnReports(records).map(([,g])=>g.files.map(f=>f.path)),[['second.txt'],['first.txt']]);
   await h.w.send({id,text:'/goal status'});
-  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome === 'goalActive' && ms.at(-1)?.body.includes('目标执行中'));
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome === 'goalNeedsResume' && ms.at(-1)?.body.includes('目标执行中'));
+  await h.detach(); await h.stopService(); await h.start(); h.attach();
+  await h.w.send({id,text:'/goal'});
+  const pending = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标执行中') && s);
+  assert.equal(pending.outcome,'goalNeedsResume');
+  assert.equal(pending.queuePaused,true);
+  assert.deepEqual(pending.queue?.map(q=>q.text),['队列一','队列二']);
+  assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
+  await assert.rejects(h.w.send({id,text:'插队'}), /排队/);
+  await assert.rejects(h.w.resumeQueue(id,false), /goal pause/);
+  await h.w.send({id,text:'/goal pause'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queue?.length===2 && ms.at(-1)?.body.includes('目标已暂停'));
+  await h.w.send({id,text:'/goal edit 继续完成'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已暂停 · 继续完成'));
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body.startsWith('队列')).map(m=>m.body), ['队列一','队列二']);
+});
+
+test('Codex 预算用尽后保留队列，清除目标及空目标恢复均不放行消息', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 预算检查'});
+  const turn = await h.matches(id,s=>s.state==='running' && s.turn);
+  await h.w.enqueue({id,text:'预算后发送',expectedTurn:turn});
+  writeFileSync(join(h.project.cwd,'.reach-budget'),'');
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算'));
+  for (const [text, expected] of [['/goal status','已达目标预算'],['/goal resume','已达目标预算'],['/goal clear','目标已清除'],['/goal resume','此会话没有目标']]) {
+    await h.w.send({id,text});
+    await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes(expected));
+  }
+  assert.equal(h.w.store.history(id).messages.some(m=>m.body==='预算后发送'),false);
+  await h.w.resumeQueue(id,false);
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='续聊完成');
+});
+
+for (const paginated of [false, true]) {
+  test('Codex 在轮次交界断线后补回最终回复，历史分页=' + paginated, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({projectId:h.id,agent:'codex'});
+    if (paginated) writeFileSync(join(h.project.cwd,'.paginated-goals'),'');
+    await h.w.send({id,text:'普通消息'});
+    await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='首轮完成');
+    await h.w.send({id,text:'/goal 轮次交界'});
+    const recovered = await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='completed' && ms.at(-1)?.body.includes('原生目标确认完成') && s);
+    const messages = h.w.store.history(id).messages;
+    assert.deepEqual(messages.filter(m=>m.kind==='assistant').map(m=>m.body),['首轮完成','目标步骤 1','历史中的最终回复']);
+    assert.deepEqual(turnReports(messages.filter(m=>m.originTurn===recovered.turn)).map(([,g])=>g.files.map(f=>f.path)),[['second.txt'],['first.txt']]);
+  });
+}
+
+test('Codex 在首个轮次通知前断线，只补回本次目标的历史', async t => {
+  const h = await setup(t);
+  writeFileSync(join(h.project.cwd,'.paginated-goals'),'');
+  for (const existing of [false,true]) {
+    const id = h.w.createSession({projectId:h.id,agent:'codex'});
+    if (existing) {
+      await h.w.send({id,text:'准备已有会话'});
+      await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='首轮完成');
+    }
+    await h.w.send({id,text:'/goal 开始事件前断开'});
+    await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='completed' && ms.at(-1)?.body.includes('原生目标确认完成'));
+    const replies = h.w.store.history(id).messages.filter(m=>m.kind==='assistant').map(m=>m.body);
+    assert.deepEqual(replies,existing ? ['首轮完成','离线完成的第一轮'] : ['离线完成的第一轮']);
+  }
+});
+
+test('历史缺少上次同步的位置时，Codex 目标保留待核对状态', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 位置已过期'});
+  await h.matches(id,(s,ms)=>s.state==='unknown' && s.queuePaused && ms.at(-1)?.body.includes('无法定位'));
+  assert.equal(h.w.store.history(id).messages.some(m=>m.body==='历史中的最终回复'),false);
+});
+
+test('Codex 创建目标时收到旧的清除通知，会等待新目标完成', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 原目标'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成 · 原目标'));
+  await h.w.send({id,text:'/goal clear'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='目标已清除。');
+  await h.w.send({id,text:'/goal 清除后启动'});
+  const done = await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='completed' && ms.at(-1)?.body.includes('目标已完成 · 清除后启动') && s);
+  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.originTurn===done.turn && m.kind==='assistant').map(m=>m.body),['目标步骤 1','目标步骤 2']);
 });

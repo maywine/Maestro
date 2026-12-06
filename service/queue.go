@@ -75,8 +75,12 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 	if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
 		return job{}, err
 	}
-	if count > 0 {
+	action := parseGoalAction(p.Message.Text)
+	if count > 0 && (action == "" || action == "start") {
 		return job{}, errors.New("请先继续或撤回已排队的消息")
+	}
+	if s.GoalNeedsResume && action == "" && !strings.HasPrefix(strings.TrimSpace(p.Message.Text), "/") {
+		return job{}, errors.New("请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后发送消息")
 	}
 	if s.State == "unknown" && p.Confirmed {
 		acknowledgeAgyGoal(s)
@@ -88,18 +92,22 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	s.Project = p.Project
 	s.Turn = p.Operation
 	s.NativeTurn = ""
+	s.GoalCheckpoint = nil
+	s.GoalAction = parseGoalAction(p.Message.Text)
 	s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
 	s.State = "connecting"
-	s.Outcome = ""
 	s.Requests = nil
-	s.QueuePaused = false
+	if !s.GoalAction.manages() {
+		s.Outcome = ""
+		s.QueuePaused = false
+	}
 	if err := add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
 		return job{}, err
 	}
 	if p.Preference != nil {
 		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
 	}
-	next := job{params: p, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
+	next := job{params: p, GoalNeedsResume: s.GoalNeedsResume, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
 	next.Native, next.Turn = s.Native, s.Turn
 	return next, nil
 }
@@ -121,7 +129,7 @@ func (sv *server) drainLocked(id string) error {
 		if err != nil {
 			return err
 		}
-		if s.State != "idle" || s.QueuePaused {
+		if s.State != "idle" || s.QueuePaused || s.GoalNeedsResume {
 			return nil
 		}
 		var data []byte

@@ -18,7 +18,16 @@ import type {
 } from './types.ts';
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
+export interface GoalCheckpoint {
+  nativeId: string;
+  turnId: string;
+  after: boolean;
+}
+
 export interface Job {
+  goalAction?: 'status' | 'pause' | 'resume' | 'clear' | 'edit' | 'start';
+  goalNeedsResume?: boolean;
+  goalCheckpoint?: GoalCheckpoint;
   id?: string;
   tree?: { base: string; head?: string; baseHead?: string };
   mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory';
@@ -39,7 +48,7 @@ export interface Job {
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
   project: AgentProject;
-  session: Pick<Job, 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
+  session: Pick<Job, 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
   previousStatus?: CodexStatus;
   previousAgyStatus?: AgentStatus;
@@ -51,6 +60,7 @@ export interface AgentContext {
   setModel(model: string): void;
   setServiceTier(tier: string): void;
   setCommand(fn: (message: Job['message']) => Promise<string>): void;
+  checkpoint(value: GoalCheckpoint): Promise<void>;
   ready(id: string): Promise<void>;
   started(id: string): void;
   setSteer(fn: Steer): void;
@@ -94,6 +104,11 @@ export interface ThreadGoal {
   status: 'active' | 'paused' | 'blocked' | 'complete' | 'usageLimited' | 'budgetLimited';
   tokensUsed: number;
   tokenBudget: number | null;
+}
+export interface GoalResult {
+  goalStatus: ThreadGoal['status'] | 'cleared' | 'unknown';
+  note: string;
+  failed?: boolean;
 }
 export interface ThreadResponse {
   serviceTier?: string | null;

@@ -189,18 +189,30 @@ func (sv *server) recoverTasks() error {
 func (sv *server) reconcile(s session) {
 	var h snapshot
 	var err error
-	if s.Native != "" {
-		p := params{ID: s.ID, Project: s.Project, Native: s.Native, Agent: s.Agent}
+	native := s.Native
+	if s.GoalCheckpoint != nil {
+		native = s.GoalCheckpoint.Native
+	}
+	if native != "" {
+		p := params{ID: s.ID, Project: s.Project, Native: native, Agent: s.Agent}
 		var data json.RawMessage
-		if s.Agent == "codex" {
+		if s.Agent == "codex" && s.GoalAction == "" {
 			err = sv.j.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.body') FROM events
 				WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? LIMIT 1`, s.ID, s.Turn+"/user").Scan(&p.Message.Text)
 			if errors.Is(err, sql.ErrNoRows) {
 				err = nil
 			}
 		}
+		if err == nil && s.Agent == "codex" && s.GoalCheckpoint == nil && s.NativeTurn == "" && parseGoalAction(p.Message.Text).executes() {
+			err = sv.j.QueryRow(`SELECT json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') FROM events
+				WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? AND json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') != ''
+				ORDER BY seq DESC LIMIT 1`, s.ID, s.Turn+"/state").Scan(&s.NativeTurn)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+		}
 		if err == nil {
-			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", NativeTurn: s.NativeTurn})
+			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", GoalAction: s.GoalAction, NativeTurn: s.NativeTurn, GoalCheckpoint: s.GoalCheckpoint})
 		}
 		if err == nil {
 			err = json.Unmarshal(data, &h)
@@ -211,10 +223,13 @@ func (sv *server) reconcile(s session) {
 		reason += "\n" + err.Error()
 	}
 	err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
+		if current.Turn != s.Turn || current.State != "recovering" {
+			return nil
+		}
 		current.QueuePaused = true
 		current.State = "unknown"
 		current.Outcome = "unknown"
-		if s.Agent == "codex" && s.NativeTurn != "" {
+		if s.Agent == "codex" && (s.NativeTurn != "" || s.GoalCheckpoint != nil) {
 			for _, e := range h.Entries {
 				e.Key = s.Turn + "/" + e.Key
 				if err := add(tx, current, e); err != nil {
@@ -228,16 +243,18 @@ func (sv *server) reconcile(s session) {
 			}
 		}
 		if h.GoalStatus != "" {
-			current.State, current.Outcome = "idle", "interrupted"
+			current.State = "idle"
+			current.applyGoalStatus(h.GoalStatus)
+			if current.Native == "" && h.GoalStatus != "cleared" && h.GoalStatus != "unknown" {
+				current.Native = native
+			}
 			switch {
 			case h.Active || h.GoalStatus == "unknown":
 				current.State, current.Outcome = "unknown", "unknown"
 				reason = "请先核对 Codex 原生目标和正在执行的轮次，再决定是否恢复。" + h.Error
 			case h.GoalStatus == "active":
-				current.Outcome = "goalNeedsResume"
 				reason = "连接已中断，原生目标仍为执行中。发送 /goal resume 继续执行，或发送 /goal pause 暂停目标。"
 			case h.GoalStatus == "complete":
-				current.Outcome = "completed"
 				reason = "已从 Codex 原生目标确认完成。"
 			case h.GoalStatus == "cleared":
 				reason = "Codex 原生目标已清除。"

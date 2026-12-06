@@ -50,28 +50,31 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
-	AgyGoal      *agyGoal        `json:"agyGoal,omitempty"`
-	ServiceTier  string          `json:"serviceTier,omitempty"`
-	ContextStart int64           `json:"contextStart,omitempty"`
-	ContextTitle string          `json:"contextTitle,omitempty"`
-	QueuePaused  bool            `json:"queuePaused,omitempty"`
-	Queue        []queuedMessage `json:"queue,omitempty"`
-	Compacting   bool            `json:"compacting,omitempty"`
-	Effort       string          `json:"effort,omitempty"`
-	Model        string          `json:"model,omitempty"`
-	CodexStatus  *codexStatus    `json:"codexStatus,omitempty"`
-	AgyStatus    *agentStatus    `json:"agyStatus,omitempty"`
-	Outcome      string          `json:"outcome,omitempty"`
-	ID           string          `json:"id"`
-	Project      project         `json:"project"`
-	Agent        string          `json:"agent"`
-	Native       string          `json:"nativeId"`
-	State        string          `json:"state"`
-	Turn         string          `json:"turn"`
-	NativeTurn   string          `json:"nativeTurn"`
-	Requests     []question      `json:"requests"`
-	Seq          int64           `json:"seq"`
-	Imported     bool            `json:"imported"`
+	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
+	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
+	GoalAction      goalAction      `json:"goalAction,omitempty"`
+	AgyGoal         *agyGoal        `json:"agyGoal,omitempty"`
+	ServiceTier     string          `json:"serviceTier,omitempty"`
+	ContextStart    int64           `json:"contextStart,omitempty"`
+	ContextTitle    string          `json:"contextTitle,omitempty"`
+	QueuePaused     bool            `json:"queuePaused,omitempty"`
+	Queue           []queuedMessage `json:"queue,omitempty"`
+	Compacting      bool            `json:"compacting,omitempty"`
+	Effort          string          `json:"effort,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	CodexStatus     *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus       *agentStatus    `json:"agyStatus,omitempty"`
+	Outcome         string          `json:"outcome,omitempty"`
+	ID              string          `json:"id"`
+	Project         project         `json:"project"`
+	Agent           string          `json:"agent"`
+	Native          string          `json:"nativeId"`
+	State           string          `json:"state"`
+	Turn            string          `json:"turn"`
+	NativeTurn      string          `json:"nativeTurn"`
+	Requests        []question      `json:"requests"`
+	Seq             int64           `json:"seq"`
+	Imported        bool            `json:"imported"`
 }
 type entry struct {
 	NativeTurn  string          `json:"nativeTurn,omitempty"`
@@ -132,6 +135,9 @@ func load(q queryer, id string) (session, error) {
 	err := q.QueryRow("SELECT meta FROM sessions WHERE id=?", id).Scan(&data)
 	if err == nil {
 		err = json.Unmarshal(data, &s)
+		if s.Outcome == "goalNeedsResume" || (s.State == "idle" && s.Outcome == "goalActive") {
+			s.GoalNeedsResume, s.QueuePaused, s.Outcome = true, true, "goalNeedsResume"
+		}
 	}
 	return s, err
 }
