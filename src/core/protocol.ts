@@ -104,6 +104,7 @@ export interface ThreadInfo {
   historyMode?: string;
 }
 export interface ThreadGoal {
+  createdAt?: number;
   objective: string;
   status: 'active' | 'paused' | 'blocked' | 'complete' | 'usageLimited' | 'budgetLimited';
   tokensUsed: number;

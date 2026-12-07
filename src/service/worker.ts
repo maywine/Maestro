@@ -22,6 +22,7 @@ let command: ((message: Job['message']) => Promise<string>) | undefined;
 type Supplement = {type: 'steer' | 'codexCommand'; key: string; nativeTurn: string; message: Job['message']};
 type Control = Supplement | {type: 'ready' | 'stop'} | {type: 'answer'; key: string; answer?: string};
 let nativeReady = false, checkpointReady = false;
+let interrupting: Promise<unknown> | undefined;
 const questions = new Map<string, (answer: string | null) => void>();
 let commandFinished = Promise.resolve();
 const supplements = new Set<Promise<void>>();
@@ -55,7 +56,7 @@ function control(packet: Control) {
   for (const resolve of questions.values()) resolve(null);
   if (!interrupt) rpc?.close(new Error('连接已停止。'));
   else {
-    Promise.resolve()
+    interrupting = Promise.resolve()
       .then(interrupt)
       .catch((error) => rpc?.close(error));
     stopTimer = setTimeout(() => rpc?.close(new Error('停止操作尚未得到 CLI 确认。')), 5000);
@@ -146,7 +147,8 @@ async function run(job: Job) {
   steer = null;
   command = undefined;
   await Promise.all(supplements);
-  if (job.goalCheckpoint && typeof note === 'object' && (!job.goalAction || job.goalAction === 'resume' || note.goalStatus === 'cleared')) {
+  const pausedByStop = stopping && typeof note === 'object' && note.goalStatus === 'paused';
+  if (!pausedByStop && job.goalCheckpoint && typeof note === 'object' && (!job.goalAction || job.goalAction === 'resume' || note.goalStatus === 'cleared')) {
     try { await restoreGoalHistory(note.goalStatus); }
     catch (cause) {
       if (job.goalAction !== 'clear' || !job.goalCheckpoint.checked || note.goalStatus !== 'cleared' ||
@@ -165,6 +167,7 @@ lines.on('line', (line) => {
   }
   started = true;
   run(packet)
+    .finally(async () => { if (interrupting) await Promise.race([interrupting, rpc.closed]); })
     .then((result) => write({ type: 'done', result: result || {} }))
     .catch((error) => {
       if (stopping && !nativeReady && !checkpointReady) write({ type: 'done', result: { note: '已停止。' } });

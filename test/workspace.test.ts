@@ -1947,3 +1947,116 @@ test('继续队列在核对阶段重启服务，队首只在重试后写入一�
   await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
   assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body.startsWith('未发送')).map(m=>m.body),['未发送一','未发送二']);
 });
+
+for (const decision of ['apply', 'cancel', 'write-error']) {
+  test('编辑期间替换目标会保留输入并再次确认 · ' + decision, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+    await h.w.send({ id, text: '/goal 原目标' });
+    const native = await h.matches(id, s => s.state === 'idle' && s.nativeId);
+    const file = join(h.project.cwd, '.maestro-fixture-codex-' + native + '.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8'));
+    function replace(objective: string, createdAt: number) {
+      const record = read();
+      record.goal = { ...record.goal, objective, status: 'paused', createdAt };
+      writeFileSync(file, JSON.stringify(record));
+    }
+    writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
+    replace('原目标', 100);
+    await h.w.send({ id, text: '/goal edit' });
+    const input = await h.matches(id, s => s.requests.find(q => q.freeText));
+    assert.equal(input.details, '原目标');
+    replace('替换目标', 101);
+    await h.w.answer({ id, key: input.key, answer: '我的修改' });
+    const confirm = () => h.matches(id, s => s.requests.find(q => q.options.some(o => o.id === 'apply')));
+    const first = await confirm();
+    assert.ok(first.details?.includes('替换目标') && first.details.includes('我的修改'));
+    assert.equal(read().goal.objective, '替换目标');
+    replace('替换目标', 102);
+    await h.w.answer({ id, key: first.key, answer: 'apply' });
+    const second = await confirm();
+    assert.notEqual(second.key, first.key);
+    assert.equal(read().goal.objective, '替换目标');
+    if (decision === 'write-error') writeFileSync(join(h.project.cwd, '.reject-goal-edit'), '');
+    await h.w.answer({ id, key: second.key, answer: decision === 'cancel' ? 'cancel' : 'apply' });
+    const expected = decision === 'write-error' ? 'active writer' : decision === 'apply' ? '我的修改' : '已取消修改';
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes(expected));
+    const drafts = h.w.store.history(id).messages.filter(m => m.body === '待确认的目标修改：\n我的修改');
+    assert.equal(drafts.length, 1);
+    assert.equal(read().goal.objective, decision === 'apply' ? '我的修改' : '替换目标');
+  });
+}
+
+for (const phase of ['resume-response', 'resume-history', 'paused-history', 'pause-rejected']) {
+  test('恢复目标期间停止会保留队列并等待原生停止 · ' + phase, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+    await h.w.send({ id, text: '/goal 可暂停' });
+    const run = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
+    await h.w.enqueue({ id, expectedTurn: run.turn, text: '等待目标结束' });
+    await h.w.send({ id, text: '/goal pause', steerTurn: run.turn });
+    await h.matches(id, s => s.state === 'idle' && s.queuePaused);
+    const file = join(h.project.cwd, '.maestro-fixture-codex-' + run.nativeId + '.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8'));
+    const record = read();
+    if (phase !== 'paused-history') record.goal.status = 'active';
+    writeFileSync(file, JSON.stringify(record));
+    const mark = (name: string) => writeFileSync(join(h.project.cwd, name), '');
+    const waitFor = (name: string) => until(() => existsSync(join(h.project.cwd, name)));
+    mark(phase === 'resume-response' ? '.hold-resume-response' : '.hold-resume-history');
+    mark('.hold-interrupt-completion');
+    if (phase === 'pause-rejected') mark('.reject-goal-pause');
+    await h.w.send({ id, text: '/goal resume' });
+    await waitFor(phase === 'resume-response' ? '.awaiting-resume-response' : '.reading-resume-history');
+    await h.w.stop(id);
+    if (phase !== 'paused-history') {
+      await waitFor('.interrupted-turn');
+      assert.equal(read().goal.status, phase === 'pause-rejected' ? 'active' : 'paused');
+      await h.matches(id, s => s.state === 'stopping' && s.queue?.length === 1);
+    }
+    mark('.release-resume-response');
+    mark('.release-interrupt-completion');
+    const outcome = phase === 'pause-rejected' ? 'goalNeedsResume' : 'interrupted';
+    const stopped = await h.matches(id, s => s.state === 'idle' && s.outcome === outcome && s);
+    assert.equal(read().goal.status, phase === 'pause-rejected' ? 'active' : 'paused');
+    assert.equal(read().turns.length, record.turns.length + (phase === 'paused-history' ? 0 : 1));
+    if (phase !== 'paused-history') {
+      const stoppedTurn = readFileSync(join(h.project.cwd, '.interrupted-turn'), 'utf8');
+      assert.equal(read().turns.at(-1).id, stoppedTurn);
+      assert.equal(read().turns.at(-1).status, 'interrupted');
+    }
+    assert.ok(stopped.queuePaused && stopped.queue?.length === 1);
+    mark('.release-resume-history');
+    const later = read();
+    later.goal.status = 'complete';
+    later.turns.push({ id: 'after-stop', status: 'completed', items: [{ type: 'agentMessage', id: 'final', text: '停止后从原生历史补回' }] });
+    writeFileSync(file, JSON.stringify(later));
+    rmSync(join(h.project.cwd, phase === 'resume-response' ? '.hold-resume-response' : '.hold-resume-history'));
+    await h.w.send({ id, text: '/goal resume' });
+    await h.matches(id, (s, ms) => s.state === 'idle' && !s.queue?.length && ms.at(-1)?.body === '续聊完成');
+    const messages = h.w.store.history(id).messages;
+    const replay = messages.findIndex(m => m.body === '停止后从原生历史补回');
+    assert.ok(replay >= 0 && replay < messages.findIndex(m => m.kind === 'user' && m.body === '等待目标结束'));
+  });
+}
+
+test('编辑期间目标被清除会保留草稿，仅用量变化仍可直接提交', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.send({ id, text: '/goal 输入测试' });
+  const native = await h.matches(id, s => s.state === 'idle' && s.nativeId);
+  const file = join(h.project.cwd, '.maestro-fixture-codex-' + native + '.json');
+  writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
+  for (const clear of [false, true]) {
+    await h.w.send({ id, text: '/goal edit' });
+    const question = await h.matches(id, s => s.requests.find(q => q.freeText));
+    const record = JSON.parse(readFileSync(file, 'utf8'));
+    if (clear) delete record.goal;
+    else record.goal.tokensUsed++;
+    writeFileSync(file, JSON.stringify(record));
+    const draft = clear ? '待重新使用的文字' : '修改后的原目标';
+    await h.w.answer({ id, key: question.key, answer: draft });
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes(draft));
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).goal?.objective, clear ? undefined : draft);
+  }
+});

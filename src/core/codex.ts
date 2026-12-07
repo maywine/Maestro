@@ -114,7 +114,7 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
 export async function runCodex(ctx: AgentContext) {
   let threadId: string, turnId: string, accepting = false;
   const command = sessionCommand(ctx.message.text);
-  const goalRun = runsCodexGoal(ctx.message.text) ? new CodexGoalRun(() => turnId) : undefined;
+  const goalRun = runsCodexGoal(ctx.message.text) ? new CodexGoalRun() : undefined;
   let status: CodexStatus, weeklyRevision = 0;
   const earlyUsage = new Map<string, TokenUsage>();
   function updateStatus(patch: Partial<CodexStatus>) {
@@ -201,6 +201,9 @@ export async function runCodex(ctx: AgentContext) {
   };
 
   const notify: NotificationHandler = (...event) => {
+    const [method, p] = event;
+    if ((method === 'turn/started' || method === 'turn/completed') && p.threadId === (threadId || ctx.session.nativeId))
+      goalRun?.trackTurn(p.turn.id, method === 'turn/started');
     if (startupEvents) startupEvents.push(event);
     else handleNotification(...event);
   };
@@ -245,11 +248,13 @@ export async function runCodex(ctx: AgentContext) {
     if (!goalPlan && ctx.session.goalNeedsResume) throw new Error('请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续会话。');
     if (ctx.session.goalCheckpoint && (!goalPlan || goalPlan.action === 'create')) await ctx.syncBeforeNewTurn();
     if (goalPlan && !ctx.session.goalCheckpoint) await checkpointGoalThread(ctx, rpc, ctx.session.nativeId);
+    const attached = goalPlan && goalPlan.action !== 'create' ? Promise.withResolvers<void>() : undefined;
+    if (attached) goalRun?.enableStop(ctx, rpc, ctx.session.nativeId, attached.promise);
     try {
       thread = await rpc.request('thread/resume', { threadId: ctx.session.nativeId, ...settings, excludeTurns: true });
     } catch (error) {
       throw new Error('无法恢复 Codex 会话。' + (error instanceof Error ? error.message : String(error)) + '。请检查开发机账号和历史，或新建会话。');
-    }
+    } finally { attached?.resolve(); }
   } else {
     thread = await rpc.request('thread/start', { ...settings, ephemeral: false });
   }
@@ -300,12 +305,16 @@ export async function runCodex(ctx: AgentContext) {
     return (await goalControl(liveRpc, threadId, live.args)).note;
   });
   if (goalRun && goalPlan) {
-    if (ctx.session.goalCheckpoint) await ctx.restoreGoalHistory(() => {
-      for (const [method, p] of startupEvents ?? []) {
-        if (method === 'turn/started' && p.threadId === threadId) return p.turn.id;
-      }
-    });
-    try { return await goalRun.run(ctx, rpc, threadId, goalPlan, listen); }
+    if (goalPlan.action === 'create') goalRun.enableStop(ctx, rpc, threadId);
+    const restore = async () => {
+      if (!ctx.session.goalCheckpoint) return;
+      await ctx.restoreGoalHistory(() => {
+        for (const [method, p] of startupEvents ?? []) {
+          if (method === 'turn/started' && p.threadId === threadId) return p.turn.id;
+        }
+      });
+    };
+    try { return await goalRun.run(ctx, rpc, threadId, goalPlan, restore, listen); }
     finally { accepting = false; }
   }
   if (invocation.compact) {

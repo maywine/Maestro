@@ -250,7 +250,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       thread.historyMode = 'paginated';
       thread.turns = [];
     }
-    reply({ thread });
+    if (resumed && p.includeTurns && existsSync(join(cwd, '.hold-resume-history'))) {
+      writeFileSync(join(cwd, '.reading-resume-history'), '');
+      onMarker('.release-resume-history', () => reply({ thread }));
+    } else reply({ thread });
   } else if (method === 'thread/turns/list') {
     const { turns } = JSON.parse(readFileSync(record(p.threadId), 'utf8'));
     if (p.sortDirection === 'desc') turns.reverse();
@@ -309,8 +312,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     serviceTier = p.serviceTier ?? history.serviceTier ?? null;
     model = p.model ?? model;
     effort = p.config?.model_reasoning_effort ?? effort;
-    reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
-      thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
+    const opened = agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
+      thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } };
+    if (method === 'thread/resume' && existsSync(join(cwd, '.hold-resume-response'))) {
+      writeFileSync(join(cwd, '.awaiting-resume-response'), '');
+      onMarker('.release-resume-response', () => reply(opened));
+    } else reply(opened);
   } else if (method?.startsWith('thread/goal/')) {
     if (!existsSync(record(p.threadId)) && existsSync(join(cwd,'.unpersisted-thread'))) {
       if (method === 'thread/goal/get' && existsSync(join(cwd, '.transient-goal-read'))) error('暂时无法核对目标');
@@ -320,6 +327,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
     if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
     if (method === 'thread/goal/get') {
+      if (existsSync(join(cwd, '.external-goal-edit'))) history = JSON.parse(readFileSync(record(nativeId), 'utf8'));
       if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read'))) {
         error('暂时无法核对新目标');
         continue;
@@ -338,6 +346,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       const cleared = !!history.goal;
       delete history.goal;
       persist(); reply({cleared}); codex('thread/goal/cleared', {});
+      continue;
+    }
+    if (p.objective && existsSync(join(cwd, '.reject-goal-edit'))) {
+      error('thread already has an active writer');
+      continue;
+    }
+    if (p.status === 'paused' && existsSync(join(cwd, '.reject-goal-pause'))) {
+      error('暂停目标失败');
       continue;
     }
     const objective = p.objective ?? history.goal?.objective;
@@ -528,6 +544,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     finish(!(answer?.decision === 'accept' || answer?.outcome?.optionId === 'allow'));
   else if (method === 'turn/interrupt' || method === 'session/cancel') {
     if (id != null) reply({});
-    finish(true);
+    if (method === 'turn/interrupt' && existsSync(join(cwd, '.hold-interrupt-completion'))) {
+      clearTimeout(timer);
+      writeFileSync(join(cwd, '.interrupted-turn'), p.turnId);
+      onMarker('.release-interrupt-completion', () => finish(true));
+    } else finish(true);
   } else if (id != null) error('unexpected method ' + method);
 }
