@@ -171,6 +171,8 @@ func (sv *server) fireRoutine(id, cwd, operation string, now int64) (string, err
 		}
 		err = tx.QueryRow(`SELECT r.session FROM routine_runs r JOIN sessions s ON s.id=r.session
       WHERE r.routine=? AND (json_extract(CAST(s.meta AS TEXT),'$.state')!='idle'
+        OR json_extract(CAST(s.meta AS TEXT),'$.goalNeedsResume')=1
+        OR json_extract(CAST(s.meta AS TEXT),'$.outcome') IN ('goalNeedsResume','goalActive')
         OR EXISTS(SELECT 1 FROM queued_messages q WHERE q.id=s.id)) ORDER BY r.rowid DESC LIMIT 1`, id).Scan(&sessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -185,8 +187,9 @@ func (sv *server) fireRoutine(id, cwd, operation string, now int64) (string, err
 				return err
 			}
 			sessionID = rand.Text()
-			s := session{ID: sessionID, Project: proj, Agent: spec.Agent}
-			next, err = prepareTurn(tx, &s, params{ID: sessionID, Project: proj, Agent: spec.Agent, Operation: rand.Text(), Message: message{Text: spec.Prompt}})
+			s := session{ID: sessionID, Project: proj, Agent: spec.Agent, State: "idle"}
+			p := params{ID: sessionID, Project: proj, Agent: spec.Agent, Operation: rand.Text(), Message: message{Text: spec.Prompt}}
+			next, _, err = dispatchSessionMessage(tx, &s, p, nil, "send")
 			if err != nil {
 				return err
 			}

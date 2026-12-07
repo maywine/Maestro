@@ -69,6 +69,7 @@ export interface AgentStatus {
 }
 export interface QuotaBucket { group: string; window: string; remaining: number; resetsAt?: string }
 export interface CodexStatus extends AgentStatus {
+  serviceTier?: string;
   weekly?: { remaining: number; resetsAt?: number };
 }
 export interface StoredSession {
@@ -189,6 +190,7 @@ export type ProjectProbe = Probe & { details?: Record<Agent, string> };
 
 export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
 export interface Entry {
+  nativeTurn?: string;
   key?: string;
   kind: MessageKind | 'state';
   body?: string;
@@ -217,6 +219,7 @@ export interface SyncPage {
   events: { seq: number; entry: Entry & { key: string; body: string; time: number } }[];
 }
 export interface QuestionHistory {
+  nativeTurn?: string;
   itemId: string;
   questions: Question[];
 }
@@ -224,5 +227,6 @@ export interface SendInput extends MessageInput {
   id: string;
   confirmed?: boolean;
   steerTurn?: string;
+  expectedNativeTurn?: string;
   expectedTurn?: string;
 }

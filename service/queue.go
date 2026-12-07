@@ -52,29 +52,105 @@ func readQueued(db queryer, id, key string) (params, error) {
 	return item, err
 }
 
-func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
+func dispatchSessionMessage(tx *sql.Tx, s *session, p params, t *task, method string) (job, control, error) {
+	fields := strings.Fields(p.Message.Text)
+	if method == "agyGoal" || (s.Agent == "agy" && len(fields) > 0 && fields[0] == "/goal") {
+		return applyAgyGoal(tx, s, p, t)
+	}
+	next, err := startSessionMessage(tx, s, p, t)
+	return next, control{}, err
+}
+
+func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error) {
+	if active(s.State) || t != nil {
+		return job{}, errors.New("请等待本轮结束或先停止生成")
+	}
+	if (s.State == "unknown" || s.Imported) && !p.Confirmed {
+		return job{}, errors.New("请先检查原任务并确认终端已结束本轮")
+	}
+	if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
+		return job{}, errors.New("缺少消息")
+	}
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
+		return job{}, err
+	}
+	action := parseGoalAction(p.Message.Text)
+	if count > 0 && (action == "" || action == "start") {
+		return job{}, errors.New("请先继续或撤回已排队的消息")
+	}
+	if s.GoalNeedsResume && action == "" && !strings.HasPrefix(strings.TrimSpace(p.Message.Text), "/") {
+		return job{}, errors.New("请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后发送消息")
+	}
+	if s.State == "unknown" && p.Confirmed {
+		acknowledgeAgyGoal(s)
+		if action == "clear" && s.GoalCheckpoint != nil {
+			s.GoalCheckpoint.Checked = true
+		}
+	}
+	return prepareTurn(tx, s, p, false)
+}
+
+func prepareTurn(tx *sql.Tx, s *session, p params, fromQueue bool) (job, error) {
 	s.Project = p.Project
+	s.GoalAction = parseGoalAction(p.Message.Text)
+	if s.GoalNeedsResume && (s.GoalAction == "resume" || s.GoalCheckpoint != nil) {
+		if err := s.retainGoalCheckpoint(tx); err != nil {
+			return job{}, err
+		}
+	} else if !s.hasRetainedGoalHistory() {
+		s.GoalCheckpoint = nil
+	}
 	s.Turn = p.Operation
 	s.NativeTurn = ""
 	s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
 	s.State = "connecting"
-	s.Outcome = ""
 	s.Requests = nil
-	s.QueuePaused = false
-	if err := add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
-		return job{}, err
+	if !s.GoalAction.manages() {
+		s.Outcome = ""
+		s.QueuePaused = false
+	}
+	if !fromQueue {
+		if err := recordUserMessage(tx, s, p.Message); err != nil {
+			return job{}, err
+		}
 	}
 	if p.Preference != nil {
 		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
 	}
-	next := job{params: p, Mode: "send", Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
-	next.Native, next.Turn = s.Native, s.Turn
+	next := job{params: p, FromQueue: fromQueue, GoalAction: s.GoalAction, GoalNeedsResume: s.GoalNeedsResume, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
+	if s.hasRetainedGoalHistory() {
+		next.GoalCheckpoint = s.GoalCheckpoint
+	}
+	next.Native, next.Turn = s.goalNativeID(), s.Turn
 	return next, nil
+}
+
+func recordUserMessage(tx *sql.Tx, s *session, m message) error {
+	return add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: m.Text, Images: m.Images})
+}
+
+func acceptQueuedMessage(tx *sql.Tx, s *session, j job) error {
+	result, err := tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", s.ID, j.Operation)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 || s.Turn != j.Turn {
+		return errors.New("当前轮次的队首消息已变化")
+	}
+	return recordUserMessage(tx, s, j.Message)
 }
 
 func (sv *server) launch(next job) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]pendingSteer)}
+	if next.FromQueue {
+		t.queueKey = next.Operation
+	}
 	sv.tasks[next.ID] = t
 	go sv.run(ctx, t, next)
 }
@@ -89,7 +165,7 @@ func (sv *server) drainLocked(id string) error {
 		if err != nil {
 			return err
 		}
-		if s.State != "idle" || s.QueuePaused {
+		if s.State != "idle" || s.QueuePaused || s.GoalNeedsResume {
 			return nil
 		}
 		var data []byte
@@ -104,11 +180,8 @@ func (sv *server) drainLocked(id string) error {
 		if err = json.Unmarshal(data, &p); err != nil {
 			return err
 		}
-		next, err = prepareTurn(tx, &s, p)
+		next, err = prepareTurn(tx, &s, p, true)
 		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", id, p.Operation); err != nil {
 			return err
 		}
 		if err = recordState(tx, &s); err != nil {

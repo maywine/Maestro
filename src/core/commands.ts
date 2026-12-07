@@ -1,9 +1,24 @@
+import type { Agent } from './types.ts';
 import type { AgentContext } from './protocol.ts';
 import type { Command, Option } from './types.ts';
 export function sessionCommand(text: string) {
   if (text === '/' || text === '/?') return { name: 'help', args: '' };
   const match = /^\/([\p{L}\p{N}][\p{L}\p{N}_.:-]*)(?:\s+([\s\S]*))?$/u.exec(text);
   return match && { name: match[1], args: match[2] || '' };
+}
+
+export function isModeCommand(agent: Agent, text: string) {
+  const command = sessionCommand(text.trim());
+  return command?.name === 'goal' || (agent === 'codex' && command?.name === 'fast');
+}
+
+export function liveSessionCommand(text: string) {
+  const command = sessionCommand(text.trim());
+  return !!command && (command.name === 'fast' || (command.name === 'goal' && ['', 'status', 'pause', 'clear'].includes(command.args)));
+}
+
+export function runsCodexGoal(text: string) {
+  return sessionCommand(text)?.name === 'goal' && !liveSessionCommand(text);
 }
 
 export async function chooseModel(ctx: AgentContext, models: Option[], requested: string, current?: string) {

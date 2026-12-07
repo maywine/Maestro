@@ -1,5 +1,5 @@
 import { agyChanges } from './diffs.ts';
-import type { AgentContext, AgyCapabilities, AgyTool, Notification } from './protocol.ts';
+import type { AgentContext, AgyCapabilities, AgyTool, GoalResult, Notification } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
 import type { Command } from './types.ts';
 import { unsupported } from './rpc.ts';
@@ -61,7 +61,7 @@ export function agyCommandUpdates() {
   };
 }
 
-export async function runAgy(ctx: AgentContext) {
+export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | undefined> {
   let sessionId: string, accepting = false, textKey: string | null;
   let sequence = 0;
   const tools = new Map<string, AgyTool>();
@@ -104,9 +104,16 @@ export async function runAgy(ctx: AgentContext) {
   if (ctx.message.images.length && !caps.promptCapabilities?.image) throw new Error('远端 agy 未声明图片支持，请升级 CLI。');
   const opened = await openAgySession(rpc, caps, ctx.project.cwd, ctx.session.nativeId);
   sessionId = ctx.session.nativeId || opened.sessionId;
+  const command = sessionCommand(ctx.message.text);
+  if (command?.name === 'goal' && !(await available.read(sessionId, rpc))?.some(c => c.name === 'goal'))
+    throw new Error('此 agy 会话未声明原生 /goal。请检查开发机上的 CLI 版本和可用命令。');
+  let cancelled = false;
+  ctx.setInterrupt(() => {
+    cancelled = true;
+    if (accepting) rpc.notify('session/cancel', { sessionId });
+  });
   await ctx.ready(sessionId);
   status.open(sessionId, opened, {cwd: ctx.project.cwd, branch: await branch, version});
-  const command = sessionCommand(ctx.message.text);
   const modelConfig = opened?.configOptions?.find(o => o.type === 'select' && (o.category === 'model' || o.id === 'model'));
   const current = modelConfig?.currentValue ?? opened?.models?.currentModelId;
   let model: string | null | undefined = ctx.session.model;
@@ -150,26 +157,35 @@ export async function runAgy(ctx: AgentContext) {
     return '会话模型已设为 ' + model;
   }
   let text = ctx.message.text;
-  if (command) {
+  if (command && command.name !== 'goal') {
     const commands = await available.read(sessionId, rpc) || [];
-    if (command.name === 'help') return ['/model  选择模型', '/clear  重置当前上下文', '/skills  选择 agy 命令或技能',
-      ...commands.filter(c => c.name !== 'clear').map(c => '/' + c.name)].join('\n');
+    if (command.name === 'help') return ['/model  选择模型', '/clear  重置当前上下文', '/goal [目标|pause|resume|edit 新目标|clear]  查看或管理目标', '/skills  选择 agy 命令或技能',
+      ...commands.filter(c => !['clear','goal'].includes(c.name)).map(c => '/' + c.name)].join('\n');
     if (['skill', 'skills'].includes(command.name)) {
       const { name, task } = splitInvocation(command.args);
-      const selection = await chooseInvocation(ctx, commands, name, task, '/', '选择 agy 命令或技能');
+      if (name === 'goal') throw new Error('请使用 /goal 目标文字启动 Antigravity 目标。');
+      const selection = await chooseInvocation(ctx, commands.filter(c => c.name !== 'goal'), name, task, '/', '选择 agy 命令或技能');
       if (!selection) return '已停止。';
       text = selection.text;
     } else if (!commands.some(c => c.name === command.name)) {
       throw new Error('agy 未声明此命令。输入 / 查看当前会话可用的命令。');
     }
   }
+  if (cancelled) return command?.name === 'goal' ? { note: '已停止。', goalStatus: 'paused' } : '已停止。';
   accepting = true;
-  ctx.setInterrupt(() => rpc.notify('session/cancel', { sessionId }));
   const prompt: ({type: 'text'; text: string} | {type: 'image'; mimeType: string; data: string})[] = ctx.message.images.map(img => ({ type: 'image' as const, mimeType: img.mime, data: img.data }));
   if (text) prompt.unshift({ type: 'text', text });
   ctx.started('');
   const result = await rpc.request('session/prompt', { sessionId, prompt }, 0);
-  if (result.stopReason === 'cancelled') return '已停止。';
+  if (command?.name === 'goal') {
+    if (result.stopReason === 'cancelled' || cancelled) return { note: '已停止。', goalStatus: 'paused' };
+    if (result.stopReason === 'end_turn') return { note: 'Antigravity 目标轮次已完成。', goalStatus: 'complete' };
+    const reasons: Record<string, string> = { max_tokens: '达到 token 上限', max_turn_requests: '达到轮次请求上限', refusal: '拒绝继续执行' };
+    const reason = result.stopReason ?? '';
+    const goalStatus = reason === 'refusal' ? 'blocked' : Object.hasOwn(reasons, reason) ? 'usageLimited' : 'unknown';
+    return { goalStatus, failed: true, note: 'Antigravity 目标已暂停。' + (reasons[reason] || '未知停止原因') + '（' + (reason || '未提供') + '）。' };
+  }
+  if (result.stopReason === 'cancelled' || cancelled) return '已停止。';
   if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
   if (command?.name === 'compact' && result.stopReason === 'end_turn') return 'agy 已处理上下文压缩命令。';
 }

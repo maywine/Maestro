@@ -14,10 +14,12 @@ export function useWorkspaceSelection(index: WorkspaceIndex | null) {
   const sessions = index?.sessions ?? [];
   const project = projects.find(p => p.id === selection.projectId) || projects[0];
   const projectSessions = sessions.filter(s => s.projectId === project?.id);
-  const session = projectSessions.find(s => s.id === selection.sessionId) || projectSessions[0];
+  const selectedId = project && (project.id === selection.projectId ? selection.sessionId : selection.byProject?.[project.id]);
+  const session = projectSessions.find(s => s.id === selectedId) || projectSessions[0];
 
   function remember(projectId: string, sessionId: string | null) {
-    const byProject = { ...selection.byProject, [projectId]: sessionId };
+    const byProject = Object.fromEntries(projects.map(p => [p.id, selection.byProject?.[p.id] ?? null]));
+    byProject[projectId] = sessionId;
     const next = { projectId, sessionId, byProject };
     setSelection(next);
     try { localStorage.setItem(key, JSON.stringify(next)); } catch {}
@@ -34,12 +36,19 @@ export function useWorkspaceSelection(index: WorkspaceIndex | null) {
   const waiting = pending.current && (project?.id !== pending.current.projectId ||
     (pending.current.sessionId && session?.id !== pending.current.sessionId));
   useLayoutEffect(() => {
-    if (!project || waiting) return;
+    if (!index || waiting) return;
     pending.current = null;
+    if (!project) {
+      if (selection.projectId) {
+        setSelection({});
+        try { localStorage.removeItem(key); } catch {}
+      }
+      return;
+    }
     const sessionId = session?.id ?? null;
     if (selection.projectId !== project.id || selection.sessionId !== sessionId ||
         selection.byProject?.[project.id] !== sessionId) remember(project.id, sessionId);
-  }, [project?.id, session?.id, selection, waiting]);
+  }, [index, project?.id, session?.id, selection, waiting]);
 
   return { projects, sessions, project, projectSessions, session, select, waiting };
 }

@@ -1,7 +1,7 @@
-import type { CodexTurn } from '../src/core/protocol.ts';
+import type { CodexTurn, ThreadGoal } from '../src/core/protocol.ts';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -26,10 +26,11 @@ const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id 
 const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
 let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
 let timer: NodeJS.Timeout | undefined;
-let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string};
+let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; serviceTier?: string; goal?: ThreadGoal};
 type InputBlock = {type: string; text?: string; url?: string; data?: string; mimeType?: string; name?: string; path?: string};
 let model = 'fixture-model';
 let effort = 'medium';
+let serviceTier: string | null = null;
 const configOptions = () => [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
   options: ['fixture-model', 'second-model'].map(value => ({ value, name: value })) },
   { id: 'thinking', type: 'select', category: 'thought_level', currentValue: effort,
@@ -66,6 +67,74 @@ function finish(stopped = false) {
     }
     codex('turn/completed', { turn: { id: turn, status: t.status } });
   }
+}
+function onMarker(name: string, action: () => void) {
+  const poll = setInterval(() => {
+    if (!existsSync(join(cwd, name))) return;
+    clearInterval(poll);
+    action();
+  }, 20);
+}
+function goalTurn(step: number) {
+  const objective = history.goal!.objective;
+  turn = randomUUID();
+  text = objective;
+  history.turns.push({ id: turn, status: 'inProgress', items: [] });
+  codex('turn/started', { turn: { id: turn } });
+  timer = setTimeout(() => {
+    const path = step === 1 ? 'first.txt' : 'second.txt';
+    const diff = '@@ -0,0 +1 @@\n+ready';
+    const patch = {id:'patch', type:'fileChange', status:'completed', changes:[{path, diff}]};
+    const current = history.turns.at(-1)!;
+    current.items.push(patch);
+    codex('item/completed', {item: patch});
+    codex('turn/diff/updated', {diff: `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n${diff}`});
+    const answer = { type: 'agentMessage', id: 'goal-answer', text: '目标步骤 ' + step };
+    current.items.push(answer);
+    codex('item/completed', { item: answer });
+    if (objective === '核对多轮目标') {
+      if (step === 1) {
+        const question = {id:'call_goal', type:'agentMessage', text:'如何继续？', questions:[{title:'如何继续？', options:['继续']}]};
+        current.items.push(question);
+        codex('item/completed', {item:question});
+      } else {
+        onMarker('.disconnect-goal', () => {
+          current.status = 'completed';
+          persist();
+          process.exit(1);
+        });
+        return;
+      }
+    }
+    current.status = 'completed';
+    codex('turn/completed', { turn: { id: turn, status: 'completed' } });
+    if ((objective === '轮次交界' || objective === '位置已过期') && step === 1) {
+      if (objective === '位置已过期') history.turns.pop();
+      history.turns.push({ id: randomUUID(), status: 'completed', items: [
+        { type: 'agentMessage', id: answer.id, text: '历史中的最终回复' },
+        { ...patch, changes: [{ path: 'second.txt', diff }] },
+      ] });
+      history.goal!.status = 'complete';
+      persist();
+      process.exitCode = 1;
+      process.stdin.destroy();
+      return;
+    }
+    if (objective === '预算检查' && step === 1) {
+      onMarker('.reach-budget', () => {
+        history.goal!.status = 'budgetLimited';
+        persist();
+        codex('thread/goal/updated', { goal: history.goal });
+      });
+      return;
+    }
+    if (history.goal?.status === 'active') {
+      if (step === 1) { goalTurn(2); return; }
+      history.goal.status = 'complete';
+      codex('thread/goal/updated', { goal: history.goal });
+    }
+    persist();
+  }, objective === '可暂停' && step === 1 ? 1400 : 60);
 }
 function ask() {
   if (agent === 'agy')
@@ -131,10 +200,25 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { data: rows.map((h) => ({ id: h.id, cwd, name: h.name, updatedAt: Date.now() / 1000 })) },
     );
   } else if (method === 'model/list') {
+    if (existsSync(join(cwd, '.delay-live-model-list'))) {
+      const delayed = setInterval(() => {
+        if (!existsSync(join(cwd, '.release-model-list'))) return;
+        clearInterval(delayed);
+        reply({data: [], nextCursor: null});
+        writeFileSync(join(cwd, '.late-model-reply'), '');
+      }, 40).unref();
+      continue;
+    }
     if (!p.cursor) appendFileSync(join(cwd, '.catalog-reads'), 'codex\n');
     reply({ data: [{ model: p.cursor ? 'second-model' : model, displayName: p.cursor ? 'Second' : 'First',
-      supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
+      isDefault: !p.cursor, serviceTiers: p.cursor ? [] : [{id:'priority', name:'Fast'}], supportedReasoningEfforts: p.cursor ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] : [],
       defaultReasoningEffort: p.cursor ? 'low' : null }], nextCursor: p.cursor ? null : 'next' });
+  } else if (method === 'config/read') {
+    reply({config: {model: 'fixture-model'}});
+  } else if (method === 'thread/settings/update') {
+    if (p.threadId !== nativeId) { error('wrong thread settings'); continue; }
+    serviceTier = p.serviceTier;
+    reply({});
   } else if (method === 'skills/list') {
     reply({ data: [{ cwd, skills: [{ name: 'demo', enabled: true, path: join(cwd, 'SKILL.md') }, { name: 'hidden', enabled: false, path: '/disabled' }] }] });
   } else if (method === 'session/set_config_option') {
@@ -145,11 +229,36 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'account/rateLimits/read') {
     reply({ rateLimits: { limitId: 'codex', secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 1900000000 } } });
   } else if (method === 'thread/read') {
+    if (p.includeTurns && existsSync(join(cwd, '.history-unavailable'))) {
+      error('暂时无法读取轮次历史');
+      continue;
+    }
+    if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read')) && !existsSync(join(cwd,'.read-candidate-metadata'))) {
+      error('暂时无法核对新目标');
+      continue;
+    }
     if (!existsSync(record(p.threadId))) {
+      if (existsSync(join(cwd,'.unpersisted-thread'))) {
+        send({ id, error: { code: -32600, message: 'thread not loaded: ' + p.threadId } });
+        continue;
+      }
       error('原生历史不存在');
       continue;
     }
-    reply({ thread: JSON.parse(readFileSync(record(p.threadId), 'utf8')) });
+    const thread = JSON.parse(readFileSync(record(p.threadId), 'utf8'));
+    if (existsSync(join(cwd, '.paginated-goals'))) {
+      thread.historyMode = 'paginated';
+      thread.turns = [];
+    }
+    if (resumed && p.includeTurns && existsSync(join(cwd, '.hold-resume-history'))) {
+      writeFileSync(join(cwd, '.reading-resume-history'), '');
+      onMarker('.release-resume-history', () => reply({ thread }));
+    } else reply({ thread });
+  } else if (method === 'thread/turns/list') {
+    const { turns } = JSON.parse(readFileSync(record(p.threadId), 'utf8'));
+    if (p.sortDirection === 'desc') turns.reverse();
+    const index = Number(p.cursor ?? 0);
+    reply({ data: turns.slice(index, index + 1), nextCursor: index + 1 < turns.length ? String(index + 1) : null });
   } else if (
     ['session/new', 'session/load', 'session/resume', 'thread/start', 'thread/resume'].includes(method)
   ) {
@@ -184,13 +293,105 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (agent === 'agy') {
       if (method === 'session/load') update({sessionUpdate: 'usage_update', used: 0, size: 100000});
       const availableCommands = [{ name: 'demo', description: 'Demo' }];
+      if (existsSync(join(cwd, '.goal-available'))) availableCommands.push({ name: 'goal', description: 'Start a goal' });
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
+    if (method === 'thread/resume' && history.goal && ['active','paused'].includes(history.goal.status) && existsSync(join(cwd, '.complete-before-resume'))) {
+      history.goal.status = 'complete';
+      history.turns.push({ id: 'external-final', status: 'completed', items: [
+        { type: 'agentMessage', id: 'goal-answer', text: '另一客户端的最终回复' },
+        { type: 'fileChange', id: 'patch', status: 'completed', changes: [{path:'external.txt',diff:'@@ -0,0 +1 @@\n+done'}] },
+      ] });
+      persist();
+    }
+    if (method === 'thread/resume' && history.goal?.status === 'active') {
+      appendFileSync(join(cwd, '.resumed-active-goal'), nativeId + '\n');
+      goalTurn(1);
+    }
+    serviceTier = p.serviceTier ?? history.serviceTier ?? null;
     model = p.model ?? model;
     effort = p.config?.model_reasoning_effort ?? effort;
-    reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, reasoningEffort: 'medium',
-      thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
+    const opened = agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
+      thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } };
+    if (method === 'thread/resume' && existsSync(join(cwd, '.hold-resume-response'))) {
+      writeFileSync(join(cwd, '.awaiting-resume-response'), '');
+      onMarker('.release-resume-response', () => reply(opened));
+    } else reply(opened);
+  } else if (method?.startsWith('thread/goal/')) {
+    if (!existsSync(record(p.threadId)) && existsSync(join(cwd,'.unpersisted-thread'))) {
+      if (method === 'thread/goal/get' && existsSync(join(cwd, '.transient-goal-read'))) error('暂时无法核对目标');
+      else send({ id, error: { code: -32600, message: 'thread not found: ' + p.threadId } });
+      continue;
+    }
+    if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
+    if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
+    if (method === 'thread/goal/get') {
+      if (existsSync(join(cwd, '.external-goal-edit'))) history = JSON.parse(readFileSync(record(nativeId), 'utf8'));
+      if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read'))) {
+        error('暂时无法核对新目标');
+        continue;
+      }
+      if (history.goal?.objective === '状态读取失败' && (!existsSync(join(cwd,'.goal-read-failed')) || existsSync(join(cwd,'.hold-goal-reads')))) {
+        writeFileSync(join(cwd,'.goal-read-failed'),'');
+        error('temporary goal read error');
+      } else if (existsSync(join(cwd,'.delay-goal-status'))) {
+        writeFileSync(join(cwd,'.reading-goal-status'),'');
+        onMarker('.release-goal-status', () => reply({ goal: history.goal ?? null }));
+      } else reply({ goal: history.goal ?? null });
+      continue;
+    }
+    if (p.origin !== 'user') { error('missing user origin'); continue; }
+    if (method === 'thread/goal/clear') {
+      const cleared = !!history.goal;
+      delete history.goal;
+      persist(); reply({cleared}); codex('thread/goal/cleared', {});
+      continue;
+    }
+    if (p.objective && existsSync(join(cwd, '.reject-goal-edit'))) {
+      error('thread already has an active writer');
+      continue;
+    }
+    if (p.status === 'paused' && existsSync(join(cwd, '.reject-goal-pause'))) {
+      error('暂停目标失败');
+      continue;
+    }
+    const objective = p.objective ?? history.goal?.objective;
+    if (!objective) { error('no current goal'); continue; }
+    if (objective === '目标请求未送达' && !existsSync(join(cwd,'.unpersisted-thread'))) {
+      writeFileSync(join(cwd,'.unpersisted-thread'),nativeId);
+      rmSync(record(nativeId));
+      process.exit(1);
+    }
+    if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
+    history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
+    if (p.status === 'active' && objective === '创建回执中断' && !existsSync(join(cwd,'.lost-create-ack'))) {
+      persist();
+      writeFileSync(join(cwd,'.lost-create-ack'),nativeId);
+      process.exit(1);
+    }
+    if (p.status === 'active' && objective === '清除后启动') {
+      persist();
+      codex('thread/goal/cleared', {});
+      reply({ goal: history.goal });
+      timer = setTimeout(() => {
+        codex('thread/goal/updated', { goal: history.goal });
+        goalTurn(1);
+      }, 200);
+      continue;
+    }
+    persist(); reply({ goal: history.goal }); codex('thread/goal/updated', { goal: history.goal });
+    if (p.status === 'active' && objective === '开始事件前断开') {
+      history.turns.push({ id: randomUUID(), status: 'completed', items: [
+        { type: 'agentMessage', id: 'goal-answer', text: '离线完成的第一轮' },
+      ] });
+      history.goal.status = 'complete';
+      persist();
+      process.exitCode = 1;
+      process.stdin.destroy();
+    } else if (p.status === 'active' && objective !== '状态读取失败') {
+      goalTurn(1);
+    }
   } else if (method === 'thread/compact/start') {
     if (nativeId !== p.threadId || !resumed) { error('wrong thread for compact'); continue; }
     turn = randomUUID();
@@ -211,6 +412,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
+    if (text.startsWith('check tier ') && serviceTier !== text.slice(11)) { error('incorrect native service tier'); continue; }
     if (text === 'check parameters' && (model !== 'second-model' || effort !== 'high' || (agent === 'codex' && p.effort !== 'high'))) {
       error('incorrect native model or reasoning effort'); continue;
     }
@@ -289,6 +491,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         codex('turn/diff/updated',{diff:'diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n'+diff});
       }
     }
+    if (agent === 'agy' && text.startsWith('/goal ')) {
+      appendFileSync(join(cwd, '.agy-goal-prompts'), JSON.stringify({nativeId,text}) + '\n');
+      const reason = text.match(/^\/goal (max_tokens|max_turn_requests|refusal)$/u)?.[1];
+      if (reason) {
+        onMarker('.stop-' + reason, () => reply({stopReason: reason}));
+        continue;
+      }
+      if (text.includes('等待')) continue;
+    }
     if (text === '等待') continue;
     if (agent === 'agy') {
       update({ sessionUpdate: 'tool_call', toolCallId: 'tool', title: '读取文件', status: 'in_progress' });
@@ -333,6 +544,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     finish(!(answer?.decision === 'accept' || answer?.outcome?.optionId === 'allow'));
   else if (method === 'turn/interrupt' || method === 'session/cancel') {
     if (id != null) reply({});
-    finish(true);
+    if (method === 'turn/interrupt' && existsSync(join(cwd, '.hold-interrupt-completion'))) {
+      clearTimeout(timer);
+      writeFileSync(join(cwd, '.interrupted-turn'), p.turnId);
+      onMarker('.release-interrupt-completion', () => finish(true));
+    } else finish(true);
   } else if (id != null) error('unexpected method ' + method);
 }

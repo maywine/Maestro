@@ -18,10 +18,21 @@ import type {
 } from './types.ts';
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
+export interface GoalCheckpoint {
+  checked?: boolean;
+  legacyKeys?: boolean;
+  nativeId: string;
+  turnId: string;
+  after: boolean;
+}
+
 export interface Job {
+  goalAction?: 'status' | 'pause' | 'resume' | 'clear' | 'edit' | 'start';
+  goalNeedsResume?: boolean;
+  goalCheckpoint?: GoalCheckpoint;
   id?: string;
   tree?: { base: string; head?: string; baseHead?: string };
-  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory';
+  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -31,6 +42,7 @@ export interface Job {
   cursor?: string | null;
   model?: string;
   effort?: string;
+  serviceTier?: string;
   inspectNative?: boolean;
   codexStatus?: CodexStatus;
   agyStatus?: AgentStatus;
@@ -38,7 +50,7 @@ export interface Job {
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
   project: AgentProject;
-  session: Pick<Job, 'nativeId' | 'model' | 'effort'>;
+  session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
   previousStatus?: CodexStatus;
   previousAgyStatus?: AgentStatus;
@@ -48,6 +60,11 @@ export interface AgentContext {
   entry(entry: Entry): void;
   codexStatus(status: CodexStatus): void;
   setModel(model: string): void;
+  setServiceTier(tier: string): void;
+  setCommand(fn: (message: Job['message']) => Promise<string>): void;
+  checkpoint(value: GoalCheckpoint): Promise<void>;
+  syncBeforeNewTurn(): Promise<void>;
+  restoreGoalHistory(beforeLiveTurn: () => string | undefined): Promise<void>;
   ready(id: string): Promise<void>;
   started(id: string): void;
   setSteer(fn: Steer): void;
@@ -86,7 +103,20 @@ export interface ThreadInfo {
   turns: CodexTurn[];
   historyMode?: string;
 }
+export interface ThreadGoal {
+  createdAt?: number;
+  objective: string;
+  status: 'active' | 'paused' | 'blocked' | 'complete' | 'usageLimited' | 'budgetLimited';
+  tokensUsed: number;
+  tokenBudget: number | null;
+}
+export interface GoalResult {
+  goalStatus: ThreadGoal['status'] | 'cleared' | 'unknown';
+  note: string;
+  failed?: boolean;
+}
 export interface ThreadResponse {
+  serviceTier?: string | null;
   thread: ThreadInfo;
   model?: string;
   cwd?: string;
@@ -156,13 +186,15 @@ type AgyUpdate =
   | { sessionUpdate: 'plan'; entries?: { status: string; content: string }[] };
 
 interface Notifications {
+  'thread/goal/updated': { goal: ThreadGoal };
+  'thread/goal/cleared': {};
   'session/update': { sessionId: string; update: AgyUpdate };
   'account/rateLimits/updated': { rateLimits: RateLimits };
   'turn/diff/updated': {diff: string};
   'turn/started': { turn: CodexTurn };
   'turn/completed': { turn: CodexTurn };
   'thread/tokenUsage/updated': { turnId: string; tokenUsage: TokenUsage };
-  'thread/settings/updated': { threadSettings: Pick<CodexStatus, 'model' | 'effort' | 'cwd'> };
+  'thread/settings/updated': { threadSettings: Pick<CodexStatus, 'model' | 'effort' | 'cwd' | 'serviceTier'> };
   'model/rerouted': { toModel: string };
   error: { willRetry?: boolean; error?: { message: string } };
   'item/agentMessage/delta': { itemId: string; delta: string };
@@ -251,6 +283,14 @@ export interface RpcResults {
   'thread/list': { data: (HistoryTitle & { id: string; updatedAt: number })[]; nextCursor?: string };
   'thread/turns/list': { data: CodexTurn[]; nextCursor?: string };
   'thread/compact/start': unknown;
+  'thread/goal/get': { goal: ThreadGoal | null };
+  'thread/goal/set': { goal: ThreadGoal };
+  'thread/goal/clear': { cleared: boolean };
+  'thread/settings/update': unknown;
+  'config/read': { config: { model?: string; service_tier?: string | null; features?: { fast_mode?: boolean } } };
+  agyGoal: boolean;
+  answerQuestion: unknown;
+  codexCommand: unknown;
   'account/rateLimits/read': { rateLimits?: RateLimits; rateLimitsByLimitId?: { codex?: RateLimits } };
   'turn/start': { turn: CodexTurn };
   'turn/interrupt': unknown;
@@ -260,6 +300,9 @@ export interface RpcResults {
       model: string;
       displayName?: string;
       hidden?: boolean;
+      serviceTiers?: { id: string; name: string }[];
+      additionalSpeedTiers?: string[];
+      defaultServiceTier?: string | null;
       isDefault?: boolean;
       supportedReasoningEfforts?: { reasoningEffort: string }[];
       defaultReasoningEffort?: string;

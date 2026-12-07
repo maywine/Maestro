@@ -26,9 +26,10 @@ type message struct {
 }
 
 type params struct {
-	Routine    *routineSpec `json:"routine,omitempty"`
-	Tree       *treeRequest `json:"tree,omitempty"`
-	Preference *struct {
+	ExpectedNativeTurn string       `json:"expectedNativeTurn,omitempty"`
+	Routine            *routineSpec `json:"routine,omitempty"`
+	Tree               *treeRequest `json:"tree,omitempty"`
+	Preference         *struct {
 		Model  string `json:"model"`
 		Effort string `json:"effort,omitempty"`
 	} `json:"preference,omitempty"`
@@ -47,6 +48,11 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	FromQueue       bool            `json:"-"`
+	GoalAction      goalAction      `json:"goalAction,omitempty"`
+	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
+	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
+	ServiceTier     string          `json:"serviceTier,omitempty"`
 	params
 	BusyDirectories []string     `json:"busyDirectories,omitempty"`
 	Effort          string       `json:"effort,omitempty"`
@@ -58,18 +64,24 @@ type job struct {
 	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
-	Key         string          `json:"key"`
-	Model       string          `json:"model,omitempty"`
-	CodexStatus *codexStatus    `json:"codexStatus,omitempty"`
-	AgyStatus   *agentStatus    `json:"agyStatus,omitempty"`
-	Type        string          `json:"type"`
-	Native      string          `json:"nativeId"`
-	NativeTurn  string          `json:"nativeTurn"`
-	Entry       entry           `json:"entry"`
-	Question    question        `json:"question"`
-	Result      json.RawMessage `json:"result"`
-	Error       string          `json:"error"`
-	Uncertain   bool            `json:"uncertain"`
+	NewRun         bool            `json:"newRun,omitempty"`
+	Release        bool            `json:"release,omitempty"`
+	Entries        []entry         `json:"entries,omitempty"`
+	GoalCheckpoint *goalCheckpoint `json:"goalCheckpoint,omitempty"`
+	Note           string          `json:"note,omitempty"`
+	ServiceTier    string          `json:"serviceTier,omitempty"`
+	Key            string          `json:"key"`
+	Model          string          `json:"model,omitempty"`
+	CodexStatus    *codexStatus    `json:"codexStatus,omitempty"`
+	AgyStatus      *agentStatus    `json:"agyStatus,omitempty"`
+	Type           string          `json:"type"`
+	Native         string          `json:"nativeId"`
+	NativeTurn     string          `json:"nativeTurn"`
+	Entry          entry           `json:"entry"`
+	Question       question        `json:"question"`
+	Result         json.RawMessage `json:"result"`
+	Error          string          `json:"error"`
+	Uncertain      bool            `json:"uncertain"`
 }
 type control struct {
 	NativeTurn string   `json:"nativeTurn,omitempty"`
@@ -83,9 +95,10 @@ type pendingSteer struct {
 	queuedKey string
 }
 type task struct {
-	steers map[string]pendingSteer
-	input  chan control
-	cancel context.CancelFunc
+	queueKey string
+	steers   map[string]pendingSteer
+	input    chan control
+	cancel   context.CancelFunc
 }
 type server struct {
 	j          *journal
@@ -150,41 +163,75 @@ func (sv *server) steerResult(ctx context.Context, op string) (string, error) {
 		}
 	}
 }
-func (sv *server) mutate(method string, p params) error {
-	sv.mu.Lock()
-	defer sv.mu.Unlock()
+func mutationSession(q queryer, method string, p params) (session, error) {
+	s, err := load(q, p.ID)
+	if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear" || method == "agyGoal") {
+		s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
+	} else if err != nil {
+		return s, err
+	}
+	if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
+		return s, errors.New("项目或 Agent 与原会话不同")
+	}
+	if method != "withdraw" && method != "editQueued" && s.Turn != p.Turn {
+		return s, errors.New("轮次已变化，请查看当前状态")
+	}
+	return s, nil
+}
+
+func (sv *server) hasOperation(p params, method, digest string) (bool, error) {
+	id, m, d, err := sv.receipt(p.Operation)
+	if id != "" && (id != p.ID || m != method || d != digest) {
+		return false, errors.New("操作 ID 冲突")
+	}
+	return id != "", err
+}
+
+func (sv *server) mutate(ctx context.Context, method string, p params) error {
 	if p.Operation == "" || p.ID == "" {
 		return errors.New("缺少会话或操作 ID")
 	}
 	encoded, _ := json.Marshal(p)
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
-	id, m, d, err := sv.receipt(p.Operation)
-	if err != nil {
-		return err
-	}
-	if id != "" {
-		if id != p.ID || m != method || d != digest {
-			return errors.New("操作 ID 冲突")
+	var goalNote, missingThread string
+	statusQuery := method == "send" && parseGoalAction(p.Message.Text) == "status"
+	if p.Agent == "codex" && (statusQuery || (method == "acknowledge" && p.Confirmed) || method == "clear") {
+		if seen, err := sv.hasOperation(p, method, digest); seen || err != nil {
+			return err
 		}
-		return nil
+		s, err := mutationSession(sv.j, method, p)
+		if err != nil {
+			return err
+		}
+		if statusQuery || (s.unboundGoal() != "" && (method == "acknowledge" || s.State == "idle")) {
+			result, err := sv.readGoal(ctx, s, p)
+			if err != nil {
+				return err
+			}
+			if statusQuery {
+				goalNote = result.Note
+			} else {
+				missingThread = result.MissingThread
+			}
+		}
+	}
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if seen, err := sv.hasOperation(p, method, digest); seen || err != nil {
+		return err
 	}
 	var next job
 	var command control
 	t := sv.tasks[p.ID]
-	err = sv.j.transact(func(tx *sql.Tx) error {
-		s, err := load(tx, p.ID)
-		if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear") {
-			s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
-		} else if err != nil {
+	err := sv.j.transact(func(tx *sql.Tx) error {
+		s, err := mutationSession(tx, method, p)
+		if err != nil {
 			return err
 		}
-		if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
-			return errors.New("项目或 Agent 与原会话不同")
-		}
-		if method != "withdraw" && method != "editQueued" && s.Turn != p.Turn {
-			return errors.New("轮次已变化，请查看当前状态")
-		}
 		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
+			if t.queueKey == p.Key && p.Key != "" {
+				return errors.New("正在核对这条队首消息，请等待回执或先停止生成")
+			}
 			for _, pending := range t.steers {
 				if pending.queuedKey == p.Key {
 					return errors.New("此消息正在追加到当前轮次")
@@ -193,6 +240,9 @@ func (sv *server) mutate(method string, p params) error {
 		}
 		switch method {
 		case "clear":
+			if candidate := s.unboundGoal(); candidate != "" && candidate != missingThread {
+				return errors.New("请先核对原生目标，使用 /goal pause 暂停或 /goal clear 清除目标后再重置上下文")
+			}
 			if s.State != "idle" || t != nil || (s.Imported && !p.Confirmed) {
 				return errors.New("请先结束或核对当前任务，再重置上下文")
 			}
@@ -203,30 +253,24 @@ func (sv *server) mutate(method string, p params) error {
 			if waiting {
 				return errors.New("请先处理排队消息，再重置上下文")
 			}
-			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort,
+			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
-		case "send":
-			if active(s.State) || t != nil {
-				return errors.New("请等待本轮结束或先停止生成")
+		case "send", "agyGoal":
+			if goalNote != "" {
+				if err := add(tx, &s, entry{Key: p.Operation + "/user", Kind: "user", Body: p.Message.Text}); err != nil {
+					return err
+				}
+				err = add(tx, &s, entry{Key: p.Operation + "/goal", Kind: "notice", Body: goalNote})
+			} else {
+				next, command, err = dispatchSessionMessage(tx, &s, p, t, method)
 			}
-			if (s.State == "unknown" || s.Imported) && !p.Confirmed {
-				return errors.New("请先检查原任务并确认终端已结束本轮")
-			}
-			if strings.TrimSpace(p.Message.Text) == "" && (len(p.Message.Images) == 0 || string(p.Message.Images) == "[]") {
-				return errors.New("缺少消息")
-			}
-			var count int
-			if err := tx.QueryRow("SELECT count(*) FROM queued_messages WHERE id=?", s.ID).Scan(&count); err != nil {
-				return err
-			}
-			if count > 0 {
-				return errors.New("请先继续或撤回已排队的消息")
-			}
-			next, err = prepareTurn(tx, &s, p)
 			if err != nil {
 				return err
 			}
 		case "enqueue":
+			if active(s.State) && s.GoalAction.manages() {
+				s.QueuePaused = true
+			}
 			if s.State == "unknown" || (s.Imported && !active(s.State) && !p.Confirmed) {
 				return errors.New("请先核对远端任务")
 			}
@@ -278,11 +322,25 @@ func (sv *server) mutate(method string, p params) error {
 				return errors.New("请先检查远端任务")
 			}
 			s.State = "idle"
+			acknowledgeAgyGoal(&s)
+			note := "已手动核对远端任务。"
+			if missingThread != "" && s.unboundGoal() == missingThread {
+				s.forgetGoal()
+				note = "Codex 已确认原生会话不存在。已解除关联，可以继续聊天或重置上下文。"
+			} else if s.GoalCheckpoint != nil {
+				s.GoalCheckpoint.Checked = true
+			}
 			s.Outcome = "checked"
-			if err := add(tx, &s, entry{Kind: "notice", Body: "已手动核对远端任务。"}); err != nil {
+			if s.GoalNeedsResume {
+				s.Outcome = "goalNeedsResume"
+			}
+			if err := add(tx, &s, entry{Kind: "notice", Body: note}); err != nil {
 				return err
 			}
 		case "resumeQueue":
+			if s.GoalNeedsResume {
+				return errors.New("请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续队列")
+			}
 			if s.Imported && !p.Confirmed {
 				return errors.New("请先核对原生会话")
 			}
@@ -290,11 +348,15 @@ func (sv *server) mutate(method string, p params) error {
 				return errors.New("请先核对远端轮次")
 			}
 			if s.State == "unknown" {
+				acknowledgeAgyGoal(&s)
 				s.State = "idle"
 			}
 			s.QueuePaused = false
-		case "steer", "promoteQueued":
-			if t == nil || s.Agent != "codex" || s.NativeTurn == "" || s.Compacting || (s.State != "running" && s.State != "waiting") {
+		case "steer", "promoteQueued", "codexCommand", "answerQuestion":
+			if method == "answerQuestion" && (p.ExpectedNativeTurn == "" || p.ExpectedNativeTurn != s.NativeTurn) {
+				return errors.New("原生轮次已变化，请核对当前任务后再提交回答")
+			}
+			if t == nil || s.Agent != "codex" || (method != "codexCommand" && s.NativeTurn == "") || s.Compacting || (s.State != "running" && s.State != "waiting") {
 				return errors.New("此轮已结束或尚不能追加消息")
 			}
 			if len(t.steers) >= cap(t.input) || len(t.input) == cap(t.input) {
@@ -311,6 +373,9 @@ func (sv *server) mutate(method string, p params) error {
 				return err
 			}
 			command = control{Type: "steer", Key: p.Operation, NativeTurn: s.NativeTurn, Message: &p.Message}
+			if method == "codexCommand" {
+				command.Type = method
+			}
 		case "answer":
 			if t == nil || s.State != "waiting" {
 				return errors.New("请求已经结束")
@@ -339,13 +404,12 @@ func (sv *server) mutate(method string, p params) error {
 			if p.Key != "" && !slices.ContainsFunc(s.Requests, func(q question) bool { return q.Key == p.Key && q.Picker }) {
 				return errors.New("该选择已结束")
 			}
-			s.QueuePaused = true
-			s.State = "stopping"
-			s.Requests = nil
-			command = control{Type: "stop"}
+			command = stopSession(&s)
 		}
-		if err := recordState(tx, &s); err != nil {
-			return err
+		if goalNote == "" {
+			if err := recordState(tx, &s); err != nil {
+				return err
+			}
 		}
 		if err := save(tx, &s); err != nil {
 			return err
@@ -361,7 +425,7 @@ func (sv *server) mutate(method string, p params) error {
 	} else if method == "enqueue" || method == "resumeQueue" || method == "withdraw" || method == "editQueued" {
 		return sv.drainLocked(p.ID)
 	} else if command.Type != "" {
-		if command.Type == "steer" {
+		if command.Type == "steer" || command.Type == "codexCommand" {
 			pending := pendingSteer{message: p.Message}
 			if method == "promoteQueued" {
 				pending.queuedKey = p.Key
@@ -371,6 +435,13 @@ func (sv *server) mutate(method string, p params) error {
 		sv.deliver(t, command)
 	}
 	return nil
+}
+
+func stopSession(s *session) control {
+	s.QueuePaused = true
+	s.State = "stopping"
+	s.Requests = nil
+	return control{Type: "stop"}
 }
 
 func (sv *server) deliver(t *task, c control) {
@@ -395,7 +466,16 @@ func (sv *server) change(id string, fn func(*sql.Tx, *session) error) error {
 func (sv *server) process(j job, t *task, p packet) error {
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
+	admit := t.queueKey != "" && (p.Type == "native" || p.Type == "goalCheckpoint")
 	err := sv.change(j.ID, func(tx *sql.Tx, s *session) error {
+		if admit {
+			if s.State == "stopping" {
+				return errors.New("队首消息已停止发送")
+			}
+			if err := acceptQueuedMessage(tx, s, j); err != nil {
+				return err
+			}
+		}
 		switch p.Type {
 		case "steered":
 			msg, ok := t.steers[p.Key]
@@ -404,6 +484,11 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 			if p.Error == "" {
 				if err := add(tx, s, entry{Key: s.Turn + "/steer/" + p.Key, Kind: "user", Body: msg.Text, Images: msg.Images}); err != nil {
+					return err
+				}
+			}
+			if p.Error == "" && p.Note != "" {
+				if err := add(tx, s, entry{Key: s.Turn + "/command/" + p.Key, Kind: "notice", Body: p.Note}); err != nil {
 					return err
 				}
 			}
@@ -427,6 +512,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 			if s.Agent == "agy" && s.Turn == j.Turn {
 				s.AgyStatus = p.AgyStatus
 			}
+		case "serviceTier":
+			if s.Agent == "codex" && s.Turn == j.Turn {
+				s.ServiceTier = p.ServiceTier
+			}
 		case "codexStatus":
 			if s.Agent == "codex" && s.Turn == j.Turn {
 				s.CodexStatus = p.CodexStatus
@@ -436,18 +525,62 @@ func (sv *server) process(j job, t *task, p packet) error {
 			if e.Key == "" {
 				e.Key = rand.Text()
 			}
-			e.Key = s.Turn + "/" + e.Key
+			turn := s.Turn
+			if strings.HasPrefix(e.Key, "native-turn:") || strings.HasPrefix(e.Key, "turn-diff:") {
+				turn = s.goalEntryTurn()
+			}
+			e.Key = turn + "/" + e.Key
 			return add(tx, s, e)
+		case "goalHistory":
+			c := s.GoalCheckpoint
+			if j.GoalCheckpoint == nil || c == nil || c.Owner == "" {
+				return errors.New("缺少待恢复目标的历史位置")
+			}
+			s.Native = c.Native
+			for _, e := range p.Entries {
+				e.Key = c.Owner + "/" + e.Key
+				if err := add(tx, s, e); err != nil {
+					return err
+				}
+			}
+			if p.Release {
+				s.GoalCheckpoint = nil
+			} else {
+				if p.NativeTurn != "" {
+					c.advancePast(p.NativeTurn)
+				}
+				if p.NewRun && c.After {
+					c.Owner = s.Turn
+				}
+			}
+		case "goalCheckpoint":
+			c := p.GoalCheckpoint
+			if (!s.GoalAction.executes() && s.GoalAction != "edit") || c == nil || c.Native == "" || (s.Native != "" && s.Native != c.Native) {
+				return errors.New("原生目标历史位置无效")
+			}
+			s.GoalCheckpoint = c
 		case "native":
 			if p.Native == "" || (s.Native != "" && s.Native != p.Native) {
 				return errors.New("原生会话 ID 不匹配")
 			}
 			s.Native = p.Native
+			if s.GoalAction.executes() {
+				s.GoalNeedsResume = false
+				if s.GoalCheckpoint != nil {
+					s.GoalCheckpoint.Checked = false
+				}
+			}
 			if s.State != "stopping" {
 				s.State = "running"
 			}
 		case "started":
 			s.NativeTurn = p.NativeTurn
+			if s.GoalCheckpoint != nil && !s.hasRetainedGoalHistory() && p.NativeTurn != "" {
+				s.GoalCheckpoint.Turn, s.GoalCheckpoint.After = p.NativeTurn, false
+			}
+			if g := s.AgyGoal; g != nil && g.Turn == j.Turn && (g.Status == "starting" || g.Status == "resuming") {
+				g.Status = "running"
+			}
 		case "question":
 			if s.State != "stopping" {
 				s.Requests = append(s.Requests, p.Question)
@@ -458,7 +591,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 		}
 		return recordState(tx, s)
 	})
-	if err == nil && p.Type == "native" {
+	if err == nil && admit {
+		t.queueKey = ""
+	}
+	if err == nil && (p.Type == "native" || p.Type == "goalCheckpoint" || p.Type == "goalHistory") {
 		sv.deliver(t, control{Type: "ready"})
 	}
 	if err == nil && p.Type == "steered" {
@@ -484,7 +620,6 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 		var e entry
 		s.State = "idle"
 		s.Compacting = false
-		s.Outcome = "completed"
 		switch {
 		case err != nil:
 			s.State = "recovering"
@@ -492,25 +627,42 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			e = entry{Kind: "error", Body: err.Error()}
 		case p.Type == "failure":
 			s.Outcome = "failed"
-			if p.Uncertain {
+			if p.Uncertain || (j.GoalAction == "clear" && s.unboundGoal() != "") {
 				s.State = "recovering"
 				lost = s
 			}
 			e = entry{Kind: "error", Body: p.Error}
 		default:
-			var out struct{ Note string }
+			var out turnResult
 			if err := json.Unmarshal(p.Result, &out); err != nil {
 				return err
 			}
-			if out.Note == "已停止。" {
-				s.Outcome = "interrupted"
+			if t.queueKey != "" && !out.Failed && out.Note != "已停止。" {
+				if err := acceptQueuedMessage(tx, s, j); err != nil {
+					return err
+				}
+				t.queueKey = ""
 			}
-			if out.Note != "" {
-				e = entry{Kind: "notice", Body: out.Note}
+			e = s.finishTurn(out, j.Native)
+		}
+		if s.State == "idle" && s.GoalAction == "" && s.NativeTurn != "" && s.hasRetainedGoalHistory() {
+			s.GoalCheckpoint.advancePast(s.NativeTurn)
+		}
+		if g := s.AgyGoal; g != nil && g.Turn == j.Turn {
+			finishAgyGoal(s, j.Turn)
+			if e.Kind == "notice" && s.Outcome == "interrupted" {
+				if s.AgyGoal == nil {
+					e.Body = "目标已清除。"
+				} else {
+					e.Body = g.summary()
+				}
 			}
 		}
+		if s.GoalNeedsResume && s.State == "idle" {
+			s.Outcome = "goalNeedsResume"
+		}
 		s.Requests = nil
-		if s.Outcome != "completed" || s.State != "idle" {
+		if t.queueKey != "" || (!s.GoalAction.manages() && s.Outcome != "completed") || s.GoalNeedsResume || s.State != "idle" {
 			s.QueuePaused = true
 		}
 		if e.Kind != "" {

@@ -13,6 +13,10 @@ const common: Suggestion[] = [
   { name: 'clear', description: '清空聊天视图并重置当前上下文', insert: '/clear' },
   { name: 'help', description: '查看命令帮助', insert: '/help' },
 ];
+const controls: Suggestion[] = [
+  { name: 'goal', description: '设置或查看目标，使用 pause、resume、edit、clear 管理目标', insert: '/goal' },
+  { name: 'fast', description: '切换快速模式，或使用 on、off、status', insert: '/fast' },
+];
 const token = /^\/[\p{L}\p{N}_.:-]*$/u;
 const skill = /^\/skills? ([\p{L}\p{N}_.:-]*)$/u;
 
@@ -21,12 +25,13 @@ function suggestions(agent: Agent, text: string, commands: Command[], active: bo
   const query = (sub ? sub[1] : text.slice(1)).toLowerCase();
   const options = sub ? [] : common.filter(c => (!active || c.name === 'model') &&
     (c.name !== 'compact' || agent === 'codex' || commands.some(cmd => cmd.name === 'compact')));
+  if (!sub) options.push(...controls.filter(c => c.name === 'goal' || agent === 'codex'));
   const seen = new Set();
   if (!active) {
     for (const { name, description } of commands) {
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      if (!sub && agent === 'agy' && ['clear', 'compact'].includes(name)) continue;
+      if (agent === 'agy' && (name === 'goal' || (!sub && ['clear', 'compact'].includes(name)))) continue;
       const useSkill = !!sub || agent === 'codex' || common.some(c => c.name === name);
       options.push({ name, description, insert: (useSkill ? '/skill ' : '/') + name + ' ' });
     }

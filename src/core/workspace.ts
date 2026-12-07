@@ -8,10 +8,11 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
-import { sessionCommand } from './commands.ts';
+import { liveSessionCommand, sessionCommand } from './commands.ts';
 
-type Mutation = 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
+  expectedNativeTurn?: string;
   turn?: string;
   message?: MessageInput;
   confirmed?: boolean;
@@ -24,7 +25,7 @@ interface MutationFields {
 function deletionBlock(state: string | undefined, pending: boolean, queued = 0) {
   if (queued) return '请先等待队列完成或撤回消息。';
   if (pending) return '正在核对操作回执，请稍后再删除。';
-  if (['connecting', 'running', 'waiting', 'stopping', 'recovering'].includes(state || '')) return '请先结束当前轮次，再删除会话。';
+  if (['connecting', 'running', 'waiting', 'stopping', 'recovering'].includes(state || '')) return '请先结束当前轮次。';
   return '';
 }
 
@@ -72,6 +73,7 @@ export class Workspace extends EventEmitter {
   offline = new Map<string, string>();
   private updates = new Map<string, Promise<void>>();
   private sending = new Set<string>();
+  private creatingTrees = new Set<{projectId: string}>();
   private cleaningTrees = new Set<string>();
   nextSync = new Map<string, number>();
   private timer: NodeJS.Timeout;
@@ -239,7 +241,14 @@ export class Workspace extends EventEmitter {
     const project = this.store.project(projectId);
     const previous = this.store.worktrees().find(tree => tree.id === operation);
     if (previous && previous.status !== 'open') throw new Error('此工作树已归档。');
-    const tree = await createTree(project,operation);
+    const creation = {projectId};
+    this.creatingTrees.add(creation);
+    let tree;
+    try {
+      tree = await createTree(project,operation);
+    } finally {
+      this.creatingTrees.delete(creation);
+    }
     const id = this.store.transaction(() => {
       const current = this.store.project(projectId);
       if (current.target !== project.target || current.cwd !== project.cwd) throw new Error('创建期间项目位置已改变。工作树保留在 '+tree.cwd);
@@ -417,18 +426,39 @@ export class Workspace extends EventEmitter {
     this.change();
   }
 
-  deleteSession(id: string) {
-    if (!this.store.hasSession(id)) return;
+  private checkSessionDeletion(id: string, title?: string) {
     const meta: Partial<TurnState> = JSON.parse(this.store.replica(id)?.meta || '{}');
     const pending = this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id);
     const blocked = deletionBlock(meta.state, !!pending, meta.queue?.length);
-    if (blocked) throw new Error(blocked);
-    this.store.deleteSession(id);
-    this.nextSync.delete(id);
-    this.offline.delete(id);
-    for (const key of this.modelReads.keys()) {
-      if (JSON.parse(key)[0] === id) this.modelReads.delete(key);
+    if (blocked) throw new Error(title ? '请先处理会话「' + title + '」。' + blocked : blocked);
+  }
+
+  private forgetSessions(ids: string[]) {
+    const removed = new Set(ids);
+    for (const id of removed) {
+      this.nextSync.delete(id);
+      this.offline.delete(id);
     }
+    for (const key of this.modelReads.keys()) {
+      if (removed.has(JSON.parse(key)[0])) this.modelReads.delete(key);
+    }
+  }
+
+  deleteSession(id: string) {
+    if (!this.store.hasSession(id)) return;
+    this.checkSessionDeletion(id);
+    this.store.deleteSession(id);
+    this.forgetSessions([id]);
+    this.change();
+  }
+
+  deleteProject(id: string) {
+    if ([...this.creatingTrees].some(creation => creation.projectId === id))
+      throw new Error('请等待工作树创建完成后再删除项目。');
+    if (this.store.worktrees().some(tree => tree.projectId === id && this.cleaningTrees.has(tree.id)))
+      throw new Error('请等待工作树清理完成后再删除项目。');
+    const ids = this.store.deleteProject(id, (sessionId, title) => this.checkSessionDeletion(sessionId, title));
+    this.forgetSessions(ids);
     this.change();
   }
 
@@ -499,7 +529,8 @@ export class Workspace extends EventEmitter {
     const work = this.remote(project, this.store.replica(id)?.service).then(async ({ rpc }) => {
       const models = await rpc.request('models', { agent, project }, 100000);
       if (!models?.length) throw new Error('当前 Agent 未返回可用模型。');
-      if (!this.closed) this.store.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES(?,?)').run(scope, JSON.stringify(models));
+      if (!this.closed) this.store.db.prepare('INSERT OR REPLACE INTO model_catalogs SELECT ?,? FROM projects WHERE id=?')
+        .run(scope, JSON.stringify(models), project.id);
       return models;
     }).catch(error => { this.modelReads.delete(key); throw error; });
     this.modelReads.set(key, work);
@@ -531,8 +562,8 @@ export class Workspace extends EventEmitter {
       }
       if (result.error) throw new Error(result.error);
       if (!Array.isArray(result.commands)) throw new Error('远端没有提供命令列表。');
-      if (!this.closed && (agent !== 'agy' || this.store.hasSession(id))) this.store.db.prepare('INSERT OR REPLACE INTO command_catalogs VALUES(?,?)')
-        .run(scope, JSON.stringify(result.commands));
+      if (!this.closed && (agent !== 'agy' || this.store.hasSession(id))) this.store.db.prepare('INSERT OR REPLACE INTO command_catalogs SELECT ?,? FROM projects WHERE id=?')
+        .run(scope, JSON.stringify(result.commands), project.id);
       return result.commands;
     }).finally(() => this.commandReads.delete(scope));
     this.commandReads.set(scope, work);
@@ -631,10 +662,20 @@ export class Workspace extends EventEmitter {
     }
   }
 
-  send({ id, text, images, confirmed, steerTurn, expectedTurn }: SendInput) {
+  send({ id, text, images, confirmed, steerTurn, expectedTurn, expectedNativeTurn }: SendInput) {
     const message = messageInput({ text, images });
     this.checkWorkingDirectory(id);
     const command = sessionCommand(message.text);
+    const agent = this.store.session(id).agent;
+    if (command?.name === 'goal' || (agent === 'codex' && command?.name === 'fast')) {
+      if (message.images.length) throw new Error('请先移除图片，再使用会话命令。');
+      if (agent === 'agy') {
+        const turn = steerTurn ?? expectedTurn;
+        return this.queue('agyGoal', id, {message, confirmed: !!confirmed, preference: this.store.modelPreference(id),
+          ...(turn !== undefined ? {turn} : {})});
+      }
+      if (steerTurn && liveSessionCommand(message.text)) return this.queue('codexCommand', id, { turn: steerTurn, message });
+    }
     if (!command && !steerTurn) {
       const review = this.store.db.prepare('SELECT url,base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
       if (review) {
@@ -654,6 +695,7 @@ export class Workspace extends EventEmitter {
     }
     if (steerTurn) {
       if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
+      if (expectedNativeTurn !== undefined) return this.queue('answerQuestion', id, { turn: steerTurn, expectedNativeTurn, message });
       return this.queue('steer', id, { turn: steerTurn, message });
     }
     return this.queue('send', id, { message, confirmed: !!confirmed, preference: this.store.modelPreference(id),
@@ -717,12 +759,23 @@ export class Workspace extends EventEmitter {
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
-            if (op.method === 'clear') {
+            if (op.method === 'answerQuestion') {
+              const result = await optionalHostRequest(rpc.request('answerQuestion', p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再向当前轮次提交回答。'), {remote:true});
+            } else if (op.method === 'agyGoal') {
+              const result = await optionalHostRequest(rpc.request('agyGoal', p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用 Antigravity 目标。'), {remote:true});
+            } else if (op.method === 'codexCommand') {
+              const result = await optionalHostRequest(rpc.request(op.method, p));
+              if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用运行中的会话命令。'), {remote:true});
+            } else if (op.method === 'clear') {
               const result = await optionalHostRequest(rpc.request('clear', p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再重置上下文。'), {remote:true});
             } else if (op.method === 'editQueued' || op.method === 'promoteQueued') {
               const result = await optionalHostRequest(rpc.request(op.method, p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再操作排队消息。'), {remote:true});
+            } else if (op.method === 'send') {
+              await rpc.request('send', p, 45000, 'reject');
             } else await rpc.request(op.method, p);
           } catch (err) {
             if (!(err instanceof Error && 'remote' in err && err.remote)) throw err;

@@ -23,10 +23,13 @@ func nativeSession(q queryer, p params) (string, error) {
 }
 
 type snapshot struct {
-	CodexStatus   *codexStatus
-	AgyStatus     *agentStatus
-	Entries       []entry
-	Status, Error string
+	MissingThread             string
+	ClearedWithMissingAnchor  bool
+	CodexStatus               *codexStatus
+	AgyStatus                 *agentStatus
+	Entries                   []entry
+	Status, Error, GoalStatus string
+	Active                    bool
 }
 
 func (sv *server) commandCatalog(ctx context.Context, p params) (json.RawMessage, error) {
@@ -146,7 +149,7 @@ func (sv *server) recoverTasks() error {
 	if err != nil {
 		return err
 	}
-	var lost []session
+	var lost, unconfirmed []session
 	for rows.Next() {
 		var data []byte
 		var s session
@@ -159,6 +162,12 @@ func (sv *server) recoverTasks() error {
 		}
 		if active(s.State) {
 			lost = append(lost, s)
+		} else if !s.GoalNeedsResume && s.Native == "" && s.goalNativeID() != "" {
+			s.GoalNeedsResume, s.QueuePaused = true, true
+			if s.State == "idle" {
+				s.Outcome = "goalNeedsResume"
+			}
+			unconfirmed = append(unconfirmed, s)
 		}
 	}
 	err = rows.Err()
@@ -166,9 +175,20 @@ func (sv *server) recoverTasks() error {
 	if err != nil {
 		return err
 	}
+	for _, s := range unconfirmed {
+		if err := sv.j.transact(func(tx *sql.Tx) error {
+			if err := recordState(tx, &s); err != nil {
+				return err
+			}
+			return save(tx, &s)
+		}); err != nil {
+			return err
+		}
+	}
 	for _, s := range lost {
 		err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
 			current.State = "recovering"
+			finishAgyGoal(current, s.Turn)
 			for _, q := range current.Requests {
 				if err := add(tx, current, entry{Kind: "notice", Body: "服务重启前的待处理请求：" + q.Title + "\n" + q.Details}); err != nil {
 					return err
@@ -184,13 +204,52 @@ func (sv *server) recoverTasks() error {
 	}
 	return nil
 }
+func lastRecordedNativeTurn(q queryer, id, turn string) (string, error) {
+	var nativeTurn string
+	err := q.QueryRow(`SELECT json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') FROM events
+		WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? AND json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') != ''
+		ORDER BY seq DESC LIMIT 1`, id, turn+"/state").Scan(&nativeTurn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return nativeTurn, err
+}
+
 func (sv *server) reconcile(s session) {
 	var h snapshot
 	var err error
-	if s.Native != "" {
-		p := params{ID: s.ID, Project: s.Project, Native: s.Native, Agent: s.Agent}
+	native := s.goalNativeID()
+	checkpoint := s.GoalCheckpoint
+	action := s.GoalAction
+	if native != "" {
+		p := params{ID: s.ID, Project: s.Project, Native: native, Agent: s.Agent}
 		var data json.RawMessage
-		data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", NativeTurn: s.NativeTurn})
+		if s.Agent == "codex" && s.GoalAction == "" {
+			err = sv.j.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.body') FROM events
+				WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? LIMIT 1`, s.ID, s.Turn+"/user").Scan(&p.Message.Text)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+		}
+		if err == nil && action == "" && p.Message.Text == "" && s.Agent == "codex" && s.hasRetainedGoalHistory() {
+			var awaitingDispatch bool
+			err = sv.j.QueryRow("SELECT EXISTS(SELECT 1 FROM queued_messages WHERE id=? AND operation=?)", s.ID, s.Turn).Scan(&awaitingDispatch)
+			if awaitingDispatch {
+				action = "resume"
+			}
+		}
+		if action == "" {
+			action = parseGoalAction(p.Message.Text)
+			if action == "" {
+				checkpoint = nil
+			}
+		}
+		if err == nil && s.Agent == "codex" && checkpoint == nil && s.NativeTurn == "" && action.executes() {
+			s.NativeTurn, err = lastRecordedNativeTurn(sv.j, s.ID, s.Turn)
+		}
+		if err == nil {
+			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", GoalAction: action, NativeTurn: s.NativeTurn, GoalCheckpoint: checkpoint})
+		}
 		if err == nil {
 			err = json.Unmarshal(data, &h)
 		}
@@ -200,12 +259,28 @@ func (sv *server) reconcile(s session) {
 		reason += "\n" + err.Error()
 	}
 	err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
+		if current.Turn != s.Turn || current.State != "recovering" {
+			return nil
+		}
 		current.QueuePaused = true
 		current.State = "unknown"
 		current.Outcome = "unknown"
-		if s.Agent == "codex" && s.NativeTurn != "" {
+		if s.Agent == "codex" && native != "" && (action.executes() || (action == "edit" && checkpoint != nil)) {
+			current.GoalNeedsResume = true
+			if current.GoalCheckpoint != nil && !current.hasRetainedGoalHistory() {
+				current.GoalCheckpoint.Owner = s.Turn
+			}
+		}
+		if s.Agent == "codex" && s.hasRetainedGoalHistory() && action == "" && s.NativeTurn == "" {
+			current.GoalNeedsResume = true
+		}
+		if s.Agent == "codex" && (s.NativeTurn != "" || checkpoint != nil) {
+			owner := s.Turn
+			if checkpoint != nil {
+				owner = s.goalEntryTurn()
+			}
 			for _, e := range h.Entries {
-				e.Key = s.Turn + "/" + e.Key
+				e.Key = owner + "/" + e.Key
 				if err := add(tx, current, e); err != nil {
 					return err
 				}
@@ -213,9 +288,59 @@ func (sv *server) reconcile(s session) {
 			if h.Status == "completed" || h.Status == "failed" || h.Status == "interrupted" {
 				current.State = "idle"
 				current.Outcome = h.Status
+				if action == "" && s.NativeTurn != "" && current.hasRetainedGoalHistory() {
+					current.GoalCheckpoint.advancePast(s.NativeTurn)
+				}
 				reason = map[string]string{"completed": "已从原生记录确认本轮完成。", "failed": "原生记录显示本轮失败。", "interrupted": "原生记录显示本轮已停止。"}[h.Status] + h.Error
 			}
 		}
+		if h.GoalStatus != "" {
+			current.State = "idle"
+			current.applyGoalStatus(h.GoalStatus)
+			if current.GoalNeedsResume && current.GoalCheckpoint == nil && s.NativeTurn != "" {
+				current.GoalCheckpoint = &goalCheckpoint{Native: native, Turn: s.NativeTurn, Owner: s.Turn, LegacyKeys: true}
+			}
+			if current.Native == "" && h.GoalStatus != "cleared" && h.GoalStatus != "unknown" {
+				current.Native = native
+			}
+			switch {
+			case h.Active || h.GoalStatus == "unknown":
+				current.State, current.Outcome = "unknown", "unknown"
+				reason = "请先核对 Codex 原生目标和正在执行的轮次，再决定是否恢复。" + h.Error
+			case h.GoalStatus == "active":
+				reason = "连接已中断，原生目标仍为执行中。发送 /goal resume 继续执行，或发送 /goal pause 暂停目标。"
+			case h.GoalStatus == "complete":
+				if action.executes() {
+					current.GoalCheckpoint = nil
+				}
+				reason = "已从 Codex 原生目标确认完成。"
+			case h.GoalStatus == "cleared":
+				if action.executes() || action == "clear" {
+					current.GoalCheckpoint = nil
+				}
+				reason = "Codex 原生目标已清除。"
+			default:
+				reason = "Codex 目标已停止推进。发送 /goal status 查看状态，准备继续时发送 /goal resume。"
+			}
+		}
+		if h.MissingThread != "" && h.MissingThread == current.unboundGoal() {
+			reason = "Codex 未找到首次创建时的原生会话。请核对后标记空闲以解除关联。"
+			if current.GoalCheckpoint.Checked {
+				current.forgetGoal()
+				current.State, current.Outcome = "idle", "checked"
+				reason = "已核对原生会话不存在。已解除关联，可以继续聊天或重置上下文。"
+			}
+		}
+		if h.ClearedWithMissingAnchor {
+			reason = h.Error + " 核对后可发送 /goal clear 结束回放。"
+			if current.GoalCheckpoint != nil && current.GoalCheckpoint.Checked {
+				current.Native = native
+				current.forgetGoal()
+				current.State, current.Outcome = "idle", "interrupted"
+				reason = "目标已清除。历史同步位置已失效，未回放的记录请在原生会话中查看。"
+			}
+		}
+
 		if err := add(tx, current, entry{Kind: "notice", Body: reason}); err != nil {
 			return err
 		}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Project, Routine, RoutineInput, RoutineRun } from '../core/types.ts';
-import { agents, api, Dialog, ErrorLine, explain, states } from './shared.tsx';
+import { agents, api, Dialog, ErrorLine, explain, sessionStatus } from './shared.tsx';
 
 export function Routines({ project, open, close }: {
   project: Project; open: (id: string, projectId: string) => void; close: () => void;
@@ -87,8 +87,7 @@ export function Routines({ project, open, close }: {
         <h3>最近运行</h3>
         {!runs.length && <p>此任务还没有运行记录。</p>}
         {runs.map(run => <button className="history-item" key={run.id} disabled={busy} onClick={() => act(() => visit(run.id))}>
-          {new Date(run.started).toLocaleString()} · {run.state === 'idle' ?
-            ({completed:'已完成',failed:'失败',interrupted:'已停止'}[run.outcome] || states.idle) : states[run.state]}
+          {new Date(run.started).toLocaleString()} · {sessionStatus(run)}
         </button>)}
       </> : !readError && <p>此项目还没有保存任务。</p>}
     </section>}

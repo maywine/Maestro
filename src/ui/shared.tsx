@@ -7,9 +7,9 @@ export const api = window.maestro;
 export const agents = { codex: 'Codex', agy: 'Antigravity' };
 export const agentIds = Object.keys(agents) as Agent[];
 export const states = { idle: '就绪', connecting: '连接中', running: '生成中', waiting: '等待确认', stopping: '正在停止', recovering: '正在核对', unknown: '执行情况待检查' };
-export function sessionStatus(s: Session) {
+const outcomes: Record<string, string> = { completed: '已完成', goalNeedsResume: '目标待恢复', goalActive: '原生目标执行中', failed: '本轮失败', interrupted: '已停止' };
+export function sessionStatus(s: Pick<Session, 'state' | 'outcome'> & {offline?: string}) {
   if (s.offline) return '离线';
-  const outcomes: Record<string, string> = { completed: '已完成', failed: '本轮失败', interrupted: '已停止' };
   return s.state === 'idle' && outcomes[s.outcome || ''] || states[s.state];
 }
 export const explain = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');

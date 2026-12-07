@@ -5,6 +5,7 @@ import type { DraftImage } from './sessionDraft.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
+import { isModeCommand, liveSessionCommand } from '../core/commands.ts';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
@@ -167,7 +168,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
   const latestQuestion = messages.findLast(m => m.questions?.some((_, index) =>
     !previousAnswers.has(questionItemKey(m.itemId, index))));
-  const missingChoices = agent === 'codex' && messages.some(m => m.itemId?.startsWith('call_') && !m.questions);
+  const missingChoices = agent === 'codex' && messages.some(m => m.kind === 'assistant' && ((m.itemId?.startsWith('call_') && !m.questions) || (m.questions?.length && !m.originNativeTurn)));
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
@@ -222,14 +223,17 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const showModels = draft.text.trim() === '/model' && !draft.images.length && !recalling;
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
+  const modeCommand = isModeCommand(agent, draft.text);
+  const liveCommand = modeCommand && liveSessionCommand(draft.text) && !session.compacting && ['running','waiting'].includes(state);
   const canDeliver = !unavailable && (canSteer || (canSend && !active));
   const canClear = canSend && state === 'idle' && !session.queue?.length;
-  const readyToSend = !!savedDraft && (clearCommand ? canClear : canDeliver) && !sending && !uploading;
+  const readyToSend = !!savedDraft && (clearCommand ? canClear : modeCommand && active ? liveCommand && !unavailable : canDeliver) && !sending && !uploading;
   let hint = '';
   if (!savedDraft) hint = draftError ? '请先恢复草稿' : '正在读取草稿…';
   else if (session.offline) hint = '离线，可编辑草稿';
   else if (session.pending || sending) hint = '正在等待操作回执';
   else if (clearCommand) hint = canClear ? 'Enter 重置当前上下文' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
+  else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
   else if (canSteer) hint = 'Enter 追加到当前轮次';
   else if (active) hint = 'Enter 加入下一轮队列';
   else if (!canSend) hint = '请先确认远端任务状态';
@@ -366,7 +370,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     const sent = draft;
     try {
       if (next) await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))});
-      else await api.send({ id, confirmed, ...(clearCommand ? { expectedTurn: session.turn || '' } : {}), steerTurn: canSteer && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
+      else await api.send({ id, confirmed, ...(clearCommand || (agent === 'agy' && modeCommand) ? { expectedTurn: session.turn || '' } : {}), steerTurn: (liveCommand || canSteer) && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
       setConfirmed(false);
       change(old => old === sent ? emptyDraft : old);
       stick.current = true;
@@ -415,7 +419,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
         {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpToQuote}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
-            send={(text, turn, steer) => api.send({ id, confirmed, ...(steer ? { steerTurn: turn } : { expectedTurn: turn }), text, images: [] })}/>}
+            send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
         {(state === 'unknown' || session.outcome === 'failed') && <div tabIndex={-1} id={'outcome-'+session.turn} className="chat-notice notice"><span>{state==='unknown'?'请在开发机上确认原生任务是否已结束。':messages.findLast(m=>m.kind==='error')?.body || '本轮失败。'}</span>
           {state==='unknown' && <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>}</div>}
@@ -450,15 +454,15 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
             <button className="remove" title="移除图片" aria-label={'移除 ' + img.name} onClick={() => change(old => ({ ...old, images: old.images.filter(i => i.key !== img.key) }))}><X size={12}/></button></div>)}</div>}
         <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
           recalling={recalling} onRecall={recallPrompt}
-          readOnly={!savedDraft} hasImages={!!draft.images.length} canSubmit={readyToSend || modelCommand || (active && !unavailable && !!savedDraft)}
-          onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand)}/>
+          readOnly={!savedDraft} hasImages={!!draft.images.length} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
+          onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand && !modeCommand)}/>
         <div className="composer-tools">
           <input className="sr-only" type="file" accept={allowed.join(',')} multiple ref={files} tabIndex={-1} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
           <button className="attach" disabled={!savedDraft || uploading} aria-label="添加图片" onClick={() => files.current?.click()}><ImagePlus size={17}/><span>{uploading ? '读取中…' : '添加图片'}</span></button>
           <span id="send-hint" className="send-hint">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
-          {active && !clearCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !draft.images.length) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
+          {active && !clearCommand && !modeCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !draft.images.length) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
-          {(!active || canSteer || clearCommand) && <button className={canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
+          {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
       {compact

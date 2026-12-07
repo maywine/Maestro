@@ -17,8 +17,12 @@ import (
 
 var serviceVersion = "dev"
 
+func waitsForSteerReceipt(method string) bool {
+	return method == "steer" || method == "promoteQueued" || method == "codexCommand" || method == "answerQuestion"
+}
+
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
-	if p.Agent == "agy" && (method == "commands" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
+	if p.Agent == "agy" && (method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
 		done := make(chan struct{})
 		for {
 			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
@@ -56,7 +60,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "operation":
 		id, method, _, err := sv.receipt(p.Operation)
 		receipt := map[string]string{"id": id, "method": method}
-		if err == nil && (method == "steer" || method == "promoteQueued") {
+		if err == nil && waitsForSteerReceipt(method) {
 			receipt["error"], err = sv.steerResult(ctx, p.Operation)
 		}
 		return receipt, err
@@ -71,14 +75,14 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "queuedText":
 		item, err := readQueued(sv.j, p.ID, p.Key)
 		return item.Message.Text, err
-	case "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "enqueue", "withdraw", "resumeQueue", "acknowledge":
+	case "agyGoal", "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "codexCommand", "answerQuestion", "enqueue", "withdraw", "resumeQueue", "acknowledge":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}
-		if err := sv.mutate(method, p); err != nil {
+		if err := sv.mutate(ctx, method, p); err != nil {
 			return nil, err
 		}
-		if method == "steer" || method == "promoteQueued" {
+		if waitsForSteerReceipt(method) {
 			reason, err := sv.steerResult(ctx, p.Operation)
 			if err != nil {
 				return nil, err

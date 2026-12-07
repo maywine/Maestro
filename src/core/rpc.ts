@@ -10,7 +10,7 @@ interface Envelope {
   error?: {code?: number; message?: string};
 }
 export interface Connection {
-  request<M extends keyof RpcResults>(method: M, params: object, timeout?: number): Promise<RpcResults[M]>;
+  request<M extends keyof RpcResults>(method: M, params: object, timeout?: number, onTimeout?: 'close' | 'reject'): Promise<RpcResults[M]>;
   error?: Error | null;
   close(): void;
 }
@@ -47,11 +47,18 @@ export class Rpc implements Connection {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
   }
 
-  request<M extends keyof RpcResults>(method: M, params: object, timeout = 45000): Promise<RpcResults[M]> {
+  request<M extends keyof RpcResults>(method: M, params: object, timeout = 45000, onTimeout: 'close' | 'reject' = 'close'): Promise<RpcResults[M]> {
     if (this.error) return Promise.reject(this.error);
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
-      const timer = timeout ? setTimeout(() => this.close(new Error(`远端请求 ${method} 超时。`)), timeout) : undefined;
+      const timer = timeout ? setTimeout(() => {
+        const error = new Error(`远端请求 ${method} 超时。`);
+        if (onTimeout === 'close') this.close(error);
+        else {
+          this.pending.delete(id);
+          reject(error);
+        }
+      }, timeout) : undefined;
       this.pending.set(id, { resolve, reject, timer });
       try { this.write({ method, params, id }); }
       catch (err) { this.close(err instanceof Error ? err : new Error(String(err))); }
