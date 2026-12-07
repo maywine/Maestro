@@ -19,6 +19,7 @@ import type {
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
 export interface GoalCheckpoint {
+  legacyKeys?: boolean;
   nativeId: string;
   turnId: string;
   after: boolean;
@@ -48,7 +49,7 @@ export interface Job {
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
   project: AgentProject;
-  session: Pick<Job, 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
+  session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
   previousStatus?: CodexStatus;
   previousAgyStatus?: AgentStatus;
@@ -61,6 +62,7 @@ export interface AgentContext {
   setServiceTier(tier: string): void;
   setCommand(fn: (message: Job['message']) => Promise<string>): void;
   checkpoint(value: GoalCheckpoint): Promise<void>;
+  restoreGoalHistory(beforeLiveTurn: () => string | undefined): Promise<void>;
   ready(id: string): Promise<void>;
   started(id: string): void;
   setSteer(fn: Steer): void;

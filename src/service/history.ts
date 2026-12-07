@@ -83,7 +83,7 @@ function codexItem(item: CodexItem, goalTurn?: string, legacyKeys = false): Entr
   if (desc) return { key: codexItemKey('tool', item.id, legacyKeys && item.type !== 'fileChange' ? undefined : goalTurn), kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
 }
 
-async function codexHistory(rpc: Rpc, job: Job, version?: string) {
+async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn?: () => string | undefined) {
   const threadId = job.nativeId;
   const metadata = await rpc.request('thread/read', { threadId, includeTurns: false });
   let { thread } = metadata;
@@ -142,9 +142,15 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
       }
     } else matching = turns.filter(t => t.id === anchor);
   }
+  if (beforeLiveTurn) {
+    const first = beforeLiveTurn();
+    const boundary = matching.findIndex(t => t.id === first || t.status === 'inProgress');
+    if (boundary >= 0) matching = matching.slice(0, boundary);
+  }
   const entries = matching.flatMap((turn) =>
     turn.items.flatMap((item) => {
-      const entry = codexItem(item, recoveringGoal ? turn.id : undefined, recoveringGoal && !job.goalCheckpoint);
+      const legacy = !job.goalCheckpoint || (job.goalCheckpoint.legacyKeys && turn.id === job.goalCheckpoint.turnId);
+      const entry = codexItem(item, recoveringGoal ? turn.id : undefined, recoveringGoal && legacy);
       if (!entry || (job.mode === 'recover' && entry.kind === 'user')) return [];
       return [
         {
@@ -160,7 +166,16 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   const status = last?.status === 'interrupted' && last.completedAt == null ? 'unknown' : last?.status;
   if (job.mode === 'read') codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
   const error = goalError || last?.error?.message;
-  return { entries, active, status, error, goalStatus, codexStatus };
+  return { entries, active, status, error, goalStatus, codexStatus, lastTurn: status === 'unknown' || status === 'inProgress' ? undefined : last?.id };
+}
+
+export async function replayGoalHistory(rpc: Rpc, job: Job, expectedStatus?: string, beforeLiveTurn?: () => string | undefined) {
+  const snapshot = await codexHistory(rpc, { ...job, mode: 'recover', goalAction: 'resume' }, undefined, beforeLiveTurn);
+  if (!('lastTurn' in snapshot) || snapshot.goalStatus === 'unknown')
+    throw new Error('无法核对目标的原生历史。');
+  if (expectedStatus && (snapshot.active || snapshot.goalStatus !== expectedStatus))
+    throw new Error('回放历史时原生目标或执行轮次已变化。');
+  return snapshot;
 }
 
 export async function history(job: Job) {
@@ -227,6 +242,8 @@ export async function history(job: Job) {
   const rpc = new Rpc(openAgent(project, agent, job.mode === 'agyStatus' ? nativeId : undefined), notify, (...[method]) => {
     throw unsupported(method);
   });
+  const statusTimeout = job.mode === 'goalStatus' ? new Error('查询目标状态超时，请稍后重试。') : undefined;
+  const statusTimer = statusTimeout && setTimeout(() => rpc.close(statusTimeout), 10000);
   try {
     let agyVersion: string | undefined;
     if (agent === 'codex') {
@@ -258,10 +275,12 @@ export async function history(job: Job) {
     if (job.mode === 'list') return { sessions: [], cursor: null };
     throw new Error('此账号和目录下找不到原生会话。请检查远端历史或新建会话。');
   } catch (err) {
+    if (statusTimeout && err === statusTimeout) return { note: statusTimeout.message };
     if (/authenticat|log.?in|sign.?in/i.test((err instanceof Error ? err.message : String(err))))
       throw new Error('请在开发机上登录 ' + agent + ' 后重试。' + (err instanceof Error ? err.message : String(err)));
     throw err;
   } finally {
+    clearTimeout(statusTimer);
     rpc.close();
   }
 }

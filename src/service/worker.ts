@@ -6,7 +6,8 @@ import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
 import { openAgent, probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
 import { Rpc } from '../core/rpc.ts';
-import { history } from './history.ts';
+import { UnconfirmedGoalError } from '../core/codexCommands.ts';
+import { history, replayGoalHistory } from './history.ts';
 
 const lines = createInterface({ input: process.stdin });
 process.stdout.on('error', (err) => {
@@ -66,6 +67,7 @@ async function run(job: Job) {
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);
   if (job.mode !== 'send') return await history(job);
+  checkpointReady = !!job.goalCheckpoint;
   if (job.inspectNative) {
     const snapshot = await history({ ...job, mode: 'inspect' });
     if ('active' in snapshot && snapshot.active) throw new Error('原终端仍在执行任务。请在终端结束本轮后继续。');
@@ -77,8 +79,17 @@ async function run(job: Job) {
     await Promise.race([ack.promise, rpc.closed.then(err => { throw err; })]);
     if (stopping) throw new Error('连接已停止。');
   }
+  async function restoreGoalHistory(expectedStatus?: string, beforeLiveTurn?: () => string | undefined) {
+    const checkpoint = job.goalCheckpoint;
+    if (!checkpoint) return;
+    try {
+      const { entries, lastTurn } = await replayGoalHistory(rpc, job, expectedStatus, beforeLiveTurn);
+      await persist({ type: 'goalHistory', entries, nativeTurn: lastTurn });
+      if (lastTurn) job.goalCheckpoint = { nativeId: checkpoint.nativeId, turnId: lastTurn, after: true };
+    } catch (cause) { throw new UnconfirmedGoalError(cause); }
+  }
   const ctx: AgentContext = {
-    session: { nativeId: job.nativeId, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
+    session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },
     setModel: model => write({ type: 'model', model }),
@@ -90,6 +101,7 @@ async function run(job: Job) {
     entry: (entry) => write({ type: 'entry', entry }),
     codexStatus: (codexStatus) => write({ type: 'codexStatus', codexStatus }),
     connect: (notify, request) => (rpc = new Rpc(openAgent(job.project, job.agent, job.nativeId), notify, request)),
+    restoreGoalHistory: beforeLiveTurn => restoreGoalHistory(undefined, beforeLiveTurn),
     checkpoint: async goalCheckpoint => {
       await persist({ type: 'goalCheckpoint', goalCheckpoint });
       checkpointReady = true;
@@ -125,6 +137,7 @@ async function run(job: Job) {
   steer = null;
   command = undefined;
   await Promise.all(supplements);
+  if (job.goalCheckpoint && typeof note === 'object') await restoreGoalHistory(note.goalStatus);
   return typeof note === 'object' ? note : { note };
 }
 let started = false;
@@ -139,7 +152,7 @@ lines.on('line', (line) => {
     .then((result) => write({ type: 'done', result: result || {} }))
     .catch((error) => {
       if (stopping && !nativeReady && !checkpointReady) write({ type: 'done', result: { note: '已停止。' } });
-      else write({ type: 'failure', error: error.message, uncertain: (nativeReady || checkpointReady) && !!rpc?.error });
+      else write({ type: 'failure', error: error.message, uncertain: error instanceof UnconfirmedGoalError || (nativeReady || checkpointReady) && !!rpc?.error });
     })
     .finally(() => {
       clearTimeout(stopTimer);

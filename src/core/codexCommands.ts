@@ -26,6 +26,17 @@ export async function goalControl(rpc: Pick<Connection, 'request'>, threadId: st
   return goalResult(goal);
 }
 
+export class UnconfirmedGoalError extends Error {
+  constructor(cause: unknown) {
+    super('尚未确认 Codex 目标状态。' + (cause instanceof Error ? cause.message : String(cause)), { cause });
+  }
+}
+
+async function readRunningGoal(rpc: Rpc, threadId: string) {
+  try { return await rpc.request('thread/goal/get', { threadId }, 15000, 'reject'); }
+  catch (cause) { throw new UnconfirmedGoalError(cause); }
+}
+
 type GoalPlan = { resumeActive: true } | { activate: { objective?: string } };
 
 export class CodexGoalRun {
@@ -60,8 +71,10 @@ export class CodexGoalRun {
   }
 
   async prepare(ctx: AgentContext, rpc: Rpc, args: string): Promise<GoalPlan | GoalResult> {
-    const existing = ctx.session.nativeId ? (await rpc.request('thread/goal/get', { threadId: ctx.session.nativeId })).goal : null;
     const resume = args === 'resume';
+    const id = ctx.session.nativeId;
+    const existing = id ? (resume
+      ? await readRunningGoal(rpc, id) : await rpc.request('thread/goal/get', { threadId: id })).goal : null;
     const edit = /^edit(?:\s|$)/u.test(args);
     if ((resume || edit) && !existing) return goalResult(null);
     if (existing && !resume && !edit) throw new Error('此会话已有目标。使用 /goal edit 修改，或先执行 /goal clear。');
@@ -75,6 +88,7 @@ export class CodexGoalRun {
       const { goal } = await rpc.request('thread/goal/set', { threadId: ctx.session.nativeId, origin: 'user', objective });
       return goalResult(goal);
     }
+    if (resume && (existing?.status === 'complete' || (ctx.session.goalNeedsResume && existing?.status !== 'active'))) return goalResult(existing);
     if (resume && existing?.status === 'active') return { resumeActive: true };
     return { activate: resume ? {} : { objective } };
   }
@@ -101,12 +115,12 @@ export class CodexGoalRun {
     await ctx.ready(threadId);
     if (activated?.status === 'active') ctx.entry({ kind: 'notice', body: goalSummary(activated) });
     listen();
-    this.readGoal = () => rpc.request('thread/goal/get', { threadId }, 15000, 'reject');
+    this.readGoal = () => readRunningGoal(rpc, threadId);
     this.finishIfIdle();
     const end = await Promise.race([this.done.promise, rpc.closed.then(error => { throw error; })]);
     if ('goalStatus' in end) return this.stopping ? { ...end, note: '已停止。' } : end;
     if (end.status === 'failed') throw new Error(end.error?.message || 'Codex 目标执行失败。');
-    const current = await rpc.request('thread/goal/get', { threadId });
+    const current = await readRunningGoal(rpc, threadId);
     if (this.stopping) return goalResult(current.goal, '已停止。');
     if (current.goal?.status === 'active') return goalResult(current.goal, '原生轮次已停止，目标待恢复。');
     return goalResult(current.goal);

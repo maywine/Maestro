@@ -243,7 +243,7 @@ export async function runCodex(ctx: AgentContext) {
   let thread: ThreadResponse;
   if (ctx.session.nativeId) {
     if (!goalPlan && ctx.session.goalNeedsResume) throw new Error('请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续会话。');
-    if (goalPlan) {
+    if (goalPlan && !ctx.session.goalCheckpoint) {
       const id = ctx.session.nativeId;
       const metadata = await rpc.request('thread/read', { threadId: id, includeTurns: false });
       const last = metadata.thread.historyMode === 'paginated'
@@ -306,6 +306,11 @@ export async function runCodex(ctx: AgentContext) {
     return (await goalControl(liveRpc, threadId, live.args)).note;
   });
   if (goalRun && goalPlan) {
+    if (ctx.session.goalCheckpoint) await ctx.restoreGoalHistory(() => {
+      for (const [method, p] of startupEvents ?? []) {
+        if (method === 'turn/started' && p.threadId === threadId) return p.turn.id;
+      }
+    });
     try { return await goalRun.run(ctx, rpc, threadId, goalPlan, listen); }
     finally { accepting = false; }
   }

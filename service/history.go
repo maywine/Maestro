@@ -186,6 +186,17 @@ func (sv *server) recoverTasks() error {
 	}
 	return nil
 }
+func lastRecordedNativeTurn(q queryer, id, turn string) (string, error) {
+	var nativeTurn string
+	err := q.QueryRow(`SELECT json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') FROM events
+		WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? AND json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') != ''
+		ORDER BY seq DESC LIMIT 1`, id, turn+"/state").Scan(&nativeTurn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return nativeTurn, err
+}
+
 func (sv *server) reconcile(s session) {
 	var h snapshot
 	var err error
@@ -204,12 +215,7 @@ func (sv *server) reconcile(s session) {
 			}
 		}
 		if err == nil && s.Agent == "codex" && s.GoalCheckpoint == nil && s.NativeTurn == "" && parseGoalAction(p.Message.Text).executes() {
-			err = sv.j.QueryRow(`SELECT json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') FROM events
-				WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? AND json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn') != ''
-				ORDER BY seq DESC LIMIT 1`, s.ID, s.Turn+"/state").Scan(&s.NativeTurn)
-			if errors.Is(err, sql.ErrNoRows) {
-				err = nil
-			}
+			s.NativeTurn, err = lastRecordedNativeTurn(sv.j, s.ID, s.Turn)
 		}
 		if err == nil {
 			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", GoalAction: s.GoalAction, NativeTurn: s.NativeTurn, GoalCheckpoint: s.GoalCheckpoint})
@@ -229,9 +235,12 @@ func (sv *server) reconcile(s session) {
 		current.QueuePaused = true
 		current.State = "unknown"
 		current.Outcome = "unknown"
+		if s.Agent == "codex" && s.GoalAction.executes() && s.Native != "" {
+			current.GoalNeedsResume = true
+		}
 		if s.Agent == "codex" && (s.NativeTurn != "" || s.GoalCheckpoint != nil) {
 			for _, e := range h.Entries {
-				e.Key = s.Turn + "/" + e.Key
+				e.Key = s.goalEntryTurn() + "/" + e.Key
 				if err := add(tx, current, e); err != nil {
 					return err
 				}
@@ -245,6 +254,9 @@ func (sv *server) reconcile(s session) {
 		if h.GoalStatus != "" {
 			current.State = "idle"
 			current.applyGoalStatus(h.GoalStatus)
+			if current.GoalNeedsResume && current.GoalCheckpoint == nil && s.NativeTurn != "" {
+				current.GoalCheckpoint = &goalCheckpoint{Native: native, Turn: s.NativeTurn, Owner: s.Turn, LegacyKeys: true}
+			}
 			if current.Native == "" && h.GoalStatus != "cleared" && h.GoalStatus != "unknown" {
 				current.Native = native
 			}

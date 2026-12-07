@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 type goalAction string
@@ -37,9 +39,64 @@ func (a goalAction) manages() bool {
 }
 
 type goalCheckpoint struct {
-	Native string `json:"nativeId"`
-	Turn   string `json:"turnId"`
-	After  bool   `json:"after"`
+	Owner      string `json:"owner,omitempty"`
+	LegacyKeys bool   `json:"legacyKeys,omitempty"`
+	Native     string `json:"nativeId"`
+	Turn       string `json:"turnId"`
+	After      bool   `json:"after"`
+}
+
+func (s *session) goalEntryTurn() string {
+	if c := s.GoalCheckpoint; c != nil && c.Owner != "" {
+		return c.Owner
+	}
+	return s.Turn
+}
+
+func (s *session) retainGoalCheckpoint(tx *sql.Tx) error {
+	if s.GoalCheckpoint == nil {
+		var state []byte
+		err := tx.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.body') FROM events WHERE id=? AND seq>=? AND json_extract(CAST(entry AS TEXT),'$.kind')='state'
+			AND json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeId')=?
+			AND (json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.goalCheckpoint.nativeId')=? OR json_extract(json_extract(CAST(entry AS TEXT),'$.body'),'$.nativeTurn')!='')
+			ORDER BY seq DESC LIMIT 1`, s.ID, s.ContextStart, s.Native, s.Native).Scan(&state)
+		switch {
+		case err == nil:
+			var prior session
+			if err := json.Unmarshal(state, &prior); err != nil {
+				return err
+			}
+			s.GoalCheckpoint = prior.GoalCheckpoint
+			if s.GoalCheckpoint == nil {
+				var prompt string
+				err := tx.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.body') FROM events WHERE id=? AND json_extract(CAST(entry AS TEXT),'$.key')=? LIMIT 1`, s.ID, prior.Turn+"/user").Scan(&prompt)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				legacyGoal := parseGoalAction(prompt).executes()
+				s.GoalCheckpoint = &goalCheckpoint{Native: s.Native, Turn: prior.NativeTurn, After: !legacyGoal, LegacyKeys: legacyGoal}
+			}
+			if s.GoalCheckpoint.Owner == "" {
+				s.GoalCheckpoint.Owner = prior.Turn
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		case s.Imported:
+			var key string
+			err := tx.QueryRow(`SELECT json_extract(CAST(entry AS TEXT),'$.key') FROM events WHERE id=? AND seq>=? AND json_extract(CAST(entry AS TEXT),'$.key') LIKE 'history/%' ORDER BY seq DESC LIMIT 1`, s.ID, s.ContextStart).Scan(&key)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			turn, _, _ := strings.Cut(strings.TrimPrefix(key, "history/"), "/")
+			s.GoalCheckpoint = &goalCheckpoint{Native: s.Native, Turn: turn, After: true}
+		default:
+			return errors.New("无法定位上次同步的 Codex 轮次。请先核对原生历史，再暂停或清除目标")
+		}
+	}
+	if s.GoalCheckpoint.Owner == "" {
+		s.GoalCheckpoint.Owner = s.Turn
+	}
+	return nil
 }
 
 func (s *session) applyGoalStatus(status string) {
@@ -72,8 +129,13 @@ func (sv *server) readGoalNote(ctx context.Context, s session, p params) (string
 		return "此会话没有目标。", nil
 	}
 	p.Native = s.Native
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	data, err := sv.inspect(ctx, job{params: p, Mode: "goalStatus"})
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "查询目标状态超时，请稍后重试。", nil
+		}
 		return "查询目标状态失败。" + err.Error(), nil
 	}
 	var result turnResult

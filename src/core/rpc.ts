@@ -10,7 +10,7 @@ interface Envelope {
   error?: {code?: number; message?: string};
 }
 export interface Connection {
-  request<M extends keyof RpcResults>(method: M, params: object, timeout?: number): Promise<RpcResults[M]>;
+  request<M extends keyof RpcResults>(method: M, params: object, timeout?: number, onTimeout?: 'close' | 'reject'): Promise<RpcResults[M]>;
   error?: Error | null;
   close(): void;
 }

@@ -90,10 +90,16 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 
 func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	s.Project = p.Project
+	s.GoalAction = parseGoalAction(p.Message.Text)
+	if !s.GoalNeedsResume {
+		s.GoalCheckpoint = nil
+	} else if s.GoalAction == "resume" || s.GoalCheckpoint != nil {
+		if err := s.retainGoalCheckpoint(tx); err != nil {
+			return job{}, err
+		}
+	}
 	s.Turn = p.Operation
 	s.NativeTurn = ""
-	s.GoalCheckpoint = nil
-	s.GoalAction = parseGoalAction(p.Message.Text)
 	s.Compacting = s.Agent == "codex" && strings.TrimSpace(p.Message.Text) == "/compact"
 	s.State = "connecting"
 	s.Requests = nil
@@ -108,7 +114,13 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
 	}
 	next := job{params: p, GoalNeedsResume: s.GoalNeedsResume, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
+	if s.GoalAction == "resume" && s.GoalNeedsResume {
+		next.GoalCheckpoint = s.GoalCheckpoint
+	}
 	next.Native, next.Turn = s.Native, s.Turn
+	if next.Native == "" && next.GoalCheckpoint != nil {
+		next.Native = next.GoalCheckpoint.Native
+	}
 	return next, nil
 }
 

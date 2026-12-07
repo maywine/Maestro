@@ -1556,6 +1556,11 @@ test('恢复线程前由另一客户端完成目标时，恢复命令结束并�
   writeFileSync(join(h.project.cwd,'.complete-before-resume'),'');
   await h.w.send({id,text:'/goal resume'});
   await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.some(m=>m.body.includes('目标已完成')) && ms.some(m=>m.kind==='user' && m.body==='取回'));
+  const messages = h.w.store.history(id).messages;
+  const final = messages.findIndex(m=>m.body==='另一客户端的最终回复');
+  assert.ok(final >= 0 && final < messages.findIndex(m=>m.kind==='user' && m.body==='取回'));
+  assert.equal(messages.filter(m=>m.body==='目标步骤 2').length,1);
+  assert.equal(messages.filter(m=>m.fileChanges?.some(f=>f.path==='external.txt')).length,1);
   assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
 });
 
@@ -1601,4 +1606,124 @@ test('状态查询重试只记录一次，重置上下文后丢弃旧查询结�
   await pending;
   await h.w.update(id);
   assert.equal(h.w.store.history(id).messages.some(m=>m.body.includes('目标已完成')),false);
+});
+
+test('首次核对前已从其他客户端完成的目标只回放历史，恢复不启动原生轮次', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 核对多轮目标'});
+  const running = await h.matches(id,(s,ms)=>s.nativeTurn && ms.some(m=>m.body==='目标步骤 2') && s);
+  await h.w.enqueue({id,text:'排队收尾',expectedTurn:running.turn});
+  writeFileSync(join(h.project.cwd,'.disconnect-goal'),'');
+  await h.matches(id,s=>s.state==='idle' && s.outcome==='goalNeedsResume');
+  await h.detach(); await h.stopService();
+  const { DatabaseSync } = await import('node:sqlite');
+  const journal = new DatabaseSync(join(h.project.cwd,'..','sessions.db'));
+  try {
+    journal.prepare("UPDATE sessions SET meta=json_set(json_remove(meta,'$.goalCheckpoint'),'$.turn',?,'$.nativeTurn','','$.goalAction','status') WHERE id=?").run(randomUUID(),id);
+  } finally { journal.close(); }
+  await h.start(); h.attach(); await h.w.update(id);
+  const file = join(h.project.cwd,'.maestro-fixture-codex-' + running.nativeId + '.json');
+  const native = JSON.parse(readFileSync(file,'utf8'));
+  native.goal.status = 'complete';
+  native.turns.push({ id:'external-final',status:'completed',items:[{id:'goal-answer',type:'agentMessage',text:'外部已完成'}] });
+  writeFileSync(file,JSON.stringify(native));
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,s=>s.state==='idle');
+  const records = JSON.parse(readFileSync(file,'utf8'));
+  assert.equal(records.goal.status,'complete');
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.some(m=>m.body==='外部已完成') && ms.at(-1)?.body==='续聊完成');
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).turns.length,native.turns.length+1);
+});
+
+test('活动目标的结果读取失败时，核对目标后才能执行其他工作', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 状态读取失败'});
+  const checked = await h.matches(id,(s,ms)=>s.state==='idle' && ms.some(m=>m.body.includes('temporary goal read error')) && s);
+  assert.equal(checked.outcome,'goalNeedsResume');
+  assert.equal(checked.queuePaused,true);
+  await assert.rejects(h.w.send({id,text:'普通请求'}),/goal resume/);
+  assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
+});
+
+test('慢速目标查询在客户端截止前返回，共用开发机连接仍然可用', async t => {
+  const h = await setup(t);
+  const ids = [0,1].map(()=>h.w.createSession({projectId:h.id,agent:'codex'}));
+  for (const id of ids) {
+    await h.w.send({id,text:'准备'});
+    await h.matches(id,s=>s.state==='idle' && s.nativeId);
+  }
+  const {rpc} = await h.w.remote(h.project);
+  writeFileSync(join(h.project.cwd,'.delay-goal-status'),'');
+  const started = Date.now();
+  await Promise.all(ids.map(id=>h.w.send({id,text:'/goal status'})));
+  assert.ok(Date.now()-started<40000);
+  assert.ok(!rpc.error);
+  assert.equal((await h.w.remote(h.project)).rpc,rpc);
+  for (const id of ids) assert.match(h.w.store.history(id).messages.at(-1)!.body,/查询目标状态超时/);
+  assert.ok(await rpc.request('hello',{}));
+});
+
+test('客户端提前超时时，另一会话在同一连接上仍能收到回执', async t => {
+  const h = await setup(t);
+  const ids = [0,1].map(()=>h.w.createSession({projectId:h.id,agent:'codex'}));
+  for (const id of ids) {
+    await h.w.send({id,text:'准备'});
+    await h.matches(id,s=>s.state==='idle' && s.nativeId);
+  }
+  const {rpc} = await h.w.remote(h.project);
+  const request = rpc.request.bind(rpc);
+  rpc.request = (method,p,timeout,onTimeout) => request(method,p,method==='send' ? 150 : timeout,onTimeout);
+  const otherTurn = h.w.index().sessions.find(s=>s.id===ids[1])!.turn;
+  writeFileSync(join(h.project.cwd,'.delay-goal-status'),'');
+  const other = request('send',{id:ids[1],agent:'codex',project:h.project,operation:randomUUID(),turn:otherTurn,message:{text:'/goal status'}});
+  const received = assert.doesNotReject(other);
+  await until(()=>existsSync(join(h.project.cwd,'.reading-goal-status')));
+  try {
+    await h.w.send({id:ids[0],text:'/goal status'});
+    assert.match(h.w.index().sessions.find(s=>s.id===ids[0])!.offline,/send 超时/);
+    assert.ok(!rpc.error);
+  } finally {
+    rpc.request = request;
+    writeFileSync(join(h.project.cwd,'.release-goal-status'),'');
+  }
+  await received;
+  await h.matches(ids[0],(s,ms)=>!s.offline && ms.at(-1)?.body==='此会话没有目标。');
+  assert.equal((await h.w.remote(h.project)).rpc,rpc);
+});
+
+test('恢复期间再次断线仍保留原同步位置和队列', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  writeFileSync(join(h.project.cwd,'.paginated-goals'),'');
+  await h.w.send({id,text:'/goal 核对多轮目标'});
+  const turn = await h.matches(id,(s,ms)=>s.nativeTurn && ms.some(m=>m.body==='目标步骤 2') && s.turn);
+  await h.w.enqueue({id,text:'最终收尾',expectedTurn:turn});
+  writeFileSync(join(h.project.cwd,'.disconnect-goal'),'');
+  await h.matches(id,s=>s.state==='idle' && s.outcome==='goalNeedsResume');
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='goalNeedsResume' && s.queue?.length===1 && ms.filter(m=>m.body==='目标步骤 2').length===2);
+  await h.detach(); await h.stopService(); await h.start(); h.attach();
+  writeFileSync(join(h.project.cwd,'.complete-before-resume'),'');
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+  const ms = h.w.store.history(id).messages;
+  assert.equal(ms.filter(m=>m.body==='目标步骤 1').length,2);
+  assert.equal(ms.filter(m=>m.body==='目标步骤 2').length,2);
+  assert.equal(ms.filter(m=>m.body==='另一客户端的最终回复').length,1);
+  assert.equal(ms.filter(m=>m.body==='最终收尾').length,1);
+  assert.equal(turnReports(ms).length,5);
+});
+
+test('连续核对失败时，手动核对也不会放行未确认的原生目标', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  writeFileSync(join(h.project.cwd,'.hold-goal-reads'),'');
+  await h.w.send({id,text:'/goal 状态读取失败'});
+  const unknown = await h.matches(id,s=>s.state==='unknown' && s.queuePaused && s);
+  await h.w.acknowledge(id,unknown.turn!);
+  await assert.rejects(h.w.send({id,text:'普通请求',confirmed:true}), /goal resume/);
+  await assert.rejects(h.w.resumeQueue(id,true), /goal pause/);
+  assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
 });

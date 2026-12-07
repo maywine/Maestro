@@ -774,6 +774,8 @@ export class Workspace extends EventEmitter {
             } else if (op.method === 'editQueued' || op.method === 'promoteQueued') {
               const result = await optionalHostRequest(rpc.request(op.method, p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再操作排队消息。'), {remote:true});
+            } else if (op.method === 'send') {
+              await rpc.request('send', p, 45000, 'reject');
             } else await rpc.request(op.method, p);
           } catch (err) {
             if (!(err instanceof Error && 'remote' in err && err.remote)) throw err;

@@ -63,6 +63,7 @@ type job struct {
 	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
+	Entries        []entry         `json:"entries,omitempty"`
 	GoalCheckpoint *goalCheckpoint `json:"goalCheckpoint,omitempty"`
 	Note           string          `json:"note,omitempty"`
 	ServiceTier    string          `json:"serviceTier,omitempty"`
@@ -490,8 +491,27 @@ func (sv *server) process(j job, t *task, p packet) error {
 			if e.Key == "" {
 				e.Key = rand.Text()
 			}
-			e.Key = s.Turn + "/" + e.Key
+			turn := s.Turn
+			if strings.HasPrefix(e.Key, "native-turn:") || strings.HasPrefix(e.Key, "turn-diff:") {
+				turn = s.goalEntryTurn()
+			}
+			e.Key = turn + "/" + e.Key
 			return add(tx, s, e)
+		case "goalHistory":
+			c := s.GoalCheckpoint
+			if j.GoalCheckpoint == nil || c == nil || c.Owner == "" {
+				return errors.New("缺少待恢复目标的历史位置")
+			}
+			s.Native = c.Native
+			for _, e := range p.Entries {
+				e.Key = c.Owner + "/" + e.Key
+				if err := add(tx, s, e); err != nil {
+					return err
+				}
+			}
+			if p.NativeTurn != "" {
+				c.Turn, c.After, c.LegacyKeys = p.NativeTurn, true, false
+			}
 		case "goalCheckpoint":
 			c := p.GoalCheckpoint
 			if !s.GoalAction.executes() || c == nil || c.Native == "" || (s.Native != "" && s.Native != c.Native) {
@@ -511,7 +531,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 		case "started":
 			s.NativeTurn = p.NativeTurn
-			if s.GoalCheckpoint != nil && p.NativeTurn != "" {
+			if s.GoalCheckpoint != nil && s.goalEntryTurn() == s.Turn && p.NativeTurn != "" {
 				s.GoalCheckpoint.Turn, s.GoalCheckpoint.After = p.NativeTurn, false
 			}
 			if g := s.AgyGoal; g != nil && g.Turn == j.Turn && (g.Status == "starting" || g.Status == "resuming") {
@@ -527,7 +547,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 		}
 		return recordState(tx, s)
 	})
-	if err == nil && (p.Type == "native" || p.Type == "goalCheckpoint") {
+	if err == nil && (p.Type == "native" || p.Type == "goalCheckpoint" || p.Type == "goalHistory") {
 		sv.deliver(t, control{Type: "ready"})
 	}
 	if err == nil && p.Type == "steered" {

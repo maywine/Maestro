@@ -284,6 +284,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (method === 'thread/resume' && history.goal?.status === 'active' && existsSync(join(cwd, '.complete-before-resume'))) {
       history.goal.status = 'complete';
+      history.turns.push({ id: 'external-final', status: 'completed', items: [
+        { type: 'agentMessage', id: 'goal-answer', text: '另一客户端的最终回复' },
+        { type: 'fileChange', id: 'patch', status: 'completed', changes: [{path:'external.txt',diff:'@@ -0,0 +1 @@\n+done'}] },
+      ] });
       persist();
     }
     if (method === 'thread/resume' && history.goal?.status === 'active') {
@@ -299,7 +303,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
     if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
     if (method === 'thread/goal/get') {
-      if (existsSync(join(cwd,'.delay-goal-status'))) {
+      if (history.goal?.objective === '状态读取失败' && (!existsSync(join(cwd,'.goal-read-failed')) || existsSync(join(cwd,'.hold-goal-reads')))) {
+        writeFileSync(join(cwd,'.goal-read-failed'),'');
+        error('temporary goal read error');
+      } else if (existsSync(join(cwd,'.delay-goal-status'))) {
         writeFileSync(join(cwd,'.reading-goal-status'),'');
         onMarker('.release-goal-status', () => reply({ goal: history.goal ?? null }));
       } else reply({ goal: history.goal ?? null });
@@ -335,7 +342,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       persist();
       process.exitCode = 1;
       process.stdin.destroy();
-    } else if (p.status === 'active') {
+    } else if (p.status === 'active' && objective !== '状态读取失败') {
       goalTurn(1);
     }
   } else if (method === 'thread/compact/start') {
