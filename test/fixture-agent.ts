@@ -1,7 +1,7 @@
 import type { CodexTurn, ThreadGoal } from '../src/core/protocol.ts';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -229,11 +229,19 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'account/rateLimits/read') {
     reply({ rateLimits: { limitId: 'codex', secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 1900000000 } } });
   } else if (method === 'thread/read') {
+    if (p.includeTurns && existsSync(join(cwd, '.history-unavailable'))) {
+      error('暂时无法读取轮次历史');
+      continue;
+    }
     if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read')) && !existsSync(join(cwd,'.read-candidate-metadata'))) {
       error('暂时无法核对新目标');
       continue;
     }
     if (!existsSync(record(p.threadId))) {
+      if (existsSync(join(cwd,'.unpersisted-thread'))) {
+        send({ id, error: { code: -32600, message: 'thread not loaded: ' + p.threadId } });
+        continue;
+      }
       error('原生历史不存在');
       continue;
     }
@@ -304,6 +312,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
       thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } });
   } else if (method?.startsWith('thread/goal/')) {
+    if (!existsSync(record(p.threadId)) && existsSync(join(cwd,'.unpersisted-thread'))) {
+      if (method === 'thread/goal/get' && existsSync(join(cwd, '.transient-goal-read'))) error('暂时无法核对目标');
+      else send({ id, error: { code: -32600, message: 'thread not found: ' + p.threadId } });
+      continue;
+    }
     if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
     if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
     if (method === 'thread/goal/get') {
@@ -329,6 +342,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const objective = p.objective ?? history.goal?.objective;
     if (!objective) { error('no current goal'); continue; }
+    if (objective === '目标请求未送达' && !existsSync(join(cwd,'.unpersisted-thread'))) {
+      writeFileSync(join(cwd,'.unpersisted-thread'),nativeId);
+      rmSync(record(nativeId));
+      process.exit(1);
+    }
     if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
     history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
     if (p.status === 'active' && objective === '创建回执中断' && !existsSync(join(cwd,'.lost-create-ack'))) {

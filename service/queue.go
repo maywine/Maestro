@@ -84,11 +84,14 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 	}
 	if s.State == "unknown" && p.Confirmed {
 		acknowledgeAgyGoal(s)
+		if action == "clear" && s.GoalCheckpoint != nil {
+			s.GoalCheckpoint.Checked = true
+		}
 	}
-	return prepareTurn(tx, s, p)
+	return prepareTurn(tx, s, p, false)
 }
 
-func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
+func prepareTurn(tx *sql.Tx, s *session, p params, fromQueue bool) (job, error) {
 	s.Project = p.Project
 	s.GoalAction = parseGoalAction(p.Message.Text)
 	if s.GoalNeedsResume && (s.GoalAction == "resume" || s.GoalCheckpoint != nil) {
@@ -107,13 +110,15 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 		s.Outcome = ""
 		s.QueuePaused = false
 	}
-	if err := add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: p.Message.Text, Images: p.Message.Images}); err != nil {
-		return job{}, err
+	if !fromQueue {
+		if err := recordUserMessage(tx, s, p.Message); err != nil {
+			return job{}, err
+		}
 	}
 	if p.Preference != nil {
 		s.Model, s.Effort = p.Preference.Model, p.Preference.Effort
 	}
-	next := job{params: p, GoalAction: s.GoalAction, GoalNeedsResume: s.GoalNeedsResume, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
+	next := job{params: p, FromQueue: fromQueue, GoalAction: s.GoalAction, GoalNeedsResume: s.GoalNeedsResume, Mode: "send", ServiceTier: s.ServiceTier, Inspect: s.Imported, CodexStatus: s.CodexStatus, AgyStatus: s.AgyStatus, Model: s.Model, Effort: s.Effort}
 	if s.hasRetainedGoalHistory() {
 		next.GoalCheckpoint = s.GoalCheckpoint
 	}
@@ -121,9 +126,31 @@ func prepareTurn(tx *sql.Tx, s *session, p params) (job, error) {
 	return next, nil
 }
 
+func recordUserMessage(tx *sql.Tx, s *session, m message) error {
+	return add(tx, s, entry{Key: s.Turn + "/user", Kind: "user", Body: m.Text, Images: m.Images})
+}
+
+func acceptQueuedMessage(tx *sql.Tx, s *session, j job) error {
+	result, err := tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", s.ID, j.Operation)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 || s.Turn != j.Turn {
+		return errors.New("当前轮次的队首消息已变化")
+	}
+	return recordUserMessage(tx, s, j.Message)
+}
+
 func (sv *server) launch(next job) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]pendingSteer)}
+	if next.FromQueue {
+		t.queueKey = next.Operation
+	}
 	sv.tasks[next.ID] = t
 	go sv.run(ctx, t, next)
 }
@@ -153,11 +180,8 @@ func (sv *server) drainLocked(id string) error {
 		if err = json.Unmarshal(data, &p); err != nil {
 			return err
 		}
-		next, err = prepareTurn(tx, &s, p)
+		next, err = prepareTurn(tx, &s, p, true)
 		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", id, p.Operation); err != nil {
 			return err
 		}
 		if err = recordState(tx, &s); err != nil {

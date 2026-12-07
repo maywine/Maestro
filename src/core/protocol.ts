@@ -19,6 +19,7 @@ import type {
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
 export interface GoalCheckpoint {
+  checked?: boolean;
   legacyKeys?: boolean;
   nativeId: string;
   turnId: string;

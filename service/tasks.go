@@ -48,6 +48,7 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	FromQueue       bool            `json:"-"`
 	GoalAction      goalAction      `json:"goalAction,omitempty"`
 	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
 	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
@@ -94,9 +95,10 @@ type pendingSteer struct {
 	queuedKey string
 }
 type task struct {
-	steers map[string]pendingSteer
-	input  chan control
-	cancel context.CancelFunc
+	queueKey string
+	steers   map[string]pendingSteer
+	input    chan control
+	cancel   context.CancelFunc
 }
 type server struct {
 	j          *journal
@@ -191,8 +193,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 	}
 	encoded, _ := json.Marshal(p)
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
-	var goalNote string
-	if method == "send" && p.Agent == "codex" && parseGoalAction(p.Message.Text) == "status" {
+	var goalNote, missingThread string
+	statusQuery := method == "send" && parseGoalAction(p.Message.Text) == "status"
+	if p.Agent == "codex" && (statusQuery || (method == "acknowledge" && p.Confirmed) || method == "clear") {
 		if seen, err := sv.hasOperation(p, method, digest); seen || err != nil {
 			return err
 		}
@@ -200,9 +203,16 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 		if err != nil {
 			return err
 		}
-		goalNote, err = sv.readGoalNote(ctx, s, p)
-		if err != nil {
-			return err
+		if statusQuery || (s.unboundGoal() != "" && (method == "acknowledge" || s.State == "idle")) {
+			result, err := sv.readGoal(ctx, s, p)
+			if err != nil {
+				return err
+			}
+			if statusQuery {
+				goalNote = result.Note
+			} else {
+				missingThread = result.MissingThread
+			}
 		}
 	}
 	sv.mu.Lock()
@@ -219,6 +229,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 			return err
 		}
 		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
+			if t.queueKey == p.Key && p.Key != "" {
+				return errors.New("正在核对这条队首消息，请等待回执或先停止生成")
+			}
 			for _, pending := range t.steers {
 				if pending.queuedKey == p.Key {
 					return errors.New("此消息正在追加到当前轮次")
@@ -227,7 +240,7 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 		}
 		switch method {
 		case "clear":
-			if s.Native == "" && s.goalNativeID() != "" {
+			if candidate := s.unboundGoal(); candidate != "" && candidate != missingThread {
 				return errors.New("请先核对原生目标，使用 /goal pause 暂停或 /goal clear 清除目标后再重置上下文")
 			}
 			if s.State != "idle" || t != nil || (s.Imported && !p.Confirmed) {
@@ -310,11 +323,18 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 			}
 			s.State = "idle"
 			acknowledgeAgyGoal(&s)
+			note := "已手动核对远端任务。"
+			if missingThread != "" && s.unboundGoal() == missingThread {
+				s.forgetGoal()
+				note = "Codex 已确认原生会话不存在。已解除关联，可以继续聊天或重置上下文。"
+			} else if s.GoalCheckpoint != nil {
+				s.GoalCheckpoint.Checked = true
+			}
 			s.Outcome = "checked"
 			if s.GoalNeedsResume {
 				s.Outcome = "goalNeedsResume"
 			}
-			if err := add(tx, &s, entry{Kind: "notice", Body: "已手动核对远端任务。"}); err != nil {
+			if err := add(tx, &s, entry{Kind: "notice", Body: note}); err != nil {
 				return err
 			}
 		case "resumeQueue":
@@ -446,7 +466,16 @@ func (sv *server) change(id string, fn func(*sql.Tx, *session) error) error {
 func (sv *server) process(j job, t *task, p packet) error {
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
+	admit := t.queueKey != "" && (p.Type == "native" || p.Type == "goalCheckpoint")
 	err := sv.change(j.ID, func(tx *sql.Tx, s *session) error {
+		if admit {
+			if s.State == "stopping" {
+				return errors.New("队首消息已停止发送")
+			}
+			if err := acceptQueuedMessage(tx, s, j); err != nil {
+				return err
+			}
+		}
 		switch p.Type {
 		case "steered":
 			msg, ok := t.steers[p.Key]
@@ -537,6 +566,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 			s.Native = p.Native
 			if s.GoalAction.executes() {
 				s.GoalNeedsResume = false
+				if s.GoalCheckpoint != nil {
+					s.GoalCheckpoint.Checked = false
+				}
 			}
 			if s.State != "stopping" {
 				s.State = "running"
@@ -559,6 +591,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 		}
 		return recordState(tx, s)
 	})
+	if err == nil && admit {
+		t.queueKey = ""
+	}
 	if err == nil && (p.Type == "native" || p.Type == "goalCheckpoint" || p.Type == "goalHistory") {
 		sv.deliver(t, control{Type: "ready"})
 	}
@@ -592,7 +627,7 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			e = entry{Kind: "error", Body: err.Error()}
 		case p.Type == "failure":
 			s.Outcome = "failed"
-			if p.Uncertain {
+			if p.Uncertain || (j.GoalAction == "clear" && s.unboundGoal() != "") {
 				s.State = "recovering"
 				lost = s
 			}
@@ -601,6 +636,12 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			var out turnResult
 			if err := json.Unmarshal(p.Result, &out); err != nil {
 				return err
+			}
+			if t.queueKey != "" && !out.Failed && out.Note != "已停止。" {
+				if err := acceptQueuedMessage(tx, s, j); err != nil {
+					return err
+				}
+				t.queueKey = ""
 			}
 			e = s.finishTurn(out, j.Native)
 		}
@@ -621,7 +662,7 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			s.Outcome = "goalNeedsResume"
 		}
 		s.Requests = nil
-		if (!s.GoalAction.manages() && s.Outcome != "completed") || s.GoalNeedsResume || s.State != "idle" {
+		if t.queueKey != "" || (!s.GoalAction.manages() && s.Outcome != "completed") || s.GoalNeedsResume || s.State != "idle" {
 			s.QueuePaused = true
 		}
 		if e.Kind != "" {

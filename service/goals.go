@@ -39,6 +39,7 @@ func (a goalAction) manages() bool {
 }
 
 type goalCheckpoint struct {
+	Checked    bool   `json:"checked,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	LegacyKeys bool   `json:"legacyKeys,omitempty"`
 	Native     string `json:"nativeId"`
@@ -47,7 +48,7 @@ type goalCheckpoint struct {
 }
 
 func (c *goalCheckpoint) advancePast(turn string) {
-	c.Turn, c.After, c.LegacyKeys = turn, true, false
+	c.Turn, c.After, c.LegacyKeys, c.Checked = turn, true, false, false
 }
 
 func (s *session) hasRetainedGoalHistory() bool {
@@ -62,6 +63,19 @@ func (s *session) goalNativeID() string {
 		return s.GoalCheckpoint.Native
 	}
 	return ""
+}
+
+func (s *session) unboundGoal() string {
+	if s.Native != "" {
+		return ""
+	}
+	return s.goalNativeID()
+}
+
+func (s *session) forgetGoal() {
+	s.GoalNeedsResume = false
+	s.GoalCheckpoint = nil
+	s.QueuePaused = true
 }
 
 func (s *session) goalEntryTurn() string {
@@ -139,31 +153,36 @@ type turnResult struct {
 	Failed     bool
 }
 
-func (sv *server) readGoalNote(ctx context.Context, s session, p params) (string, error) {
+type goalObservation struct {
+	Note          string
+	MissingThread string
+}
+
+func (sv *server) readGoal(ctx context.Context, s session, p params) (goalObservation, error) {
 	if len(p.Message.Images) != 0 && string(p.Message.Images) != "[]" && string(p.Message.Images) != "null" {
-		return "", errors.New("请先移除图片，再使用会话命令")
+		return goalObservation{}, errors.New("请先移除图片，再使用会话命令")
 	}
 	p.Native = s.goalNativeID()
 	if p.Native == "" {
-		return "此会话没有目标。", nil
+		return goalObservation{Note: "此会话没有目标。"}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, err := sv.inspect(ctx, job{params: p, Mode: "goalStatus"})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "查询目标状态超时，请稍后重试。", nil
+			return goalObservation{Note: "查询目标状态超时，请稍后重试。"}, nil
 		}
-		return "查询目标状态失败。" + err.Error(), nil
+		return goalObservation{Note: "查询目标状态失败。" + err.Error()}, nil
 	}
-	var result turnResult
+	var result goalObservation
 	if err := json.Unmarshal(data, &result); err != nil {
-		return "", err
+		return result, err
 	}
 	if result.Note == "" {
-		return "", errors.New("Codex 未返回目标状态")
+		return result, errors.New("Codex 未返回目标状态")
 	}
-	return result.Note, nil
+	return result, nil
 }
 
 func (s *session) finishTurn(result turnResult, native string) entry {

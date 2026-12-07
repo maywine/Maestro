@@ -23,6 +23,8 @@ func nativeSession(q queryer, p params) (string, error) {
 }
 
 type snapshot struct {
+	MissingThread             string
+	ClearedWithMissingAnchor  bool
 	CodexStatus               *codexStatus
 	AgyStatus                 *agentStatus
 	Entries                   []entry
@@ -229,6 +231,13 @@ func (sv *server) reconcile(s session) {
 				err = nil
 			}
 		}
+		if err == nil && action == "" && p.Message.Text == "" && s.Agent == "codex" && s.hasRetainedGoalHistory() {
+			var awaitingDispatch bool
+			err = sv.j.QueryRow("SELECT EXISTS(SELECT 1 FROM queued_messages WHERE id=? AND operation=?)", s.ID, s.Turn).Scan(&awaitingDispatch)
+			if awaitingDispatch {
+				action = "resume"
+			}
+		}
 		if action == "" {
 			action = parseGoalAction(p.Message.Text)
 			if action == "" {
@@ -306,7 +315,7 @@ func (sv *server) reconcile(s session) {
 				}
 				reason = "已从 Codex 原生目标确认完成。"
 			case h.GoalStatus == "cleared":
-				if action.executes() {
+				if action.executes() || action == "clear" {
 					current.GoalCheckpoint = nil
 				}
 				reason = "Codex 原生目标已清除。"
@@ -314,6 +323,24 @@ func (sv *server) reconcile(s session) {
 				reason = "Codex 目标已停止推进。发送 /goal status 查看状态，准备继续时发送 /goal resume。"
 			}
 		}
+		if h.MissingThread != "" && h.MissingThread == current.unboundGoal() {
+			reason = "Codex 未找到首次创建时的原生会话。请核对后标记空闲以解除关联。"
+			if current.GoalCheckpoint.Checked {
+				current.forgetGoal()
+				current.State, current.Outcome = "idle", "checked"
+				reason = "已核对原生会话不存在。已解除关联，可以继续聊天或重置上下文。"
+			}
+		}
+		if h.ClearedWithMissingAnchor {
+			reason = h.Error + " 核对后可发送 /goal clear 结束回放。"
+			if current.GoalCheckpoint != nil && current.GoalCheckpoint.Checked {
+				current.Native = native
+				current.forgetGoal()
+				current.State, current.Outcome = "idle", "interrupted"
+				reason = "目标已清除。历史同步位置已失效，未回放的记录请在原生会话中查看。"
+			}
+		}
+
 		if err := add(tx, current, entry{Kind: "notice", Body: reason}); err != nil {
 			return err
 		}

@@ -83,9 +83,35 @@ function codexItem(item: CodexItem, goalTurn?: string, legacyKeys = false): Entr
   if (desc) return { key: codexItemKey('tool', item.id, legacyKeys && item.type !== 'fileChange' ? undefined : goalTurn), kind: 'tool', label: desc[0], fileChanges: item.type === 'fileChange' && item.status !== 'failed' ? item.changes : undefined, body: desc[1] };
 }
 
+export class MissingGoalAnchor extends Error {
+  readonly cleared: boolean;
+  constructor(cleared: boolean) {
+    super('无法定位上次同步的 Codex 原生轮次，请核对远端历史。');
+    this.cleared = cleared;
+  }
+}
+
+function isThreadError(cause: unknown, message: string) {
+  return cause instanceof Error && 'remote' in cause && cause.remote === true && 'code' in cause &&
+    cause.code === -32600 && cause.message === message;
+}
+
 async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn?: () => string | undefined) {
   const threadId = job.nativeId;
-  const metadata = await rpc.request('thread/read', { threadId, includeTurns: false });
+  let metadata;
+  try { metadata = await rpc.request('thread/read', { threadId, includeTurns: false }); }
+  catch (cause) {
+    if ((job.mode === 'recover' || job.mode === 'goalStatus') && threadId &&
+        (isThreadError(cause, 'thread not loaded: ' + threadId) || isThreadError(cause, 'thread not found: ' + threadId))) {
+      try { await rpc.request('thread/goal/get', { threadId }); }
+      catch (goalError) {
+        if (isThreadError(goalError, 'thread not found: ' + threadId))
+          return { missingThread: threadId, note: 'Codex 未找到此原生会话。请核对后解除关联。' };
+        throw goalError;
+      }
+    }
+    throw cause;
+  }
   let { thread } = metadata;
   if (thread.id !== threadId || !sameDirectory(thread.cwd, job.project.cwd))
     throw new Error('原生会话不属于此项目。');
@@ -95,7 +121,7 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn
     codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
     return { codexStatus };
   }
-  const recoveringGoal = job.mode === 'recover' && (job.goalAction === 'start' || job.goalAction === 'resume' || (!job.goalAction && runsCodexGoal(job.message.text)));
+  const recoveringGoal = job.mode === 'recover' && (job.goalAction === 'start' || job.goalAction === 'resume' || (job.goalAction === 'clear' && !!job.goalCheckpoint) || (!job.goalAction && runsCodexGoal(job.message.text)));
   const recoveringControl = job.mode === 'recover' && !!job.goalAction && !recoveringGoal;
   let goalStatus: string | undefined, goalError: string | undefined;
   if (recoveringGoal || recoveringControl) {
@@ -138,7 +164,7 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn
       const index = turns.findIndex(t => t.id === anchor);
       if (index >= 0) matching = turns.slice(index + (checkpoint?.after ? 1 : 0));
       else if (!(checkpoint?.after && anchor === '')) {
-        throw new Error('无法定位上次同步的 Codex 原生轮次，请核对远端历史。');
+        throw new MissingGoalAnchor(goalStatus === 'cleared' && !active);
       }
     } else matching = turns.filter(t => t.id === anchor);
   }
@@ -275,6 +301,8 @@ export async function history(job: Job) {
     if (job.mode === 'list') return { sessions: [], cursor: null };
     throw new Error('此账号和目录下找不到原生会话。请检查远端历史或新建会话。');
   } catch (err) {
+    if (job.mode === 'recover' && job.goalAction === 'clear' && err instanceof MissingGoalAnchor && err.cleared)
+      return { clearedWithMissingAnchor: true, error: err.message };
     if (statusTimeout && err === statusTimeout) return { note: statusTimeout.message };
     if (/authenticat|log.?in|sign.?in/i.test((err instanceof Error ? err.message : String(err))))
       throw new Error('请在开发机上登录 ' + agent + ' 后重试。' + (err instanceof Error ? err.message : String(err)));

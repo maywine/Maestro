@@ -7,7 +7,7 @@ import { messageInput, projectInput } from '../core/input.ts';
 import { openAgent, probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
 import { Rpc } from '../core/rpc.ts';
 import { UnconfirmedGoalError } from '../core/codexCommands.ts';
-import { history, replayGoalHistory } from './history.ts';
+import { history, MissingGoalAnchor, replayGoalHistory } from './history.ts';
 
 const lines = createInterface({ input: process.stdin });
 process.stdout.on('error', (err) => {
@@ -91,7 +91,10 @@ async function run(job: Job) {
       await persist({ type: 'goalHistory', entries, nativeTurn: lastTurn, release, newRun });
       if (release) job.goalCheckpoint = ctx.session.goalCheckpoint = undefined;
       else if (lastTurn) job.goalCheckpoint = { nativeId: checkpoint.nativeId, turnId: lastTurn, after: true };
-    } catch (cause) { throw new UnconfirmedGoalError(cause); }
+    } catch (cause) {
+      if (cause instanceof MissingGoalAnchor) throw cause;
+      throw new UnconfirmedGoalError(cause);
+    }
   }
   const ctx: AgentContext = {
     session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
@@ -144,7 +147,12 @@ async function run(job: Job) {
   command = undefined;
   await Promise.all(supplements);
   if (job.goalCheckpoint && typeof note === 'object' && (!job.goalAction || job.goalAction === 'resume' || note.goalStatus === 'cleared')) {
-    await restoreGoalHistory(note.goalStatus);
+    try { await restoreGoalHistory(note.goalStatus); }
+    catch (cause) {
+      if (job.goalAction !== 'clear' || !job.goalCheckpoint.checked || note.goalStatus !== 'cleared' ||
+          !(cause instanceof MissingGoalAnchor) || !cause.cleared) throw cause;
+      return { ...note, note: '目标已清除。历史同步位置已失效，未回放的记录请在原生会话中查看。' };
+    }
   }
   return typeof note === 'object' ? note : { note };
 }
@@ -160,7 +168,7 @@ lines.on('line', (line) => {
     .then((result) => write({ type: 'done', result: result || {} }))
     .catch((error) => {
       if (stopping && !nativeReady && !checkpointReady) write({ type: 'done', result: { note: '已停止。' } });
-      else write({ type: 'failure', error: error.message, uncertain: error instanceof UnconfirmedGoalError || (nativeReady || checkpointReady) && !!rpc?.error });
+      else write({ type: 'failure', error: error.message, uncertain: error instanceof UnconfirmedGoalError || error instanceof MissingGoalAnchor || (nativeReady || checkpointReady) && !!rpc?.error });
     })
     .finally(() => {
       clearTimeout(stopTimer);

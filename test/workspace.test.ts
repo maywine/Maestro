@@ -1832,3 +1832,118 @@ test('修改已完成的目标后先暂停，显式恢复才执行新任务', as
   await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成 · 交给另一客户端') && ms.some(m=>m.body==='其他客户端完成了修改后的任务'));
   assert.equal(read().turns.length,external.turns.length);
 });
+
+for (const reset of [false,true]) {
+  test('首次目标的线程确实未保存，核对后可以'+(reset?'重置':'继续聊天'), async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({projectId:h.id,agent:'codex'});
+    await h.w.send({id,text:'/goal 目标请求未送达'});
+    const lost = await h.matches(id,s=>s.state==='unknown' && s);
+    await h.w.acknowledge(id,lost.turn!);
+    if (reset) await h.w.send({id,text:'/clear'});
+    await h.w.send({id,text:'重新开始'});
+    const resumed = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='首轮完成' && s);
+    assert.notEqual(resumed.nativeId,readFileSync(join(h.project.cwd,'.unpersisted-thread'),'utf8'));
+  });
+}
+
+test('继续队列发现外部目标已激活，队首和队尾均保留并能按序重试', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 可暂停'});
+  const running = await h.matches(id,s=>s.nativeTurn && s.state==='running' && s);
+  for (const text of ['保留队首','保留队尾']) await h.w.enqueue({id,text,expectedTurn:running.turn});
+  await h.w.send({id,text:'/goal pause',steerTurn:running.turn});
+  const paused = await h.matches(id,s=>s.state==='idle' && s.queuePaused && s);
+  const file=join(h.project.cwd,'.maestro-fixture-codex-'+running.nativeId+'.json');
+  const external=JSON.parse(readFileSync(file,'utf8'));
+  external.goal.status='active';
+  writeFileSync(file,JSON.stringify(external));
+  await h.w.resumeQueue(id,false);
+  const held = await h.matches(id,(s,ms)=>!['running','connecting','recovering'].includes(s.state) && s.queuePaused && ms.some(m=>m.body.includes('原生任务状态已变化')) && s);
+  assert.deepEqual(held.queue,paused.queue);
+  assert.equal(h.w.store.history(id).messages.some(m=>m.kind==='user' && m.body==='保留队首'),false);
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).turns.length,external.turns.length);
+  if (held.state==='unknown') await h.w.acknowledge(id,held.turn!);
+  await h.w.send({id,text:'/goal pause'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已暂停'));
+  await h.w.resumeQueue(id,false);
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body.startsWith('保留队')).map(m=>m.body),['保留队首','保留队尾']);
+});
+
+test('手动核对并清除目标后，失效的历史位置不会阻止原会话续聊', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 位置已过期'});
+  const lost = await h.matches(id,(s,ms)=>s.state==='unknown' && ms.at(-1)?.body.includes('无法定位') && s);
+  await h.w.acknowledge(id,lost.turn!);
+  await h.w.send({id,text:'/goal clear'});
+  const cleared = await h.matches(id,s=>s.state==='idle' && s);
+  assert.equal(cleared.nativeId,lost.nativeId);
+  await h.w.send({id,text:'继续核对后的会话'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.nativeId===lost.nativeId && ms.at(-1)?.body==='续聊完成');
+  assert.ok(h.w.store.history(id).messages.some(m=>m.kind==='notice' && m.body.includes('已清除') && m.body.includes('未回放')));
+});
+
+test('清除目标后原生历史暂时不可读，保留同步位置直到用户可以核对', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.send({ id, text: '/goal 位置已过期' });
+  const lost = await h.matches(id, (s, ms) => s.state === 'unknown' && ms.at(-1)?.body.includes('无法定位') && s);
+  await h.w.acknowledge(id, lost.turn!);
+  const marker = join(h.project.cwd, '.history-unavailable');
+  writeFileSync(marker, '');
+  await h.w.send({ id, text: '/goal clear' });
+  const waiting = await h.matches(id, (s, ms) => s.state === 'unknown' && ms.at(-1)?.body.includes('暂时无法读取轮次历史') && s);
+  const record = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + lost.nativeId + '.json'), 'utf8'));
+  assert.equal(record.goal, undefined);
+  assert.ok(waiting.queuePaused);
+  assert.ok(!h.w.store.history(id).messages.some(m => m.body.includes('未回放的记录')));
+  rmSync(marker);
+  await h.w.acknowledge(id, waiting.turn!);
+  await h.w.send({ id, text: '/goal clear' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('未回放的记录'));
+  await h.w.send({ id, text: '恢复可读后继续聊天' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && s.nativeId === lost.nativeId && ms.at(-1)?.body === '续聊完成');
+});
+
+test('手动核对时仍有临时错误，再次清除时只在确认线程不存在后解除关联', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  const offline=join(h.project.cwd,'.transient-goal-read');
+  writeFileSync(offline,'');
+  await h.w.send({id,text:'/goal 目标请求未送达'});
+  const lost=await h.matches(id,s=>s.state==='unknown' && s);
+  await h.w.acknowledge(id,lost.turn!);
+  await assert.rejects(h.w.send({id,text:'仍应等待'}),/goal resume/);
+  await assert.rejects(h.w.send({id,text:'/clear'}),/先核对原生目标/);
+  rmSync(offline);
+  await h.w.send({id,text:'/goal clear'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('已解除关联'));
+  await h.w.send({id,text:'继续聊天'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='首轮完成');
+});
+
+test('继续队列在核对阶段重启服务，队首只在重试后写入一次', async t => {
+  const h=await setup(t);
+  const id=h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 可暂停'});
+  const running=await h.matches(id,s=>s.state==='running' && s.nativeTurn && s);
+  for (const text of ['未发送一','未发送二']) await h.w.enqueue({id,text,expectedTurn:running.turn});
+  await h.w.send({id,text:'/goal pause',steerTurn:running.turn});
+  const paused=await h.matches(id,s=>s.state==='idle' && s.queuePaused && s);
+  writeFileSync(join(h.project.cwd,'.delay-goal-status'),'');
+  await h.w.resumeQueue(id,false);
+  await until(()=>existsSync(join(h.project.cwd,'.reading-goal-status')));
+  await assert.rejects(h.w.withdraw(id,paused.queue![0].id), /核对这条队首/);
+  await h.stopService();
+  writeFileSync(join(h.project.cwd,'.release-goal-status'),'');
+  await h.start();
+  await h.matches(id,s=>s.state==='idle' && s.queuePaused && s.queue?.length===2);
+  assert.deepEqual(h.w.index().sessions.find(s=>s.id===id)!.queue,paused.queue);
+  assert.equal(h.w.store.history(id).messages.filter(m=>m.body.startsWith('未发送')).length,0);
+  await h.w.resumeQueue(id,false);
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body.startsWith('未发送')).map(m=>m.body),['未发送一','未发送二']);
+});
