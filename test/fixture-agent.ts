@@ -282,6 +282,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
+    if (method === 'thread/resume' && history.goal?.status === 'active' && existsSync(join(cwd, '.complete-before-resume'))) {
+      history.goal.status = 'complete';
+      persist();
+    }
     if (method === 'thread/resume' && history.goal?.status === 'active') {
       appendFileSync(join(cwd, '.resumed-active-goal'), nativeId + '\n');
       goalTurn(1);
@@ -294,7 +298,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method?.startsWith('thread/goal/')) {
     if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
     if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
-    if (method === 'thread/goal/get') { reply({ goal: history.goal ?? null }); continue; }
+    if (method === 'thread/goal/get') {
+      if (existsSync(join(cwd,'.delay-goal-status'))) {
+        writeFileSync(join(cwd,'.reading-goal-status'),'');
+        onMarker('.release-goal-status', () => reply({ goal: history.goal ?? null }));
+      } else reply({ goal: history.goal ?? null });
+      continue;
+    }
     if (p.origin !== 'user') { error('missing user origin'); continue; }
     if (method === 'thread/goal/clear') {
       const cleared = !!history.goal;

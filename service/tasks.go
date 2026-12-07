@@ -158,39 +158,62 @@ func (sv *server) steerResult(ctx context.Context, op string) (string, error) {
 		}
 	}
 }
-func (sv *server) mutate(method string, p params) error {
-	sv.mu.Lock()
-	defer sv.mu.Unlock()
+func mutationSession(q queryer, method string, p params) (session, error) {
+	s, err := load(q, p.ID)
+	if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear" || method == "agyGoal") {
+		s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
+	} else if err != nil {
+		return s, err
+	}
+	if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
+		return s, errors.New("项目或 Agent 与原会话不同")
+	}
+	if method != "withdraw" && method != "editQueued" && s.Turn != p.Turn {
+		return s, errors.New("轮次已变化，请查看当前状态")
+	}
+	return s, nil
+}
+
+func (sv *server) hasOperation(p params, method, digest string) (bool, error) {
+	id, m, d, err := sv.receipt(p.Operation)
+	if id != "" && (id != p.ID || m != method || d != digest) {
+		return false, errors.New("操作 ID 冲突")
+	}
+	return id != "", err
+}
+
+func (sv *server) mutate(ctx context.Context, method string, p params) error {
 	if p.Operation == "" || p.ID == "" {
 		return errors.New("缺少会话或操作 ID")
 	}
 	encoded, _ := json.Marshal(p)
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
-	id, m, d, err := sv.receipt(p.Operation)
-	if err != nil {
-		return err
-	}
-	if id != "" {
-		if id != p.ID || m != method || d != digest {
-			return errors.New("操作 ID 冲突")
+	var goalNote string
+	if method == "send" && p.Agent == "codex" && parseGoalAction(p.Message.Text) == "status" {
+		if seen, err := sv.hasOperation(p, method, digest); seen || err != nil {
+			return err
 		}
-		return nil
+		s, err := mutationSession(sv.j, method, p)
+		if err != nil {
+			return err
+		}
+		goalNote, err = sv.readGoalNote(ctx, s, p)
+		if err != nil {
+			return err
+		}
+	}
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if seen, err := sv.hasOperation(p, method, digest); seen || err != nil {
+		return err
 	}
 	var next job
 	var command control
 	t := sv.tasks[p.ID]
-	err = sv.j.transact(func(tx *sql.Tx) error {
-		s, err := load(tx, p.ID)
-		if errors.Is(err, sql.ErrNoRows) && (method == "send" || method == "clear" || method == "agyGoal") {
-			s = session{ID: p.ID, Agent: p.Agent, Project: p.Project, Native: p.Native, State: "idle", Imported: p.Native != ""}
-		} else if err != nil {
+	err := sv.j.transact(func(tx *sql.Tx) error {
+		s, err := mutationSession(tx, method, p)
+		if err != nil {
 			return err
-		}
-		if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
-			return errors.New("项目或 Agent 与原会话不同")
-		}
-		if method != "withdraw" && method != "editQueued" && s.Turn != p.Turn {
-			return errors.New("轮次已变化，请查看当前状态")
 		}
 		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
 			for _, pending := range t.steers {
@@ -214,7 +237,14 @@ func (sv *server) mutate(method string, p params) error {
 			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}
 		case "send", "agyGoal":
-			next, command, err = dispatchSessionMessage(tx, &s, p, t, method)
+			if goalNote != "" {
+				if err := add(tx, &s, entry{Key: p.Operation + "/user", Kind: "user", Body: p.Message.Text}); err != nil {
+					return err
+				}
+				err = add(tx, &s, entry{Key: p.Operation + "/goal", Kind: "notice", Body: goalNote})
+			} else {
+				next, command, err = dispatchSessionMessage(tx, &s, p, t, method)
+			}
 			if err != nil {
 				return err
 			}
@@ -350,8 +380,10 @@ func (sv *server) mutate(method string, p params) error {
 			}
 			command = stopSession(&s)
 		}
-		if err := recordState(tx, &s); err != nil {
-			return err
+		if goalNote == "" {
+			if err := recordState(tx, &s); err != nil {
+				return err
+			}
 		}
 		if err := save(tx, &s); err != nil {
 			return err

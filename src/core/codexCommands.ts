@@ -6,7 +6,8 @@ function goalSummary(goal: ThreadGoal | null) {
   if (!goal) return '此会话没有目标。';
   const labels = { active: '执行中', paused: '已暂停', blocked: '受阻', complete: '已完成', usageLimited: '已达用量限制', budgetLimited: '已达目标预算' };
   const budget = goal.tokenBudget == null ? '' : ' / ' + goal.tokenBudget;
-  return '目标' + (labels[goal.status] || goal.status) + ' · ' + goal.objective + '\n已用 ' + goal.tokensUsed + budget + ' tokens';
+  const summary = '目标' + (labels[goal.status] || goal.status) + ' · ' + goal.objective + '\n已用 ' + goal.tokensUsed + budget + ' tokens';
+  return goal.status === 'budgetLimited' ? summary + '\n请先在 Codex 中提高此会话的原生目标预算，再发送 /goal resume。' : summary;
 }
 
 export function goalResult(goal: ThreadGoal | null, note = goalSummary(goal)): GoalResult {
@@ -25,46 +26,36 @@ export async function goalControl(rpc: Pick<Connection, 'request'>, threadId: st
   return goalResult(goal);
 }
 
-type GoalPlan = { goal: ThreadGoal } | { activate: { objective?: string } };
+type GoalPlan = { resumeActive: true } | { activate: { objective?: string } };
 
 export class CodexGoalRun {
   private readonly done = Promise.withResolvers<GoalResult | CodexTurn>();
-  private terminal?: GoalResult;
-  private active = false;
+  private revision = 0;
   private readGoal?: () => Promise<{ goal: ThreadGoal | null }>;
-  private confirming?: GoalResult;
+  private confirming?: number;
   private stopping = false;
   private readonly currentTurn: () => string;
 
   constructor(currentTurn: () => string) { this.currentTurn = currentTurn; }
 
-  update(goal: ThreadGoal | null) {
-    if (goal?.status === 'active') {
-      this.active = true;
-      this.terminal = undefined;
-    } else if (this.active) {
-      this.terminal = goalResult(goal);
-      this.finishIfIdle();
-    }
+  goalChanged() {
+    this.revision++;
+    this.finishIfIdle();
   }
 
   completed(turn: CodexTurn) {
     if (turn.status === 'failed' || turn.status === 'interrupted') this.done.resolve(turn);
-    else this.finishIfIdle();
+    else this.goalChanged();
   }
 
   private finishIfIdle() {
-    const observed = this.terminal;
-    if (!this.readGoal || this.currentTurn() || !observed || this.confirming === observed) return;
-    this.confirming = observed;
+    const revision = this.revision;
+    if (!this.readGoal || this.currentTurn() || this.confirming === revision) return;
+    this.confirming = revision;
     this.readGoal().then(({ goal }) => {
-      if (this.confirming === observed) this.confirming = undefined;
-      if (this.terminal !== observed || this.currentTurn()) return;
-      if (goal?.status === 'active') this.terminal = undefined;
-      else this.done.resolve(goalResult(goal));
+      if (this.revision === revision && !this.currentTurn() && goal?.status !== 'active') this.done.resolve(goalResult(goal));
     }, error => {
-      if (this.confirming === observed) this.confirming = undefined;
-      if (this.terminal === observed && !this.currentTurn()) this.done.reject(error);
+      if (this.revision === revision && !this.currentTurn()) this.done.reject(error);
     });
   }
 
@@ -84,7 +75,7 @@ export class CodexGoalRun {
       const { goal } = await rpc.request('thread/goal/set', { threadId: ctx.session.nativeId, origin: 'user', objective });
       return goalResult(goal);
     }
-    if (resume && existing?.status === 'active') return { goal: existing };
+    if (resume && existing?.status === 'active') return { resumeActive: true };
     return { activate: resume ? {} : { objective } };
   }
 
@@ -93,27 +84,25 @@ export class CodexGoalRun {
     ctx.setInterrupt(async () => {
       this.stopping = true;
       try {
-        let { goal } = await rpc.request('thread/goal/get', { threadId }, 5000);
+        const { goal } = await rpc.request('thread/goal/get', { threadId }, 5000);
         if (goal?.status === 'active') {
-          ({ goal } = await rpc.request('thread/goal/set', { ...params, status: 'paused' }, 5000));
+          await rpc.request('thread/goal/set', { ...params, status: 'paused' }, 5000);
         }
-        this.update(goal);
+        this.goalChanged();
       } finally {
         const turnId = this.currentTurn();
         if (turnId) await rpc.request('turn/interrupt', { threadId, turnId }, 5000);
         else this.finishIfIdle();
       }
     });
-    const goal = 'goal' in plan ? plan.goal : (await rpc.request('thread/goal/set', {
+    const activated = 'activate' in plan ? (await rpc.request('thread/goal/set', {
       ...params, ...plan.activate, status: 'active',
-    })).goal;
-    this.active = goal.status === 'active';
+    })).goal : null;
     await ctx.ready(threadId);
-    if (this.active) ctx.entry({ kind: 'notice', body: goalSummary(goal) });
+    if (activated?.status === 'active') ctx.entry({ kind: 'notice', body: goalSummary(activated) });
     listen();
     this.readGoal = () => rpc.request('thread/goal/get', { threadId }, 15000, 'reject');
     this.finishIfIdle();
-    if (goal.status !== 'active') return goalResult(goal);
     const end = await Promise.race([this.done.promise, rpc.closed.then(error => { throw error; })]);
     if ('goalStatus' in end) return this.stopping ? { ...end, note: '已停止。' } : end;
     if (end.status === 'failed') throw new Error(end.error?.message || 'Codex 目标执行失败。');

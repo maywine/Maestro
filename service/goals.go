@@ -1,6 +1,11 @@
 package main
 
-import "strings"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+)
 
 type goalAction string
 
@@ -59,13 +64,35 @@ type turnResult struct {
 	Failed     bool
 }
 
+func (sv *server) readGoalNote(ctx context.Context, s session, p params) (string, error) {
+	if len(p.Message.Images) != 0 && string(p.Message.Images) != "[]" && string(p.Message.Images) != "null" {
+		return "", errors.New("请先移除图片，再使用会话命令")
+	}
+	if s.Native == "" {
+		return "此会话没有目标。", nil
+	}
+	p.Native = s.Native
+	data, err := sv.inspect(ctx, job{params: p, Mode: "goalStatus"})
+	if err != nil {
+		return "查询目标状态失败。" + err.Error(), nil
+	}
+	var result turnResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	if result.Note == "" {
+		return "", errors.New("Codex 未返回目标状态")
+	}
+	return result.Note, nil
+}
+
 func (s *session) finishTurn(result turnResult) entry {
 	if s.GoalAction == "" {
 		s.Outcome = "completed"
 		if result.Note == "已停止。" {
 			s.Outcome = "interrupted"
 		}
-	} else if !(s.GoalAction == "status" && result.GoalStatus == "cleared" && !s.GoalNeedsResume) {
+	} else if s.GoalAction != "status" {
 		s.applyGoalStatus(result.GoalStatus)
 		if result.GoalStatus != "complete" {
 			s.QueuePaused = true

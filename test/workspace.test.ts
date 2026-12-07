@@ -1463,7 +1463,7 @@ test('Codex 预算用尽后保留队列，清除目标及空目标恢复均不�
   await h.w.enqueue({id,text:'预算后发送',expectedTurn:turn});
   writeFileSync(join(h.project.cwd,'.reach-budget'),'');
   await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算'));
-  for (const [text, expected] of [['/goal status','已达目标预算'],['/goal resume','已达目标预算'],['/goal clear','目标已清除'],['/goal resume','此会话没有目标']]) {
+  for (const [text, expected] of [['/goal status','已达目标预算'],['/goal resume','原生目标预算'],['/goal clear','目标已清除'],['/goal resume','此会话没有目标']]) {
     await h.w.send({id,text});
     await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes(expected));
   }
@@ -1521,4 +1521,84 @@ test('Codex 创建目标时收到旧的清除通知，会等待新目标完成',
   await h.w.send({id,text:'/goal 清除后启动'});
   const done = await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='completed' && ms.at(-1)?.body.includes('目标已完成 · 清除后启动') && s);
   assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.originTurn===done.turn && m.kind==='assistant').map(m=>m.body),['目标步骤 1','目标步骤 2']);
+});
+
+test('项目任务手动和定时触发均复用待恢复的目标，清除后可以再次运行', async t => {
+  const h = await setup(t);
+  const task = {id:randomUUID(), name:'定时目标', prompt:'/goal 核对多轮目标', agent:'codex' as const, minutes:1};
+  const { DatabaseSync } = await import('node:sqlite');
+  const journal = new DatabaseSync(join(h.project.cwd,'..','sessions.db'));
+  t.after(() => journal.close());
+  await h.w.routineSave(h.id,task);
+  const remote = await h.w.routineRun(h.id,task.id,randomUUID());
+  const { id } = await h.w.viewHostSession(h.project.target,remote);
+  writeFileSync(join(h.project.cwd,'.disconnect-goal'),'');
+  const pending = await h.matches(id,s=>s.state==='idle' && s.outcome==='goalNeedsResume' && s);
+  assert.equal(pending.queue?.length ?? 0,0);
+  assert.equal(await h.w.routineRun(h.id,task.id,randomUUID()),remote);
+  const due = Date.now()-50;
+  journal.prepare('UPDATE routines SET next=? WHERE id=?').run(due,task.id);
+  await until(async () => (await h.w.routineList(h.id))[0].next > due);
+  assert.deepEqual((await h.w.routineHistory(h.id,task.id)).map(r=>r.id),[remote]);
+  await h.w.send({id,text:'/goal clear'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body==='目标已清除。');
+  assert.notEqual(await h.w.routineRun(h.id,task.id,randomUUID()),remote);
+});
+
+test('恢复线程前由另一客户端完成目标时，恢复命令结束并放行队列', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 核对多轮目标'});
+  const turn = await h.matches(id,(s,ms)=>s.nativeTurn && ms.some(m=>m.body==='目标步骤 2') && s.turn);
+  await h.w.enqueue({id,text:'取回',expectedTurn:turn});
+  writeFileSync(join(h.project.cwd,'.disconnect-goal'),'');
+  await h.matches(id,s=>s.state==='idle' && s.outcome==='goalNeedsResume' && s.queue?.length===1);
+  writeFileSync(join(h.project.cwd,'.complete-before-resume'),'');
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.some(m=>m.body.includes('目标已完成')) && ms.some(m=>m.kind==='user' && m.body==='取回'));
+  assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
+});
+
+test('查询已完成的目标保留随后失败的轮次及其待处理提醒', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 检查'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成'));
+  await h.w.send({id,text:'路由重试'});
+  const failed = await h.matches(id,s=>s.state==='idle' && s.outcome==='failed' && s);
+  const alerts = () => h.w.index().inbox.filter(item=>item.sessionId===id);
+  const before = alerts();
+  assert.equal(before.length,1);
+  for (const text of ['/goal status','/goal']) {
+    await h.w.send({id,text});
+    const after = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成') && s);
+    assert.equal(after.outcome,failed.outcome);
+    assert.equal(after.turn,failed.turn);
+    assert.equal(after.queuePaused,failed.queuePaused);
+    assert.deepEqual(alerts(),before);
+  }
+});
+
+test('状态查询重试只记录一次，重置上下文后丢弃旧查询结果', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 检查'});
+  const turn = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成') && s.turn);
+  const rpc = h.connect();
+  t.after(()=>rpc.close());
+  const command = {id,agent:'codex',project:h.project,turn,operation:randomUUID(),message:{text:'/goal status'}};
+  await Promise.all([rpc.request('send',command),rpc.request('send',command)]);
+  await h.w.update(id);
+  assert.equal(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body==='/goal status').length,1);
+  writeFileSync(join(h.project.cwd,'.delay-goal-status'),'');
+  const pending = assert.rejects(rpc.request('send',{...command,operation:randomUUID()}), /轮次已变化/);
+  await until(()=>existsSync(join(h.project.cwd,'.reading-goal-status')));
+  try {
+    await h.w.send({id,text:'/clear'});
+  } finally {
+    writeFileSync(join(h.project.cwd,'.release-goal-status'),'');
+  }
+  await pending;
+  await h.w.update(id);
+  assert.equal(h.w.store.history(id).messages.some(m=>m.body.includes('目标已完成')),false);
 });

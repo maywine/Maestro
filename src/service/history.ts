@@ -3,6 +3,7 @@ import type { NotificationHandler } from '../core/rpc.ts';
 import type { AgyTool, CodexItem, Job, RpcResults } from '../core/protocol.ts';
 import type { Agent, AgentProject, Entry, HistoryPage } from '../core/types.ts';
 import { posix } from 'node:path';
+import { goalControl } from '../core/codexCommands.ts';
 import { runsCodexGoal } from '../core/commands.ts';
 import { activity, codexItemKey, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
 import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.ts';
@@ -88,6 +89,7 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string) {
   let { thread } = metadata;
   if (thread.id !== threadId || !sameDirectory(thread.cwd, job.project.cwd))
     throw new Error('原生会话不属于此项目。');
+  if (job.mode === 'goalStatus') return goalControl(rpc, thread.id, 'status');
   const codexStatus = threadStatus(metadata, version);
   if (job.mode === 'codexStatus') {
     codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
@@ -228,7 +230,7 @@ export async function history(job: Job) {
   try {
     let agyVersion: string | undefined;
     if (agent === 'codex') {
-      const version = await initializeCodex(rpc, job.mode === 'recover' && (!!job.goalAction || runsCodexGoal(job.message.text)));
+      const version = await initializeCodex(rpc, job.mode === 'goalStatus' || job.mode === 'recover' && (!!job.goalAction || runsCodexGoal(job.message.text)));
       if (job.mode === 'models') return await codexModels(rpc);
       if (job.mode !== 'list') return await codexHistory(rpc, job, version);
     }

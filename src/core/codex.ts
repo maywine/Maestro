@@ -142,8 +142,7 @@ export async function runCodex(ctx: AgentContext) {
     }
     if (!accepting || p.threadId !== threadId) return;
     if (goalRun) {
-      if (method === 'thread/goal/updated') { goalRun.update(p.goal); return; }
-      if (method === 'thread/goal/cleared') { goalRun.update(null); return; }
+      if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') { goalRun.goalChanged(); return; }
       if (method === 'turn/started') {
         turnId = p.turn.id;
         ctx.started(turnId);

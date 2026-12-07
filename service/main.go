@@ -79,7 +79,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}
-		if err := sv.mutate(method, p); err != nil {
+		if err := sv.mutate(ctx, method, p); err != nil {
 			return nil, err
 		}
 		if waitsForSteerReceipt(method) {
