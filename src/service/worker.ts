@@ -79,13 +79,18 @@ async function run(job: Job) {
     await Promise.race([ack.promise, rpc.closed.then(err => { throw err; })]);
     if (stopping) throw new Error('连接已停止。');
   }
-  async function restoreGoalHistory(expectedStatus?: string, beforeLiveTurn?: () => string | undefined) {
+  async function restoreGoalHistory(expectedStatus?: string, beforeLiveTurn?: () => string | undefined, startingNewTurn = false) {
     const checkpoint = job.goalCheckpoint;
     if (!checkpoint) return;
     try {
-      const { entries, lastTurn } = await replayGoalHistory(rpc, job, expectedStatus, beforeLiveTurn);
-      await persist({ type: 'goalHistory', entries, nativeTurn: lastTurn });
-      if (lastTurn) job.goalCheckpoint = { nativeId: checkpoint.nativeId, turnId: lastTurn, after: true };
+      const { entries, lastTurn, active, goalStatus } = await replayGoalHistory(rpc, job, expectedStatus, beforeLiveTurn);
+      if (startingNewTurn && (active || goalStatus === 'active' || (job.goalAction === 'start' && goalStatus !== 'cleared')))
+        throw new Error('原生任务状态已变化，请先核对当前目标。');
+      const release = startingNewTurn && (goalStatus === 'complete' || goalStatus === 'cleared');
+      const newRun = !!beforeLiveTurn && !job.goalNeedsResume;
+      await persist({ type: 'goalHistory', entries, nativeTurn: lastTurn, release, newRun });
+      if (release) job.goalCheckpoint = ctx.session.goalCheckpoint = undefined;
+      else if (lastTurn) job.goalCheckpoint = { nativeId: checkpoint.nativeId, turnId: lastTurn, after: true };
     } catch (cause) { throw new UnconfirmedGoalError(cause); }
   }
   const ctx: AgentContext = {
@@ -101,6 +106,7 @@ async function run(job: Job) {
     entry: (entry) => write({ type: 'entry', entry }),
     codexStatus: (codexStatus) => write({ type: 'codexStatus', codexStatus }),
     connect: (notify, request) => (rpc = new Rpc(openAgent(job.project, job.agent, job.nativeId), notify, request)),
+    syncBeforeNewTurn: () => restoreGoalHistory(undefined, undefined, true),
     restoreGoalHistory: beforeLiveTurn => restoreGoalHistory(undefined, beforeLiveTurn),
     checkpoint: async goalCheckpoint => {
       await persist({ type: 'goalCheckpoint', goalCheckpoint });
@@ -137,7 +143,9 @@ async function run(job: Job) {
   steer = null;
   command = undefined;
   await Promise.all(supplements);
-  if (job.goalCheckpoint && typeof note === 'object') await restoreGoalHistory(note.goalStatus);
+  if (job.goalCheckpoint && typeof note === 'object' && (!job.goalAction || job.goalAction === 'resume' || note.goalStatus === 'cleared')) {
+    await restoreGoalHistory(note.goalStatus);
+  }
   return typeof note === 'object' ? note : { note };
 }
 let started = false;

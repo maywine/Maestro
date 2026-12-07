@@ -46,9 +46,27 @@ type goalCheckpoint struct {
 	After      bool   `json:"after"`
 }
 
+func (c *goalCheckpoint) advancePast(turn string) {
+	c.Turn, c.After, c.LegacyKeys = turn, true, false
+}
+
+func (s *session) hasRetainedGoalHistory() bool {
+	return s.GoalCheckpoint != nil && s.GoalCheckpoint.Owner != ""
+}
+
+func (s *session) goalNativeID() string {
+	if s.Native != "" || s.GoalCheckpoint == nil {
+		return s.Native
+	}
+	if s.GoalNeedsResume || s.hasRetainedGoalHistory() || s.State != "idle" || s.Outcome == "checked" {
+		return s.GoalCheckpoint.Native
+	}
+	return ""
+}
+
 func (s *session) goalEntryTurn() string {
-	if c := s.GoalCheckpoint; c != nil && c.Owner != "" {
-		return c.Owner
+	if s.hasRetainedGoalHistory() {
+		return s.GoalCheckpoint.Owner
 	}
 	return s.Turn
 }
@@ -125,10 +143,10 @@ func (sv *server) readGoalNote(ctx context.Context, s session, p params) (string
 	if len(p.Message.Images) != 0 && string(p.Message.Images) != "[]" && string(p.Message.Images) != "null" {
 		return "", errors.New("请先移除图片，再使用会话命令")
 	}
-	if s.Native == "" {
+	p.Native = s.goalNativeID()
+	if p.Native == "" {
 		return "此会话没有目标。", nil
 	}
-	p.Native = s.Native
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, err := sv.inspect(ctx, job{params: p, Mode: "goalStatus"})
@@ -148,7 +166,7 @@ func (sv *server) readGoalNote(ctx context.Context, s session, p params) (string
 	return result.Note, nil
 }
 
-func (s *session) finishTurn(result turnResult) entry {
+func (s *session) finishTurn(result turnResult, native string) entry {
 	if s.GoalAction == "" {
 		s.Outcome = "completed"
 		if result.Note == "已停止。" {
@@ -156,6 +174,16 @@ func (s *session) finishTurn(result turnResult) entry {
 		}
 	} else if s.GoalAction != "status" {
 		s.applyGoalStatus(result.GoalStatus)
+		if s.Agent == "codex" && result.GoalStatus != "" && result.GoalStatus != "unknown" {
+			if s.Native == "" && result.GoalStatus != "cleared" {
+				s.Native = native
+			}
+			if result.GoalStatus == "cleared" || (s.GoalAction.executes() && result.GoalStatus == "complete") {
+				s.GoalCheckpoint = nil
+			} else if s.GoalCheckpoint != nil && !s.hasRetainedGoalHistory() {
+				s.GoalCheckpoint.Owner = s.Turn
+			}
+		}
 		if result.GoalStatus != "complete" {
 			s.QueuePaused = true
 		}

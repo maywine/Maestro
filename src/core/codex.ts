@@ -1,4 +1,4 @@
-import { CodexGoalRun, fastCommand, goalControl, goalResult } from './codexCommands.ts';
+import { CodexGoalRun, checkpointGoalThread, fastCommand, goalControl, goalResult } from './codexCommands.ts';
 import { patchFiles } from './diffs.ts';
 import type { AgentContext, CodexItem, CodexTurn, Notification, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
@@ -243,14 +243,8 @@ export async function runCodex(ctx: AgentContext) {
   let thread: ThreadResponse;
   if (ctx.session.nativeId) {
     if (!goalPlan && ctx.session.goalNeedsResume) throw new Error('请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续会话。');
-    if (goalPlan && !ctx.session.goalCheckpoint) {
-      const id = ctx.session.nativeId;
-      const metadata = await rpc.request('thread/read', { threadId: id, includeTurns: false });
-      const last = metadata.thread.historyMode === 'paginated'
-        ? (await rpc.request('thread/turns/list', { threadId: id, sortDirection: 'desc', limit: 1, itemsView: 'full' })).data[0]
-        : (await rpc.request('thread/read', { threadId: id, includeTurns: true })).thread.turns.at(-1);
-      await ctx.checkpoint({ nativeId: id, turnId: last?.id ?? '', after: true });
-    }
+    if (ctx.session.goalCheckpoint && (!goalPlan || goalPlan.action === 'create')) await ctx.syncBeforeNewTurn();
+    if (goalPlan && !ctx.session.goalCheckpoint) await checkpointGoalThread(ctx, rpc, ctx.session.nativeId);
     try {
       thread = await rpc.request('thread/resume', { threadId: ctx.session.nativeId, ...settings, excludeTurns: true });
     } catch (error) {

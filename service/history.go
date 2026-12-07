@@ -147,7 +147,7 @@ func (sv *server) recoverTasks() error {
 	if err != nil {
 		return err
 	}
-	var lost []session
+	var lost, unconfirmed []session
 	for rows.Next() {
 		var data []byte
 		var s session
@@ -160,12 +160,28 @@ func (sv *server) recoverTasks() error {
 		}
 		if active(s.State) {
 			lost = append(lost, s)
+		} else if !s.GoalNeedsResume && s.Native == "" && s.goalNativeID() != "" {
+			s.GoalNeedsResume, s.QueuePaused = true, true
+			if s.State == "idle" {
+				s.Outcome = "goalNeedsResume"
+			}
+			unconfirmed = append(unconfirmed, s)
 		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
+	}
+	for _, s := range unconfirmed {
+		if err := sv.j.transact(func(tx *sql.Tx) error {
+			if err := recordState(tx, &s); err != nil {
+				return err
+			}
+			return save(tx, &s)
+		}); err != nil {
+			return err
+		}
 	}
 	for _, s := range lost {
 		err = sv.change(s.ID, func(tx *sql.Tx, current *session) error {
@@ -200,10 +216,9 @@ func lastRecordedNativeTurn(q queryer, id, turn string) (string, error) {
 func (sv *server) reconcile(s session) {
 	var h snapshot
 	var err error
-	native := s.Native
-	if s.GoalCheckpoint != nil {
-		native = s.GoalCheckpoint.Native
-	}
+	native := s.goalNativeID()
+	checkpoint := s.GoalCheckpoint
+	action := s.GoalAction
 	if native != "" {
 		p := params{ID: s.ID, Project: s.Project, Native: native, Agent: s.Agent}
 		var data json.RawMessage
@@ -214,11 +229,17 @@ func (sv *server) reconcile(s session) {
 				err = nil
 			}
 		}
-		if err == nil && s.Agent == "codex" && s.GoalCheckpoint == nil && s.NativeTurn == "" && parseGoalAction(p.Message.Text).executes() {
+		if action == "" {
+			action = parseGoalAction(p.Message.Text)
+			if action == "" {
+				checkpoint = nil
+			}
+		}
+		if err == nil && s.Agent == "codex" && checkpoint == nil && s.NativeTurn == "" && action.executes() {
 			s.NativeTurn, err = lastRecordedNativeTurn(sv.j, s.ID, s.Turn)
 		}
 		if err == nil {
-			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", GoalAction: s.GoalAction, NativeTurn: s.NativeTurn, GoalCheckpoint: s.GoalCheckpoint})
+			data, err = sv.inspect(context.Background(), job{params: p, Mode: "recover", GoalAction: action, NativeTurn: s.NativeTurn, GoalCheckpoint: checkpoint})
 		}
 		if err == nil {
 			err = json.Unmarshal(data, &h)
@@ -235,12 +256,22 @@ func (sv *server) reconcile(s session) {
 		current.QueuePaused = true
 		current.State = "unknown"
 		current.Outcome = "unknown"
-		if s.Agent == "codex" && s.GoalAction.executes() && s.Native != "" {
+		if s.Agent == "codex" && native != "" && (action.executes() || (action == "edit" && checkpoint != nil)) {
+			current.GoalNeedsResume = true
+			if current.GoalCheckpoint != nil && !current.hasRetainedGoalHistory() {
+				current.GoalCheckpoint.Owner = s.Turn
+			}
+		}
+		if s.Agent == "codex" && s.hasRetainedGoalHistory() && action == "" && s.NativeTurn == "" {
 			current.GoalNeedsResume = true
 		}
-		if s.Agent == "codex" && (s.NativeTurn != "" || s.GoalCheckpoint != nil) {
+		if s.Agent == "codex" && (s.NativeTurn != "" || checkpoint != nil) {
+			owner := s.Turn
+			if checkpoint != nil {
+				owner = s.goalEntryTurn()
+			}
 			for _, e := range h.Entries {
-				e.Key = s.goalEntryTurn() + "/" + e.Key
+				e.Key = owner + "/" + e.Key
 				if err := add(tx, current, e); err != nil {
 					return err
 				}
@@ -248,6 +279,9 @@ func (sv *server) reconcile(s session) {
 			if h.Status == "completed" || h.Status == "failed" || h.Status == "interrupted" {
 				current.State = "idle"
 				current.Outcome = h.Status
+				if action == "" && s.NativeTurn != "" && current.hasRetainedGoalHistory() {
+					current.GoalCheckpoint.advancePast(s.NativeTurn)
+				}
 				reason = map[string]string{"completed": "已从原生记录确认本轮完成。", "failed": "原生记录显示本轮失败。", "interrupted": "原生记录显示本轮已停止。"}[h.Status] + h.Error
 			}
 		}
@@ -267,8 +301,14 @@ func (sv *server) reconcile(s session) {
 			case h.GoalStatus == "active":
 				reason = "连接已中断，原生目标仍为执行中。发送 /goal resume 继续执行，或发送 /goal pause 暂停目标。"
 			case h.GoalStatus == "complete":
+				if action.executes() {
+					current.GoalCheckpoint = nil
+				}
 				reason = "已从 Codex 原生目标确认完成。"
 			case h.GoalStatus == "cleared":
+				if action.executes() {
+					current.GoalCheckpoint = nil
+				}
 				reason = "Codex 原生目标已清除。"
 			default:
 				reason = "Codex 目标已停止推进。发送 /goal status 查看状态，准备继续时发送 /goal resume。"

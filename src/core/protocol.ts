@@ -62,6 +62,7 @@ export interface AgentContext {
   setServiceTier(tier: string): void;
   setCommand(fn: (message: Job['message']) => Promise<string>): void;
   checkpoint(value: GoalCheckpoint): Promise<void>;
+  syncBeforeNewTurn(): Promise<void>;
   restoreGoalHistory(beforeLiveTurn: () => string | undefined): Promise<void>;
   ready(id: string): Promise<void>;
   started(id: string): void;

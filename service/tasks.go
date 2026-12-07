@@ -63,6 +63,8 @@ type job struct {
 	Inspect         bool         `json:"inspectNative,omitempty"`
 }
 type packet struct {
+	NewRun         bool            `json:"newRun,omitempty"`
+	Release        bool            `json:"release,omitempty"`
 	Entries        []entry         `json:"entries,omitempty"`
 	GoalCheckpoint *goalCheckpoint `json:"goalCheckpoint,omitempty"`
 	Note           string          `json:"note,omitempty"`
@@ -225,6 +227,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 		}
 		switch method {
 		case "clear":
+			if s.Native == "" && s.goalNativeID() != "" {
+				return errors.New("请先核对原生目标，使用 /goal pause 暂停或 /goal clear 清除目标后再重置上下文")
+			}
 			if s.State != "idle" || t != nil || (s.Imported && !p.Confirmed) {
 				return errors.New("请先结束或核对当前任务，再重置上下文")
 			}
@@ -509,12 +514,19 @@ func (sv *server) process(j job, t *task, p packet) error {
 					return err
 				}
 			}
-			if p.NativeTurn != "" {
-				c.Turn, c.After, c.LegacyKeys = p.NativeTurn, true, false
+			if p.Release {
+				s.GoalCheckpoint = nil
+			} else {
+				if p.NativeTurn != "" {
+					c.advancePast(p.NativeTurn)
+				}
+				if p.NewRun && c.After {
+					c.Owner = s.Turn
+				}
 			}
 		case "goalCheckpoint":
 			c := p.GoalCheckpoint
-			if !s.GoalAction.executes() || c == nil || c.Native == "" || (s.Native != "" && s.Native != c.Native) {
+			if (!s.GoalAction.executes() && s.GoalAction != "edit") || c == nil || c.Native == "" || (s.Native != "" && s.Native != c.Native) {
 				return errors.New("原生目标历史位置无效")
 			}
 			s.GoalCheckpoint = c
@@ -531,7 +543,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 		case "started":
 			s.NativeTurn = p.NativeTurn
-			if s.GoalCheckpoint != nil && s.goalEntryTurn() == s.Turn && p.NativeTurn != "" {
+			if s.GoalCheckpoint != nil && !s.hasRetainedGoalHistory() && p.NativeTurn != "" {
 				s.GoalCheckpoint.Turn, s.GoalCheckpoint.After = p.NativeTurn, false
 			}
 			if g := s.AgyGoal; g != nil && g.Turn == j.Turn && (g.Status == "starting" || g.Status == "resuming") {
@@ -590,7 +602,10 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			if err := json.Unmarshal(p.Result, &out); err != nil {
 				return err
 			}
-			e = s.finishTurn(out)
+			e = s.finishTurn(out, j.Native)
+		}
+		if s.State == "idle" && s.GoalAction == "" && s.NativeTurn != "" && s.hasRetainedGoalHistory() {
+			s.GoalCheckpoint.advancePast(s.NativeTurn)
 		}
 		if g := s.AgyGoal; g != nil && g.Turn == j.Turn {
 			finishAgyGoal(s, j.Turn)

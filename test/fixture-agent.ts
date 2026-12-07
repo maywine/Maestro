@@ -229,6 +229,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'account/rateLimits/read') {
     reply({ rateLimits: { limitId: 'codex', secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 1900000000 } } });
   } else if (method === 'thread/read') {
+    if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read')) && !existsSync(join(cwd,'.read-candidate-metadata'))) {
+      error('暂时无法核对新目标');
+      continue;
+    }
     if (!existsSync(record(p.threadId))) {
       error('原生历史不存在');
       continue;
@@ -282,7 +286,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (existsSync(join(cwd, '.compact-available'))) availableCommands.push({ name: 'compact', description: 'Compact context' });
       update({ sessionUpdate: 'available_commands_update', availableCommands });
     }
-    if (method === 'thread/resume' && history.goal?.status === 'active' && existsSync(join(cwd, '.complete-before-resume'))) {
+    if (method === 'thread/resume' && history.goal && ['active','paused'].includes(history.goal.status) && existsSync(join(cwd, '.complete-before-resume'))) {
       history.goal.status = 'complete';
       history.turns.push({ id: 'external-final', status: 'completed', items: [
         { type: 'agentMessage', id: 'goal-answer', text: '另一客户端的最终回复' },
@@ -303,6 +307,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!nativeId) { nativeId = p.threadId; history = JSON.parse(readFileSync(record(nativeId), 'utf8')); }
     if (nativeId !== p.threadId) { error('wrong thread for goal'); continue; }
     if (method === 'thread/goal/get') {
+      if (existsSync(join(cwd,'.lost-create-ack')) && !existsSync(join(cwd,'.allow-create-read'))) {
+        error('暂时无法核对新目标');
+        continue;
+      }
       if (history.goal?.objective === '状态读取失败' && (!existsSync(join(cwd,'.goal-read-failed')) || existsSync(join(cwd,'.hold-goal-reads')))) {
         writeFileSync(join(cwd,'.goal-read-failed'),'');
         error('temporary goal read error');
@@ -323,6 +331,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!objective) { error('no current goal'); continue; }
     if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
     history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
+    if (p.status === 'active' && objective === '创建回执中断' && !existsSync(join(cwd,'.lost-create-ack'))) {
+      persist();
+      writeFileSync(join(cwd,'.lost-create-ack'),nativeId);
+      process.exit(1);
+    }
     if (p.status === 'active' && objective === '清除后启动') {
       persist();
       codex('thread/goal/cleared', {});

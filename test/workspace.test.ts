@@ -1727,3 +1727,108 @@ test('连续核对失败时，手动核对也不会放行未确认的原生目�
   await assert.rejects(h.w.resumeQueue(id,true), /goal pause/);
   assert.equal(existsSync(join(h.project.cwd,'.resumed-active-goal')),false);
 });
+
+for (const action of ['resume','pause']) {
+  test('首次创建失去回执和核对连接后用原生 ID 执行 ' + action, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({projectId:h.id,agent:'codex'});
+    if (action==='pause') writeFileSync(join(h.project.cwd,'.read-candidate-metadata'),'');
+    await h.w.send({id,text:'/goal 创建回执中断'});
+    const unknown = await h.matches(id,s=>s.state==='unknown' && s);
+    const original = readFileSync(join(h.project.cwd,'.lost-create-ack'),'utf8');
+    await h.detach(); await h.stopService();
+    if (action==='pause') {
+      const {DatabaseSync} = await import('node:sqlite');
+      const journal = new DatabaseSync(join(h.project.cwd,'..','sessions.db'));
+      try { journal.prepare("UPDATE sessions SET meta=json_remove(meta,'$.goalNeedsResume') WHERE id=?").run(id); }
+      finally { journal.close(); }
+    }
+    await h.start(); h.attach();
+    await h.w.acknowledge(id,unknown.turn!);
+    await assert.rejects(h.w.send({id,text:'不应创建新会话'}),/goal resume/);
+    await assert.rejects(h.w.send({id,text:'/clear'}),/先核对原生目标/);
+    writeFileSync(join(h.project.cwd,'.allow-create-read'),'');
+    await h.w.send({id,text:'/goal status'});
+    assert.match(h.w.store.history(id).messages.at(-1)!.body,/目标执行中 · 创建回执中断/);
+    await h.w.send({id,text:'/goal ' + action});
+    const result = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes(action==='resume'?'目标已完成':'目标已暂停') && s);
+    assert.equal(result.nativeId,original);
+    await h.w.send({id,text:'继续聊天'});
+    await h.matches(id,(s,ms)=>s.state==='idle' && s.nativeId===original && ms.at(-1)?.body==='续聊完成');
+    assert.equal(readdirSync(h.project.cwd).filter(name=>name.startsWith('.maestro-fixture-codex-')).length,1);
+    if (action==='pause') {
+      const file=join(h.project.cwd,'.maestro-fixture-codex-'+original+'.json');
+      const native=JSON.parse(readFileSync(file,'utf8'));
+      native.goal.status='complete';
+      native.turns.push({id:'external-after-chat',status:'completed',items:[{type:'agentMessage',id:'ai',text:'外部后续结果'}]});
+      writeFileSync(file,JSON.stringify(native));
+      await h.w.send({id,text:'/goal resume'});
+      await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成'));
+      const messages=h.w.store.history(id).messages;
+      assert.equal(messages.filter(m=>m.body==='外部后续结果').length,1);
+      assert.equal(messages.filter(m=>m.body==='续聊完成').length,1);
+    }
+  });
+}
+
+for (const timing of ['查询前','恢复线程时']) test('断线后暂停并重启服务，'+timing+'在外部完成的回复和文件先于队列写入', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 核对多轮目标'});
+  const running = await h.matches(id,(s,ms)=>s.nativeTurn && ms.some(m=>m.body==='目标步骤 2') && s);
+  await h.w.enqueue({id,text:'排队收尾',expectedTurn:running.turn});
+  writeFileSync(join(h.project.cwd,'.disconnect-goal'),'');
+  await h.matches(id,s=>s.state==='idle' && s.outcome==='goalNeedsResume');
+  await h.w.send({id,text:'/goal pause'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && ms.at(-1)?.body.includes('目标已暂停'));
+  const file = join(h.project.cwd,'.maestro-fixture-codex-'+running.nativeId+'.json');
+  const native = JSON.parse(readFileSync(file,'utf8'));
+  const previousTurns = native.turns.length;
+  if (timing==='查询前') {
+    native.goal.status='complete';
+    native.turns.push({id:'external-final',status:'completed',items:[
+      {type:'agentMessage',id:'goal-answer',text:'暂停后的最终回复'},
+      {type:'fileChange',id:'patch',status:'completed',changes:[{path:'external.txt',diff:'@@ -0,0 +1 @@\n+done'}]},
+    ]});
+    writeFileSync(file,JSON.stringify(native));
+  } else writeFileSync(join(h.project.cwd,'.complete-before-resume'),'');
+  await h.detach(); await h.stopService(); await h.start(); h.attach();
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && !s.queue?.length && ms.at(-1)?.body==='续聊完成');
+  const messages=h.w.store.history(id).messages;
+  const queued=messages.findIndex(m=>m.body==='排队收尾');
+  for (const body of [timing==='查询前'?'暂停后的最终回复':'另一客户端的最终回复','目标步骤 2']) {
+    const hits=messages.filter(m=>m.body===body);
+    assert.equal(hits.length,1);
+    assert.ok(messages.indexOf(hits[0])<queued);
+  }
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).turns.length,previousTurns+2);
+  assert.deepEqual(turnReports(messages).map(([,g])=>g.files.map(f=>f.path)),[['external.txt'],['second.txt'],['first.txt']]);
+});
+
+test('修改已完成的目标后先暂停，显式恢复才执行新任务', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId:h.id,agent:'codex'});
+  await h.w.send({id,text:'/goal 旧任务'});
+  const original = await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成') && s.nativeId);
+  const read = () => JSON.parse(readFileSync(join(h.project.cwd,'.maestro-fixture-codex-'+original+'.json'),'utf8'));
+  const count=read().turns.length;
+  for (const [objective,status] of [['旧任务','complete'],['完全不同的新任务','paused']]) {
+    await h.w.send({id,text:'/goal edit '+objective});
+    await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes(' · '+objective));
+    assert.equal(read().goal.status,status);
+    assert.equal(read().turns.length,count);
+  }
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成 · 完全不同的新任务'));
+  assert.equal(read().turns.length,count+2);
+  await h.w.send({id,text:'/goal edit 交给另一客户端'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已暂停 · 交给另一客户端'));
+  const external=read();
+  external.goal.status='complete';
+  external.turns.push({id:'external-edited-goal',status:'completed',items:[{type:'agentMessage',id:'goal-answer',text:'其他客户端完成了修改后的任务'}]});
+  writeFileSync(join(h.project.cwd,'.maestro-fixture-codex-'+original+'.json'),JSON.stringify(external));
+  await h.w.send({id,text:'/goal resume'});
+  await h.matches(id,(s,ms)=>s.state==='idle' && ms.at(-1)?.body.includes('目标已完成 · 交给另一客户端') && ms.some(m=>m.body==='其他客户端完成了修改后的任务'));
+  assert.equal(read().turns.length,external.turns.length);
+});
