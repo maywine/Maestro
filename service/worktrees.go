@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 )
@@ -42,5 +43,17 @@ func (sv *server) treeRequest(ctx context.Context, method string, p params) (any
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	return sv.inspect(ctx, next)
+	result, err := sv.inspect(ctx, next)
+	if err != nil {
+		return nil, err
+	}
+	var tree struct{ Missing bool }
+	if err = json.Unmarshal(result, &tree); err != nil {
+		return nil, err
+	}
+	if tree.Missing {
+		_, err = sv.j.Exec(`UPDATE session_directory SET tree=json_set(tree,'$.status','cleaned')
+			WHERE json_extract(tree,'$.id')=? AND json_extract(project,'$.cwd')=?`, p.ID, p.Project.Cwd)
+	}
+	return result, err
 }

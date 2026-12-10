@@ -2109,3 +2109,129 @@ test('编辑期间目标被清除会保留草稿，仅用量变化仍可直接�
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).goal?.objective, clear ? undefined : draft);
   }
 });
+
+test('两个桌面连接同一开发机后共享空会话、改名和执行记录', async t => {
+  const h = await setup(t);
+  const original = h.w.createSession({ projectId: h.id, agent: 'codex', title: '源 Mac 的空会话' });
+  const store = new Store(':memory:');
+  store.db.prepare('INSERT INTO hosts VALUES(?)').run(h.project.target);
+  const other = new Workspace(store, h.connect);
+  t.after(async () => { await other.shutdown(); store.close(); });
+
+  const visible = await until(() => other.index().sessions.find(s => s.title === '源 Mac 的空会话'));
+  assert.equal(store.project(visible.projectId).cwd, h.project.cwd);
+  assert.equal(visible.nativeId, null);
+  assert.equal(store.replica(visible.id)?.remoteId, original);
+  assert.equal(existsSync(join(h.project.cwd, '.maestro-fixture-starts')), false);
+  other.renameSession({ id: visible.id, title: '两端看到的新名字' });
+  await until(() => h.w.store.session(original).title === '两端看到的新名字');
+  await other.send({ id: visible.id, text: '从另一台电脑发送' });
+  await h.matches(original, (s, ms) => s.state === 'idle' && s.nativeId && ms.some(m => m.body === '首轮完成'));
+  assert.equal(h.w.store.history(original).messages.filter(m => m.body === '从另一台电脑发送').length, 1);
+  assert.equal(h.w.store.session(original).title, '两端看到的新名字');
+  await h.detach();
+  await h.stopService();
+  await h.start();
+  h.attach();
+  assert.equal(h.w.index().sessions.filter(s => s.title === '两端看到的新名字').length, 1);
+  await until(() => other.index().sessions.some(s => s.state === 'idle' && s.nativeId));
+  other.deleteSession(visible.id);
+  h.w.renameSession({ id: original, title: '仅在另一端移除' });
+  await until(() => h.w.store.db.prepare("SELECT registered FROM directory_sync WHERE sessionId=? AND rename=''").get(original));
+  assert.equal(other.index().sessions.length, 0);
+});
+
+test('原客户端上线补齐旧标题，离线改名重连后生效', async t => {
+  const h = await setup(t);
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const remoteId = randomUUID();
+  await rpc.request('send', { id: remoteId, project: h.project, agent: 'codex', turn: '', operation: randomUUID(), message: { text: '旧版首条消息' } });
+  const old = h.w.store.createSession(h.id, 'codex', '旧 Mac 的项目名称');
+  h.w.store.bind(old, remoteId, await rpc.request('hello', {}));
+  const otherStore = new Store(':memory:');
+  const projectId = otherStore.addProject(h.project);
+  const other = new Workspace(otherStore,h.connect);
+  t.after(async () => { await other.shutdown(); otherStore.close(); });
+  const discovered = await until(() => other.index().sessions.find(s => s.title === '旧 Mac 的项目名称'));
+  assert.equal(discovered.projectId,projectId);
+  assert.notEqual(discovered.id,old);
+  await h.stopService();
+  h.w.renameSession({ id:old, title:'离线保存的新标题' });
+  await h.detach();
+  await h.start();
+  h.attach();
+  await until(() => otherStore.session(discovered.id).title === '离线保存的新标题');
+  assert.equal(other.index().sessions.length,1);
+  assert.equal(h.w.index().sessions.length,1);
+});
+
+test('工作树内的新会话按原项目分组，第二端使用同一工作目录', async t => {
+  const h = await setup(t);
+  const bin = mkdtempSync(join(dir,'shared-tree-bin-'));
+  writeFileSync(join(bin,'ssh'), '#!/bin/sh\nfor arg do cmd=$arg; done\nHOME=$(dirname "$0"); export HOME\nexec sh -c "$cmd"\n', {mode:0o700});
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  execFileSync('git', ['init','-q'], {cwd:h.project.cwd});
+  execFileSync('git', ['-c','user.name=test','-c','user.email=test@example.org','commit','--allow-empty','-qm','base'], {cwd:h.project.cwd});
+  const id = await h.w.createTreeSession({projectId:h.id,agent:'agy',title:'独立目录',operation:randomUUID()});
+  const tree = h.w.store.tree(id)!;
+  const store = new Store(':memory:');
+  store.db.prepare('INSERT INTO hosts VALUES(?)').run(h.project.target);
+  const other = new Workspace(store,h.connect);
+  t.after(async () => { await other.shutdown(); store.close(); });
+  const shared = await until(() => other.index().sessions.find(s => s.title === '独立目录'));
+  assert.equal(store.project(shared.projectId).cwd,h.project.cwd);
+  assert.equal(store.effectiveProject(shared.id).cwd,tree.cwd);
+  assert.equal(store.tree(shared.id)?.id,tree.id);
+  assert.equal(shared.agent,'agy');
+  await other.send({ id:shared.id, text:'pwd' });
+  await h.matches(id,(s,ms) => s.state==='idle' && ms.at(-1)?.body===tree.cwd);
+});
+
+test('改名丢失回执后重试，保留其他客户端后来提交的名称', async t => {
+  const h = await setup(t);
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const entry = { id: randomUUID(), agent:'codex', project:h.project, title:'初始目标' };
+  const directory = (rows: object[]) => rpc.request('sessionDirectory', {directory:rows});
+  await directory([entry]);
+  const first = { ...entry,title:'第一次改名',rename:randomUUID() };
+  await directory([first]);
+  await directory([{ ...entry,title:'后一次改名',rename:randomUUID() }]);
+  const retry = await directory([first]);
+  assert.equal(retry.sessions?.find(row => row.id === entry.id)?.title,'后一次改名');
+  const idle = await rpc.request('sync',{id:entry.id,after:0});
+  assert.ok(!idle.missing && idle.session.state === 'idle' && !idle.session.nativeId && idle.events.length === 0);
+});
+
+test('新建并改名后立即退出桌面，另一台电脑仍能发现空会话', async t => {
+  const h = await setup(t);
+  const store = new Store(':memory:');
+  const creator = new Workspace(store,h.connect);
+  const projectId = creator.addProject(h.project);
+  const id = creator.createSession({ projectId,agent:'codex' });
+  creator.renameSession({ id,title:'退出前的名称' });
+  await creator.shutdown();
+  store.close();
+  const copy = await until(() => h.w.index().sessions.find(s => s.title === '退出前的名称'));
+  assert.equal(h.w.store.replica(copy.id)?.remoteId,id);
+  assert.equal(copy.nativeId,null);
+});
+
+test('先升级的历史导入端保留原创建端补录名称的机会', async t => {
+  const h = await setup(t);
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const record = { id:randomUUID(), project:h.project, agent:'codex', title:'历史摘要' };
+  const publish = (entry: typeof record & { owner?: boolean; rename?: string }) => rpc.request('sessionDirectory',{directory:[entry]});
+  await publish(record);
+  const fromCreator = await publish({...record, owner:true, title:'旧桌面设置的名称'});
+  assert.equal(fromCreator.sessions?.find(s=>s.id===record.id)?.title,'旧桌面设置的名称');
+  const second = {...record,id:randomUUID()};
+  await publish(second);
+  await publish({...second,rename:randomUUID(),title:'升级后手动改名'});
+  const resolved = await publish({...second,owner:true,title:'旧名称'});
+  assert.equal(resolved.sessions?.find(s=>s.id===second.id)?.title,'升级后手动改名');
+});

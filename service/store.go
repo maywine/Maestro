@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -115,6 +116,9 @@ func openJournal(dir string) (*journal, error) {
  CREATE TABLE IF NOT EXISTS steer_results(operation TEXT PRIMARY KEY,error TEXT);
  UPDATE steer_results SET error='服务重启前未收到追加回执，请核对原会话。' WHERE error IS NULL;`)
 	if err == nil {
+		_, err = db.Exec(directorySchema)
+	}
+	if err == nil {
 		_, err = db.Exec("INSERT INTO service SELECT ? WHERE NOT EXISTS (SELECT 1 FROM service)", rand.Text())
 	}
 	if err == nil {
@@ -161,6 +165,21 @@ func add(tx *sql.Tx, s *session, e entry) error {
 	if e.Kind == "" {
 		return errors.New("事件缺少类型")
 	}
+	if e.Kind == "user" {
+		if err := defaultDirectoryEntry(tx, s); err != nil {
+			return err
+		}
+		title := []rune(strings.Join(strings.Fields(e.Body), " "))
+		if len(title) > 48 {
+			title = title[:48]
+		}
+		if len(title) == 0 {
+			title = []rune("图片会话")
+		}
+		if _, err := tx.Exec("UPDATE session_directory SET title=? WHERE id=? AND title=''", string(title), s.ID); err != nil {
+			return err
+		}
+	}
 	if e.Key == "" {
 		e.Key = rand.Text()
 	}
@@ -194,11 +213,17 @@ type event struct {
 
 func (j *journal) sync(id string, after int64) (any, error) {
 	var s session
+	var title string
+	var revision int64
 	entries := []event{}
 	err := j.transact(func(tx *sql.Tx) error {
 		var err error
 		s, err = load(tx, id)
 		if err != nil {
+			return err
+		}
+		err = tx.QueryRow("SELECT d.title,v.revision FROM session_directory d CROSS JOIN directory_version v WHERE d.id=?", id).Scan(&title, &revision)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		s.Queue, err = queued(tx, id)
@@ -232,5 +257,5 @@ func (j *journal) sync(id string, after int64) (any, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return map[string]any{"missing": true}, nil
 	}
-	return map[string]any{"session": s, "events": entries}, err
+	return map[string]any{"session": s, "events": entries, "directoryTitle": title, "directoryRevision": revision}, err
 }

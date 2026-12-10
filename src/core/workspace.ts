@@ -3,6 +3,7 @@ import { localMac } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
+import { SessionDirectory } from './sessionDirectory.ts';
 import type { Store } from './store.ts';
 import type { Connection } from './rpc.ts';
 import { EventEmitter } from 'node:events';
@@ -81,12 +82,14 @@ export class Workspace extends EventEmitter {
   closed = false;
   shuttingDown = false;
 
+  private directory: SessionDirectory;
   private release?: Release;
   constructor(store: Store, connect: (project: {target: string}) => Connection = connectService, release?: Release) {
     super();
     this.release = release;
     this.store = store;
     this.connect = connect;
+    this.directory = new SessionDirectory(store, project => this.remote(project), () => this.change(), (input, id) => this.openHistory(input, id));
     this.timer = setInterval(() => this.refresh(), 500);
     this.timer.unref();
     this.refresh();
@@ -179,6 +182,9 @@ export class Workspace extends EventEmitter {
 
   addProject(input: ProjectInput) {
     const id = this.store.addProject(input);
+    const project = this.store.project(id);
+    this.store.db.prepare('DELETE FROM hidden_projects WHERE target=? AND cwd=?').run(project.target,project.cwd);
+    this.directory.invalidate(project.target);
     this.change();
     return id;
   }
@@ -236,6 +242,7 @@ export class Workspace extends EventEmitter {
 
   createSession({ projectId, agent, title }: {projectId: string; agent: Agent; title?: string}) {
     const id = this.store.createSession(projectId, agent, title);
+    this.directory.invalidate(this.store.project(projectId).target);
     this.change();
     return id;
   }
@@ -421,7 +428,12 @@ export class Workspace extends EventEmitter {
   renameSession({ id, title }: {id: string; title: string}) {
     this.store.session(id);
     if (!title?.trim()) throw new Error('请输入会话名称。');
-    this.store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(title.trim().slice(0, 100), id);
+    this.store.transaction(() => {
+      this.store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(title.trim().slice(0, 100), id);
+      this.store.db.prepare(`INSERT INTO directory_sync(sessionId,rename) VALUES(?,?)
+        ON CONFLICT(sessionId) DO UPDATE SET rename=excluded.rename`).run(id,randomUUID());
+    });
+    this.directory.invalidate(this.store.effectiveProject(id).target);
     this.change();
   }
 
@@ -585,11 +597,12 @@ export class Workspace extends EventEmitter {
     this.change(id);
   }
 
-  async openHistory({ projectId, agent, nativeId, title, treeId }: {projectId: string; agent: Agent; nativeId: string; title?: string; treeId?: string}) {
+  async openHistory({ projectId, agent, nativeId, title, treeId }: {projectId: string; agent: Agent; nativeId: string; title?: string; treeId?: string}, expectedLocal?: string) {
     const project = this.store.projectAt(projectId,treeId);
     agentName(agent);
     const { rpc, identity } = await this.remote(project);
     const remoteId = await rpc.request('open', { project, agent, nativeId }, 100000);
+    if (this.closed || (expectedLocal && !this.store.hasSession(expectedLocal))) throw new Error('本机会话已关闭');
     const existing = this.store.db
       .prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?')
       .get(identity, remoteId) as {sessionId: string} | undefined;
@@ -641,6 +654,7 @@ export class Workspace extends EventEmitter {
     this.sending.add(id);
     try {
       if (this.updates.has(id)) await this.updates.get(id);
+      else if (this.store.replica(id)?.meta === '{}') await this.update(id, true);
       const s = this.store.session(id),
         project = this.store.effectiveProject(id);
       const replica = this.store.replica(id);
@@ -739,10 +753,15 @@ export class Workspace extends EventEmitter {
   }
 
   refresh() {
-    for (const { sessionId } of this.store.db.prepare('SELECT sessionId FROM replicas').all() as {sessionId: string}[]) {
-      if (!this.sending.has(sessionId) && Date.now() >= (this.nextSync.get(sessionId) || 0))
-        this.update(sessionId);
-    }
+    this.directory.refresh();
+    const capacity = 8 - this.updates.size;
+    if (capacity <= 0) return;
+    const now = Date.now();
+    const due = this.store.db.prepare('SELECT sessionId FROM replicas').all()
+      .map(row => String(row.sessionId))
+      .filter(id => !this.sending.has(id) && !this.updates.has(id) && (this.nextSync.get(id) || 0) <= now)
+      .sort((a,b) => (this.nextSync.get(a) || 0) - (this.nextSync.get(b) || 0));
+    for (const id of due.slice(0, capacity)) this.update(id);
   }
 
   update(id: string, report = false): Promise<void> {
@@ -830,9 +849,10 @@ export class Workspace extends EventEmitter {
   }
 
   async shutdown() {
-    this.closed = true;
     clearInterval(this.timer);
+    await this.directory.flushWrites();
+    this.closed = true;
     for (const { rpc } of this.connections.values()) rpc.close();
-    await Promise.allSettled(this.updates.values());
+    await Promise.allSettled([...this.updates.values(), this.directory.shutdown()]);
   }
 }

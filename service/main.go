@@ -48,6 +48,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return serviceVersion, nil
 	case "hello":
 		return sv.j.identity, nil
+	case "sessionDirectory":
+		return sv.j.sessionDirectory(p)
 	case "sync":
 		return sv.j.sync(p.ID, p.After)
 	case "readCodexStatus":

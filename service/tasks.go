@@ -26,9 +26,10 @@ type message struct {
 }
 
 type params struct {
-	ExpectedNativeTurn string       `json:"expectedNativeTurn,omitempty"`
-	Routine            *routineSpec `json:"routine,omitempty"`
-	Tree               *treeRequest `json:"tree,omitempty"`
+	Directory          []directoryEntry `json:"directory,omitempty"`
+	ExpectedNativeTurn string           `json:"expectedNativeTurn,omitempty"`
+	Routine            *routineSpec     `json:"routine,omitempty"`
+	Tree               *treeRequest     `json:"tree,omitempty"`
 	Preference         *struct {
 		Model  string `json:"model"`
 		Effort string `json:"effort,omitempty"`
@@ -261,6 +262,14 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 			}
 			if waiting {
 				return errors.New("请先处理排队消息，再重置上下文")
+			}
+			if p.Message.Text != "" {
+				if err := defaultDirectoryEntry(tx, &s); err != nil {
+					return err
+				}
+				if _, err := tx.Exec("UPDATE session_directory SET title=?,named=1 WHERE id=?", p.Message.Text, s.ID); err != nil {
+					return err
+				}
 			}
 			s = session{ID: s.ID, Project: s.Project, Agent: s.Agent, State: "idle", Model: s.Model, Effort: s.Effort, ServiceTier: s.ServiceTier,
 				Turn: p.Operation, Seq: s.Seq, ContextStart: s.Seq + 1, ContextTitle: p.Message.Text}

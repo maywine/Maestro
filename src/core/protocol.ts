@@ -1,6 +1,7 @@
 import type {
   Agent,
   AgentProject,
+  DirectorySession,
   AgentStatus,
   QuotaBucket,
   AgentRequest,
@@ -242,6 +243,7 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  sessionDirectory: { revision: number; sessions: DirectorySession[] | null };
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
   routineList: Routine[];

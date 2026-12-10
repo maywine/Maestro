@@ -57,6 +57,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS outbox (
         sessionId TEXT PRIMARY KEY REFERENCES sessions(id), method TEXT NOT NULL, payload TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS directory_sync(sessionId TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, registered INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, rename TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS hidden_sessions(target TEXT NOT NULL, remoteId TEXT NOT NULL, PRIMARY KEY(target,remoteId));
+      CREATE TABLE IF NOT EXISTS hidden_projects(target TEXT NOT NULL, cwd TEXT NOT NULL, PRIMARY KEY(target,cwd));
       CREATE TABLE IF NOT EXISTS deleted_session_drafts (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS model_catalogs (scope TEXT PRIMARY KEY, models TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS command_catalogs (scope TEXT PRIMARY KEY, commands TEXT NOT NULL);
@@ -197,7 +200,9 @@ export class Store {
     this.transaction(() => this.removeSessionData(id));
   }
 
-  private removeSessionData(id: string) {
+  private removeSessionData(id: string, hide = true) {
+    if (hide) this.db.prepare(`INSERT OR IGNORE INTO hidden_sessions SELECT p.target,COALESCE(r.remoteId,s.id)
+      FROM sessions s JOIN projects p ON p.id=s.projectId LEFT JOIN replicas r ON r.sessionId=s.id WHERE s.id=?`).run(id);
     this.clearMessages(id);
     this.db.prepare('DELETE FROM model_preferences WHERE sessionId=?').run(id);
     this.db.prepare('DELETE FROM replicas WHERE sessionId=?').run(id);
@@ -210,11 +215,15 @@ export class Store {
     return this.transaction(() => {
       const sessions = this.db.prepare('SELECT id,title FROM sessions WHERE projectId=?').all(id) as {id: string; title: string}[];
       for (const session of sessions) checkSession(session.id, session.title);
-      for (const session of sessions) this.removeSessionData(session.id);
+      const project = this.db.prepare('SELECT target,cwd FROM projects WHERE id=?').get(id);
+      if (!project) return [];
+      const sameDirectory = this.db.prepare('SELECT 1 FROM projects WHERE id<>? AND target=? AND cwd=?').get(id,project.target,project.cwd);
+      for (const session of sessions) this.removeSessionData(session.id, !!sameDirectory);
       this.db.prepare("DELETE FROM model_catalogs WHERE json_extract(scope,'$[0]')=?").run(id);
       this.db.prepare("DELETE FROM command_catalogs WHERE json_extract(scope,'$[0]')=?").run(id);
       this.db.prepare('DELETE FROM tree_lifecycle WHERE tree IN (SELECT id FROM worktrees WHERE projectId=?)').run(id);
       this.db.prepare('DELETE FROM worktrees WHERE projectId=?').run(id);
+      if (!sameDirectory) this.db.prepare('INSERT OR IGNORE INTO hidden_projects VALUES(?,?)').run(project.target,project.cwd);
       this.db.prepare('DELETE FROM projects WHERE id=?').run(id);
       return sessions.map(session => session.id);
     });
@@ -271,15 +280,25 @@ export class Store {
     return this.transaction(() => this.applyPage(id, page));
   }
 
+  applyDirectoryTitle(id: string, title: string, revision: number) {
+    const row = this.db.prepare("SELECT revision FROM directory_sync WHERE sessionId=? AND registered=1 AND rename=''").get(id);
+    if (!row || Number(row.revision) > revision) return false;
+    if (Number(row.revision) < revision)
+      this.db.prepare('UPDATE directory_sync SET revision=? WHERE sessionId=?').run(revision,id);
+    return !!title && !!this.db.prepare('UPDATE sessions SET title=? WHERE id=? AND title<>?').run(title,id,title).changes;
+  }
+
   applyPage(id: string, page: SyncPage, existing?: Set<string>) {
     const replica = this.replica(id);
     if (!replica) throw new Error('找不到会话的远端记录。');
     if (page.session.seq < replica.cursor) return false;
     let cursor = replica.cursor;
     const s = page.session;
+    const directoryOwnsTitle = !!page.directoryRevision &&
+      !!this.db.prepare("SELECT 1 FROM directory_sync WHERE sessionId=? AND (registered=1 OR rename<>'')").get(id);
     if (s.contextStart && s.contextStart > cursor) {
       this.clearMessages(id);
-      this.db.prepare("UPDATE sessions SET nativeId=NULL, title=COALESCE(NULLIF(?,''), title) WHERE id=?").run(s.contextTitle || '', id);
+      this.db.prepare("UPDATE sessions SET nativeId=NULL, title=COALESCE(NULLIF(?,''), title) WHERE id=?").run(directoryOwnsTitle ? '' : s.contextTitle || '', id);
       this.db.prepare('DELETE FROM session_handoffs WHERE sessionId=?').run(id);
       this.db.prepare('DELETE FROM commit_reviews WHERE reviewer=? AND result IS NULL').run(id);
       this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
@@ -309,7 +328,7 @@ export class Store {
         this.db.prepare('INSERT INTO images VALUES (?,?,?,?,?)')
           .run(randomUUID(), messageId, img.name, img.mime, Buffer.from(img.data, 'base64'));
       }
-      if (entry.kind === 'user') {
+      if (entry.kind === 'user' && !directoryOwnsTitle) {
         const title = entry.body.replace(/\s+/g, ' ').trim().slice(0,48) || '图片会话';
         this.db.prepare("UPDATE sessions SET title=? WHERE id=? AND title='新会话'").run(title, id);
       }
@@ -321,7 +340,8 @@ export class Store {
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;
     if (changed) this.db.prepare('UPDATE replicas SET cursor=?,meta=? WHERE sessionId=?').run(cursor, meta, id);
-    return changed;
+    const titleChanged = directoryOwnsTitle && this.applyDirectoryTitle(id,page.directoryTitle || '',page.directoryRevision!);
+    return changed || titleChanged;
   }
 
   entry(sessionId: string, { key = randomUUID(), kind, label = '', body = '', append = false, time = Date.now() }: Entry) {

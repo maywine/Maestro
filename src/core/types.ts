@@ -221,6 +221,8 @@ export interface Message {
   originNativeTurn?: string;
 }
 export interface SyncPage {
+  directoryTitle?: string;
+  directoryRevision?: number;
   session: TurnState & { seq: number; nativeId?: string; project?: Omit<AgentProject, 'target'>; agent?: Agent };
   events: { seq: number; entry: Entry & { key: string; body: string; time: number } }[];
 }
@@ -235,4 +237,17 @@ export interface SendInput extends MessageInput {
   steerTurn?: string;
   expectedNativeTurn?: string;
   expectedTurn?: string;
+}
+
+export interface DirectorySession {
+  id: string;
+  agent: Agent;
+  project: Omit<AgentProject, 'target'>;
+  tree?: Omit<Worktree, 'projectId'>;
+  title: string;
+  claimed?: boolean;
+  owner?: boolean;
+  rename?: string;
+  existingOnly?: boolean;
+  cursor?: number;
 }
