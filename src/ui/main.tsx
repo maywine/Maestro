@@ -2,6 +2,7 @@ import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
 import type { RequestTarget } from '../desktop/api.ts';
+import { hostLabel } from '../core/types.ts';
 import type { Session } from '../core/types.ts';
 import type { ReactNode } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -181,7 +182,7 @@ function App() {
         <button className="btn small" onClick={()=>setModal('hosts')}>开发机管理</button></div>
         <section className="nav-group"><header><span>项目</span><button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button></header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
-          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/>{host}</button>
+          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/>{hostLabel(host)}</button>
           {projects.filter(p=>p.target===host).map(p => <button key={p.id} title={p.name} className={'project-link ' + (project?.id === p.id ? 'selected' : '')} onClick={() => select(p.id, null)} aria-current={project?.id === p.id ? 'true' : undefined}>
             <FolderGit2 size={17}/><span>{p.name}</span>{sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting') ? <small className="nav-wait">等待确认</small> : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
           </button>)}</div>)}
@@ -206,7 +207,7 @@ function App() {
         session ? <Chat key={JSON.stringify([session.id, session.contextStart, focus?.id === session.id ? focus.token : null])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
-          <div className="remote-path"><Server size={16}/><code>{project.target}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
+          <div className="remote-path"><Server size={16}/><code>{hostLabel(project.target)}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
@@ -214,9 +215,9 @@ function App() {
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<button className="history-item" key={s.id+item.anchor} onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>
-        <strong>{item.title}</strong><small>{p.target} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>;})}
+        <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>;})}
     </Dialog>}
-    {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加远端项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
+    {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
     {modal === 'settings' && project && (!deleteProjectId || projectToDelete?.id === project.id) && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
       <div className="tool-buttons"><button className="btn" onClick={() => setModal('trees')}>项目工作树</button>
@@ -234,7 +235,7 @@ function App() {
           }
         } catch {}
       }}>
-      <p className="remote-path"><code>{projectToDelete.target}</code><ChevronRight size={13}/><code>{projectToDelete.cwd}</code></p>
+      <p className="remote-path"><code>{hostLabel(projectToDelete.target)}</code><ChevronRight size={13}/><code>{projectToDelete.cwd}</code></p>
       <p>将从本机删除项目设置和项目命令。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
       <p>开发机保留项目文件、Git 工作树和原生会话历史。已启用的定时任务会继续运行。</p>
     </ConfirmDelete>}

@@ -1,4 +1,5 @@
 import type { Agent, AgentProject, ProjectInput, MessageInput } from './types.ts';
+import { localMac } from './types.ts';
 import { posix } from 'node:path';
 
 export const AGENTS = { codex: 'Codex', agy: 'Antigravity' };
@@ -16,13 +17,14 @@ function field(value: unknown, label: string, max: number) {
 function executable(value: string | undefined, fallback: string) {
   const bin = field(value || fallback, 'CLI 路径', 2048);
   if (!bin.startsWith('/') && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(bin)) {
-    throw new Error('CLI 请填写程序名或远端绝对路径。');
+    throw new Error('CLI 请填写程序名或绝对路径。');
   }
   return bin;
 }
 
 export function sshTarget(value: unknown) {
   const target = field(value, 'SSH 地址', 255);
+  if (target === localMac && process.platform === 'darwin') return target;
   if (/^wsl:(?:[a-zA-Z_][a-zA-Z0-9_.-]{0,63}@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/u.test(target)) return target;
   if (!/^(?:[a-zA-Z0-9_][\w.-]*@)?(?:[a-zA-Z0-9_][\w.-]*|\[[a-fA-F0-9:.]+\])$/.test(target)) {
     throw new Error('SSH 地址请填写配置别名或 user@host。自定义端口可写入 SSH 配置。');
@@ -33,7 +35,7 @@ export function sshTarget(value: unknown) {
 export function directoryPath(value: unknown) {
   const cwd = typeof value === 'string' ? value.trimStart() : '';
   if (!posix.isAbsolute(cwd) || cwd.length > 4096 || /[\x00-\x1f\x7f]/u.test(cwd)) {
-    throw new Error('请选择有效的远端绝对路径，例如 /srv/projects/web。');
+    throw new Error('请选择有效的绝对路径，例如 /srv/projects/web。');
   }
   return posix.normalize(cwd);
 }

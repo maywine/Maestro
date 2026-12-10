@@ -108,10 +108,19 @@ type server struct {
 	agyOpening sync.Map
 }
 
+func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
+	if runtime := os.Getenv("MAESTRO_ELECTRON"); runtime != "" {
+		cmd := exec.CommandContext(ctx, runtime, sv.worker)
+		cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
+		return cmd
+	}
+	return exec.CommandContext(ctx, "node", "--experimental-strip-types", sv.worker)
+}
+
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "--experimental-strip-types", sv.worker)
+	cmd := sv.workerCommand(ctx)
 	data, err := json.Marshal(j)
 	if err != nil {
 		return nil, err
@@ -683,7 +692,7 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 	}
 }
 func (sv *server) exchange(ctx context.Context, t *task, j job) (packet, error) {
-	cmd := exec.CommandContext(ctx, "node", "--experimental-strip-types", sv.worker)
+	cmd := sv.workerCommand(ctx)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return packet{}, err

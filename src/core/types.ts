@@ -1,3 +1,6 @@
+export const localMac = 'local:mac';
+export const hostLabel = (target: string) => target === localMac ? '这台 Mac' : target;
+
 export type Agent = 'codex' | 'agy';
 export type SessionState =
   'idle' | 'connecting' | 'running' | 'waiting' | 'stopping' | 'recovering' | 'unknown';

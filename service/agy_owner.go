@@ -59,6 +59,6 @@ func resumeAgy(id, bin string) error {
 	}
 	cmd := exec.Command(bin, "acp")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGHUP}
+	cmd.SysProcAttr = agyProcessAttributes()
 	return cmd.Run()
 }

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
+import { localMac } from '../src/core/types.ts';
 import { Store } from '../src/core/store.ts';
 import { turnReports } from '../src/ui/reviewNotes.ts';
 import { Workspace } from '../src/core/workspace.ts';
@@ -31,7 +32,7 @@ const script = (name: string, body: string) => writeFileSync(join(dir, name), '#
 before(() => {
   execFileSync('go', ['build', '-o', service, './service']);
   script('gh', 'touch .unexpected-gh-call; exit 1');
-  script('ssh', 'for arg do last=$arg; done\nexec sh -c "$last"');
+  script('ssh', 'test "$MAESTRO_HOST" != "local:mac" || exit 1\nfor arg do last=$arg; done\nexec sh -c "$last"');
   for (const agent of ['codex', 'agy'] as const)
     script(agent, 'exec ' + quote(process.execPath) + ' --experimental-strip-types ' + quote(fixture) + ' load "$@"');
 });
@@ -45,18 +46,18 @@ async function until<T>(check: () => T | Promise<T>): Promise<Exclude<T, false |
   }
   assert.fail('等待测试状态超时');
 }
-async function setup(t: TestContext) {
+async function setup(t: TestContext, target = 'test-host') {
   const root = mkdtempSync(join(dir, 'case-'));
   const project = {
     name: '项目',
-    target: 'test-host',
+    target,
     cwd: join(root, "A 'quoted"),
     codexBin: join(dir, 'codex'),
     agyBin: join(dir, 'agy'),
   };
   mkdirSync(project.cwd);
   const db = join(root, 'desktop.sqlite');
-  const env = { ...process.env, HOME: root, MAESTRO_DATA: root, PATH: dir + ':' + process.env.PATH };
+  const env = { ...process.env, HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
   const connect = () =>
     new Rpc(
       spawn(service, ['bridge'], { env }),
@@ -148,6 +149,25 @@ for (const agent of ['codex', 'agy'] as const) {
     );
   });
 }
+
+test('Mac 本机项目在所选目录运行两个 Agent 并恢复原生会话', {skip: process.platform !== 'darwin'}, async t => {
+  const h = await setup(t, localMac);
+  assert.equal((await h.w.listDirectories({target: localMac, path: h.project.cwd})).path, h.project.cwd);
+  const probe = await h.w.probe(h.project);
+  assert.ok(probe.codex && probe.agy);
+  for (const agent of ['codex', 'agy'] as const) {
+    const id = h.w.createSession({projectId: h.id, agent});
+    await h.w.send({id, text: 'pwd'});
+    await h.matches(id, (s, messages) => s.state === 'idle' && messages.some(m => m.body === h.project.cwd));
+    const nativeId = h.w.store.session(id).nativeId;
+    assert.ok(nativeId);
+    await h.detach();
+    h.attach();
+    await h.w.send({id, text: '继续'});
+    await h.matches(id, (s, messages) => s.state === 'idle' && messages.at(-1)?.body === '续聊完成');
+    assert.equal(h.w.store.session(id).nativeId, nativeId);
+  }
+});
 
 test('侧栏中靠后的会话收到新消息仍保持原位', async t => {
   const h = await setup(t);

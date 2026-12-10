@@ -1,6 +1,8 @@
 # 部署和恢复
 
-每个 Linux 登录账号运行一个服务。安装脚本使用当前账号的 UID 和 GID 启动容器。桌面的 SSH 连接调用宿主机上的 `~/.local/bin/maestro bridge`。该程序把标准输入输出转发到账号自己的 Unix 套接字。容器内的适配器使用另一条 SSH 连接运行宿主机 CLI。
+Mac 本机项目使用客户端自带的服务，以当前用户身份运行。服务的 SQLite 数据库位于 Electron 用户数据目录下的 `local-service/sessions.db`，桌面缓存位于同一用户数据目录下的 `maestro.sqlite`。CLI 在所选项目目录运行，并沿用当前用户的登录状态和原生会话历史。
+
+连接 Linux 开发机时，每个 Linux 登录账号运行一个服务。安装脚本使用当前账号的 UID 和 GID 启动容器。桌面的 SSH 连接调用宿主机上的 `~/.local/bin/maestro bridge`。该程序把标准输入输出转发到账号自己的 Unix 套接字。容器内的适配器使用另一条 SSH 连接运行宿主机 CLI。
 
 ## 安装 Docker 镜像
 

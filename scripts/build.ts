@@ -1,6 +1,7 @@
 import { packServiceInstaller } from './service-installer.ts';
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
-import { copyFile, cp, mkdir } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile } from 'node:fs/promises';
 await mkdir('dist', { recursive: true });
 await build({
   entryPoints: ['src/ui/main.tsx'], outfile: 'dist/app.js', bundle: true,
@@ -21,3 +22,16 @@ await build({
 await copyFile('scripts/maintenance.py', 'dist/maintenance.py');
 packServiceInstaller('dist/maestro-service.tar.gz');
 await copyFile('src/core/project-action.py', 'dist/desktop/project-action.py');
+
+if (process.platform === 'darwin') {
+  const dir = 'dist/mac-service';
+  const { version } = JSON.parse(await readFile('package.json', 'utf8'));
+  await mkdir(dir, { recursive: true });
+  execFileSync('go', ['build', '-trimpath', '-ldflags', '-X main.serviceVersion=' + version,
+    '-o', dir + '/maestro', './service'], { stdio: 'inherit' });
+  await build({
+    entryPoints: ['src/service/worker.ts'], outfile: dir + '/worker.mjs', bundle: true,
+    platform: 'node', format: 'esm', target: 'node22',
+  });
+  await copyFile('src/core/worktree.py', dir + '/worktree.py');
+}

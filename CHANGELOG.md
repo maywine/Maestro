@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.0 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.0)
+
+- Apple 芯片 Mac 可以直接打开本机项目。选择「这台 Mac」和项目目录后，即可用本机已安装的 Codex 或 Antigravity 开始会话，无需配置 SSH 或 Docker。
+- 本机服务随客户端提供。退出桌面后，任务可以在 Mac 上继续运行，消息和会话状态保存在本机。再次打开同一会话即可补读输出并续聊。
+
 ## v0.4.6 · 2026-12-07 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.4.6)
 
 - Codex 会话支持 `/goal`。达到目标预算时保留排队消息。有排队消息时也能查询、暂停或恢复目标。断线后补回后续原生轮次的回复和文件变更，侧栏会提示是否需要恢复。

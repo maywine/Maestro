@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { projectInput, agentName } from './input.ts';
+import { localMac } from './types.ts';
 import { agyQuotaBuckets } from './agyStatus.ts';
 
 const execute = promisify(execFile);
@@ -16,21 +17,22 @@ const agentProxy = [
   'done < "$proxy_file" || exit 1; fi;',
 ].join(' ');
 
-function sshArgs(project: AgentProject, script: string, args: string[]) {
+function agentCommand(project: AgentProject, script: string, args: string[]): [string, string[]] {
+  if (project.target === localMac) return ['/bin/sh', ['-c', setup + script, 'maestro', project.cwd, ...args]];
   const command = ['exec sh -c', quote(setup + script), 'maestro', ...[project.cwd, ...args].map(quote)].join(' ');
-  return [
+  return ['ssh', [
     ...(process.env.MAESTRO_HOST_CONFIG ? ['-F', process.env.MAESTRO_HOST_CONFIG] : []),
     '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12',
     '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '--', project.target, command,
-  ];
+  ]];
 }
 
-function ssh(project: AgentProject, script: string, args: string[]) {
-  return spawn('ssh', sshArgs(project, script, args), { stdio: 'pipe', windowsHide: true, shell: false });
+function spawnAgentCommand(project: AgentProject, script: string, args: string[]) {
+  return spawn(...agentCommand(project, script, args), { stdio: 'pipe', windowsHide: true, shell: false });
 }
 
 export async function readGitBranch(project: AgentProject) {
-  const result = execute('ssh', sshArgs(project, 'exec git symbolic-ref --quiet --short HEAD', []),
+  const result = execute(...agentCommand(project, 'exec git symbolic-ref --quiet --short HEAD', []),
     { timeout: 4000, maxBuffer: 8192, windowsHide: true });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end();
@@ -39,7 +41,7 @@ export async function readGitBranch(project: AgentProject) {
 }
 
 export async function listAgyModels(project: AgentProject) {
-  const result = execute('ssh', sshArgs(project, agentProxy + ' exec "$1" models', [project.agyBin]),
+  const result = execute(...agentCommand(project, agentProxy + ' exec "$1" models', [project.agyBin]),
     { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end();
@@ -57,7 +59,7 @@ if ! "$1" --help 2>&1 | grep -Eq '^[[:space:]]+usage[[:space:]]'; then
   exit 1
 fi
 exec "$1" usage --json`;
-  const result = execute('ssh', sshArgs(project, command, [project.agyBin]), { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
+  const result = execute(...agentCommand(project, command, [project.agyBin]), { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end();
   let stdout: string;
@@ -70,7 +72,7 @@ exec "$1" usage --json`;
 }
 
 export async function agyHistoryScope(project: AgentProject, ids: string[]): Promise<Record<string, boolean>> {
-  const result = execute('ssh', sshArgs(project, 'PATH="$HOME/.local/bin:$PATH" exec maestro agy-scope', []), { timeout: 30000, windowsHide: true });
+  const result = execute(...agentCommand(project, 'PATH="$HOME/.local/bin:$PATH" exec "${MAESTRO_HELPER:-maestro}" agy-scope', []), { timeout: 30000, windowsHide: true });
   result.child.stdin!.on('error', () => result.child.kill());
   result.child.stdin!.end(JSON.stringify(ids));
   try {
@@ -86,16 +88,16 @@ export function openAgent(input: ProjectInput, provider: Agent, nativeId?: strin
   const p = projectInput(input);
   const agent = agentName(provider);
   if (agent === 'agy' && nativeId) {
-    return ssh(p, agentProxy + ' PATH="$HOME/.local/bin:$PATH" exec maestro resume-agy "$@"', [nativeId, p.agyBin]);
+    return spawnAgentCommand(p, agentProxy + ' PATH="$HOME/.local/bin:$PATH" exec "${MAESTRO_HELPER:-maestro}" resume-agy "$@"', [nativeId, p.agyBin]);
   }
   const command = agent === 'codex' ? [p.codexBin, 'app-server'] : [p.agyBin, 'acp'];
-  return ssh(p, agentProxy + ' exec "$@"', command);
+  return spawnAgentCommand(p, agentProxy + ' exec "$@"', command);
 }
 
 export function probeProject(input: ProjectInput): Promise<Probe> {
   const p = projectInput(input);
   const probe = 'for bin do if test -x "$(command -v "$bin")" && test ! -d "$(command -v "$bin")"; then echo maestro:yes; else echo maestro:no; fi; done';
-  const child = ssh(p, probe, [p.codexBin, p.agyBin]);
+  const child = spawnAgentCommand(p, probe, [p.codexBin, p.agyBin]);
   return new Promise((resolve, reject) => {
     let stdout = '', stderr = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('SSH 检测超时。')); }, 18000);
@@ -119,13 +121,13 @@ for bin do
   path=$(command -v "$bin") || path=
   version=
   if test -f "$path" && test -x "$path"; then
-    version=$(timeout 8 "$path" --version 2>/dev/null | head -1)
+    version=$(${project.target === localMac ? '' : 'timeout 8 '}"$path" --version 2>/dev/null | head -1)
   else
     path=
   fi
   printf '%s\\000' "$path $version"
 done`;
-  const r = execute('ssh', sshArgs(project,script,[project.codexBin, project.agyBin]), {timeout: 35000, windowsHide: true});
+  const r = execute(...agentCommand(project,script,[project.codexBin, project.agyBin]), {timeout: 35000, windowsHide: true});
   r.child.stdin!.on('error', () => {}); r.child.stdin!.end();
   const [user, home, codex, agy] = (await r).stdout.split('\0').map(s => s.trim());
   return {user, home, codex, agy};
@@ -133,7 +135,7 @@ done`;
 
 export async function inspectWorktree(project: AgentProject, request: object) {
   const source = await readFile(new URL('./worktree.py', import.meta.url), 'utf8');
-  const result = execute('ssh', sshArgs(project, 'exec python3 -c "$1"', [source]),
+  const result = execute(...agentCommand(project, 'exec python3 -c "$1"', [source]),
     { timeout: 65000, maxBuffer: 4 * 1024 * 1024 });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end(JSON.stringify(request));

@@ -1,7 +1,7 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.4.6",
+  "version": "0.5.0",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",
@@ -41,14 +41,16 @@
       "output": "release"
     },
     "files": [
-      "dist/**"
+      "dist/**",
+      "!dist/mac-service/**"
     ],
     "win": {
       "target": "zip"
     },
     "mac": {
       "target": "zip",
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extraResources": [{ "from": "dist/mac-service", "to": "mac-service" }]
     },
     "artifactName": "Maestro-${version}-${os}-${arch}.${ext}"
   }

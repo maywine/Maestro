@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { directoryPath, sshTarget } from './input.ts';
+import { localMac } from './types.ts';
 import { Rpc, unsupported } from './rpc.ts';
 
 const execute = promisify(execFile);
@@ -28,6 +29,7 @@ function sshArgs(target: string, command: string) {
 
 export function hostCommand(target: string, command: string): [string, string[]] {
   const host = sshTarget(target);
+  if (host === localMac) return ['/bin/sh', ['-c', command]];
   if (!host.startsWith('wsl:')) return ['ssh', sshArgs(host, command)];
   const parts = host.slice(4).split('@');
   const distribution = parts.at(-1)!;

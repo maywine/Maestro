@@ -9,6 +9,7 @@ import { Rpc } from '../core/rpc.ts';
 import { UnconfirmedGoalError } from '../core/codexCommands.ts';
 import { history, MissingGoalAnchor, replayGoalHistory } from './history.ts';
 
+delete process.env.ELECTRON_RUN_AS_NODE;
 const lines = createInterface({ input: process.stdin });
 process.stdout.on('error', (err) => {
   if ((err as NodeJS.ErrnoException).code !== 'EPIPE') throw err;

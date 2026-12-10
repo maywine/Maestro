@@ -62,6 +62,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - uses: actions/setup-go@v5
+        if: matrix.target == 'mac'
+        with:
+          go-version-file: go.mod
       - name: Package the desktop download
         shell: bash
         env:

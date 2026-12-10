@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { hostLabel, localMac } from '../core/types.ts';
 import type { SessionState } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
 
@@ -98,7 +99,7 @@ function HostDetails({
           )}
           <ErrorLine>{status.error}</ErrorLine>
           <ErrorLine>{status.service?.diagnosticError}</ErrorLine>
-          <h3>受升级影响的会话</h3>
+          {target !== localMac && <><h3>受升级影响的会话</h3>
           {!status.sessions.length && (
             <p>{status.update ? '当前没有运行中、待核对或排队的会话。' : '未能核对开发机上的会话。'}</p>
           )}
@@ -134,6 +135,7 @@ function HostDetails({
               </button>
             </div>
           ))}
+          </>}
           {status.update?.phase && (
             <p role="status">
               {phases[status.update.phase]} · {status.update.version} {status.update.detail}
@@ -148,7 +150,7 @@ function HostDetails({
         <button className="btn" onClick={() => setRefresh((n) => n + 1)}>
           刷新
         </button>
-        {status?.login && !status.service && (
+        {target !== localMac && status?.login && !status.service && (
           <button
             className="btn"
             disabled={busy}
@@ -167,7 +169,7 @@ function HostDetails({
             启动已有服务
           </button>
         )}
-        <button
+        {target !== localMac && <button
           className={status?.login && !status.service ? 'btn primary' : 'btn'}
           disabled={
             !status?.login ||
@@ -177,7 +179,7 @@ function HostDetails({
           onClick={install}
         >
           {busy ? '正在准备镜像…' : status?.service ? '全部空闲后升级' : '安装服务'}
-        </button>
+        </button>}
         <button className={status?.service ? 'btn primary' : 'btn'} onClick={addProject}>
           选择项目目录
         </button>
@@ -224,7 +226,7 @@ export function Hosts({
             <label>
               当前开发机
               <select ref={hostSelect} value={selected} onChange={event => setSelected(event.target.value)}>
-                {[...new Set([...hosts, selected])].map(host => <option key={host}>{host}</option>)}
+                {[...new Set([...hosts, selected])].map(host => <option key={host} value={host}>{hostLabel(host)}</option>)}
               </select>
             </label>
             <button ref={addButton} type="button" className="btn primary" onClick={() => setAdding(true)}>

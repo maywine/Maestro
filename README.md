@@ -1,14 +1,16 @@
 # Maestro
 
-在 Windows 或 macOS 上管理 Linux 项目里的 Codex 和 Antigravity 会话。桌面断开后，开发机继续运行当前任务。
+在 Mac 上打开本机项目，或从 Windows 和 macOS 连接 Linux 开发机，使用 Codex 和 Antigravity。
 
-在「开发机管理」中连接 Linux 主机或 WSL 发行版，点击「安装服务」。开发机会复用已有的镜像，或按架构从 GHCR 拉取对应版本。也可以在开发机上手动拉取镜像。
+使用本机项目时，在 Mac 上安装并登录所需的 CLI，然后在 Maestro 中选择「这台 Mac」。
+
+使用远端项目时，在「开发机管理」中连接 Linux 主机或 WSL 发行版，点击「安装服务」。开发机会复用已有的镜像，或按架构从 GHCR 拉取对应版本。也可以在开发机上手动拉取镜像。
 
 ```sh
 docker pull ghcr.io/maywine/maestro:latest
 ```
 
-1. 打开 Maestro，连接开发机，浏览并选择远端项目目录。
+1. 打开 Maestro，选择「这台 Mac」或已连接的开发机，然后选择项目目录。
 2. 新建会话，选择 Agent。
 3. 发送文字或粘贴截图。在同一会话中查看结果并续聊。
 

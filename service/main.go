@@ -10,9 +10,11 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var serviceVersion = "dev"
@@ -150,8 +152,32 @@ func run() error {
 		dir = filepath.Join(home, ".local", "state", "maestro")
 	}
 	socket := filepath.Join(dir, "service.sock")
-	if len(os.Args) == 2 && os.Args[1] == "bridge" {
-		conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
+	if len(os.Args) == 2 && (os.Args[1] == "bridge" || os.Args[1] == "local-bridge") {
+		addr := &net.UnixAddr{Name: socket, Net: "unix"}
+		conn, err := net.DialUnix("unix", nil, addr)
+		if os.Args[1] == "local-bridge" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+			helper, lookupErr := os.Executable()
+			if lookupErr != nil {
+				return lookupErr
+			}
+			cmd := exec.Command(helper, "serve")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			go cmd.Wait()
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				conn, err = net.DialUnix("unix", nil, addr)
+				if err == nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				return fmt.Errorf("本机服务启动失败: %w", err)
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("无法连接 Maestro 服务: %w", err)
 		}

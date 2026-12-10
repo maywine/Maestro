@@ -1,8 +1,16 @@
 # 首次使用
 
-Maestro 可以通过 SSH 连接 Linux 开发机，也可以在 Windows 上直接选择 WSL 2 发行版。使用 WSL 时，可以指定已登录 CLI 的 Linux 账号。留空会使用发行版的默认账号。每个项目对应一个远端目录。可以在同一目录中同时使用 Codex 和 Antigravity。
+Mac 用户可以直接打开本机项目。Maestro 也可以通过 SSH 连接 Linux 开发机，也可以在 Windows 上直接选择 WSL 2 发行版。使用 WSL 时，可以指定已登录 CLI 的 Linux 账号。留空会使用发行版的默认账号。每个项目对应所选主机上的一个目录。可以在同一目录中同时使用 Codex 和 Antigravity。
 
-## 安装服务
+## 在 Mac 上打开本机项目
+
+1. 在 Mac 上安装并登录 Codex 或 Antigravity CLI。打开 Maestro，在首页或添加项目窗口中选择「这台 Mac」。
+2. 选择项目目录。也可以在目录路径栏输入绝对路径，点击「前往」，再点击「选择此目录」和「添加项目」。
+3. 选择 Agent，创建会话并发送消息。需要指定 CLI 时，在项目设置中填写本机可执行文件的绝对路径，点击「检测连接」。
+
+本机服务随客户端提供，首次使用时自动启动。退出桌面后，已开始的任务可以在 Mac 上继续。重新打开会话即可补读消息。
+
+## 在 Linux 开发机上安装服务
 
 在 Linux 开发机上准备 Docker、Docker Compose、OpenSSH 服务和需要的 CLI。使用日常开发账号登录 CLI。在本机终端运行 `ssh <别名>`，确认主机指纹和密钥登录正常。跳板机可以写入该别名的 `ProxyJump`。
 
@@ -12,7 +20,7 @@ Maestro 可以通过 SSH 连接 Linux 开发机，也可以在 Windows 上直接
 
 ## 打开桌面
 
-在 [GitHub Releases](https://github.com/maywine/Maestro/releases) 下载桌面 ZIP。Windows x64 选择文件名以 `win-x64.zip` 结尾的包，解压后运行 Maestro.exe。Apple 芯片 Mac 选择以 `mac-arm64.zip` 结尾的包，解压后打开 Maestro.app。从源码启动时，请安装 package.json 指定的 Node.js 版本，运行 `npm ci` 和 `npm start`。正式发布包的构建方法见[部署和恢复](service.md#构建与发布服务镜像)。
+在 [GitHub Releases](https://github.com/maywine/Maestro/releases) 下载桌面 ZIP。Windows x64 选择文件名以 `win-x64.zip` 结尾的包，解压后运行 Maestro.exe。Apple 芯片 Mac 选择以 `mac-arm64.zip` 结尾的包，解压后打开 Maestro.app。从源码启动时，请安装 package.json 指定的 Node.js 版本。在 Mac 上还需要 go.mod 指定的 Go 工具链。然后运行 `npm ci` 和 `npm start`。正式发布包的构建方法见[部署和恢复](service.md#构建与发布服务镜像)。
 
 ## 运行第一轮
 

@@ -1,4 +1,5 @@
 import type { DirectoryListing } from '../core/types.ts';
+import { hostLabel, localMac } from '../core/types.ts';
 import { useEffect, useState } from 'react';
 import { ArrowUp, Check, ChevronRight, Folder, Home, LoaderCircle, Server } from 'lucide-react';
 import { api, ErrorLine, explain } from './shared.tsx';
@@ -27,7 +28,7 @@ export function DirectoryPicker({ target, initialPath, choose, cancel }: {target
   }
 
   return <form className="project-form directory-picker" onSubmit={e => { e.preventDefault(); open(location); }}>
-    <div className="remote-path"><Server size={16}/><code>{target}</code></div>
+    <div className="remote-path"><Server size={16}/><code>{hostLabel(target)}</code></div>
     {(listing || !busy) && <fieldset disabled={busy}>
       <label htmlFor="remote-directory-path">目录路径</label>
       <div className="directory-location">
@@ -46,7 +47,7 @@ export function DirectoryPicker({ target, initialPath, choose, cancel }: {target
         {!listing.directories.length && <p>当前目录没有子目录。</p>}
       </div>}
     </fieldset>}
-    {busy && <div className="field-note" role="status"><LoaderCircle className="spin" size={16}/>{listing ? '正在读取目录…' : '正在连接开发机并读取目录…'}</div>}
+    {busy && <div className="field-note" role="status"><LoaderCircle className="spin" size={16}/>{listing ? '正在读取目录…' : target === localMac ? '正在读取本机目录…' : '正在连接开发机并读取目录…'}</div>}
     <ErrorLine>{error}</ErrorLine>
     {error && <div className="directory-nav">
       <button type="button" className="btn small" onClick={() => open(request.path)}>重试</button>

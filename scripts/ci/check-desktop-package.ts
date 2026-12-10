@@ -30,6 +30,14 @@ try {
   assert.ok(extractFile(asar, normalize(application.main)).length);
   if (mac) {
     assert.equal(execFileSync('/usr/bin/lipo', ['-archs', executable], { encoding: 'utf8' }).trim(), arch);
+    const local = join(resources, 'mac-service');
+    assert.equal(execFileSync('/usr/bin/lipo', ['-archs', join(local, 'maestro')], { encoding: 'utf8' }).trim(), arch);
+    const probe = execFileSync(executable, [join(local, 'worker.mjs')], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MAESTRO_HOST: 'local:mac' },
+      input: JSON.stringify({mode: 'probe', project: {name: 'test', cwd: destination, codexBin: '/usr/bin/true', agyBin: '/usr/bin/false'}}) + '\n',
+      encoding: 'utf8', timeout: 30000,
+    });
+    assert.deepEqual(JSON.parse(probe), {type: 'done', result: {codex: true, agy: true}});
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(destination, 'Maestro.app')]);
   }
   const runtime = execFileSync(executable, ['-p', 'process.platform + "/" + process.arch'], {
