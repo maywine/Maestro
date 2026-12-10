@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.5 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.5)
+
+- 在侧栏确认「从开发机删除会话」后，开发机会删除这条 Maestro 会话及其消息记录。连接同一服务的其他客户端会在同步时移除会话并清理本地副本。离线客户端会在下次连接时处理。
+- 请将各桌面客户端和开发机服务都更新到此版本。删除前请先结束当前轮次并处理排队消息。项目文件和 Codex、Antigravity 的原生历史会保留。
+
 ## v0.5.4 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.4)
 
 - 两台客户端连接同一账号下的同一个 Maestro 开发机服务后，侧栏会自动显示该服务管理的项目会话，包括已命名的空会话。任一端都可以改名，并在同一条会话中续聊。
