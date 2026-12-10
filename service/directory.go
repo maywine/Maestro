@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS session_directory(id TEXT PRIMARY KEY, agent TEXT NOT
 CREATE TABLE IF NOT EXISTS directory_renames(operation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS directory_version(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL);
 INSERT OR IGNORE INTO directory_version VALUES(1,1);
+CREATE TABLE IF NOT EXISTS deleted_sessions(id TEXT PRIMARY KEY, agent TEXT NOT NULL, cwd TEXT NOT NULL, native TEXT NOT NULL, revision INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS deleted_revision ON deleted_sessions(revision);
+CREATE INDEX IF NOT EXISTS deleted_native ON deleted_sessions(agent,cwd,native) WHERE native<>'';
+CREATE TRIGGER IF NOT EXISTS directory_tombstone AFTER INSERT ON deleted_sessions BEGIN UPDATE directory_version SET revision=revision+1; END;
+CREATE TRIGGER IF NOT EXISTS reject_deleted_session BEFORE INSERT ON sessions WHEN EXISTS(SELECT 1 FROM deleted_sessions WHERE id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'此 Maestro 会话已从开发机删除'); END;
 CREATE TRIGGER IF NOT EXISTS directory_insert AFTER INSERT ON session_directory BEGIN UPDATE directory_version SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS directory_update AFTER UPDATE ON session_directory BEGIN UPDATE directory_version SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS directory_session_insert AFTER INSERT ON sessions BEGIN
@@ -66,6 +72,9 @@ func registerDirectoryEntry(tx *sql.Tx, entry directoryEntry) error {
 		return errors.New("会话目录信息无效")
 	}
 	s, err := load(tx, entry.ID)
+	if errors.Is(err, errDeletedSession) {
+		return nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if entry.ExistingOnly {
 			return nil
@@ -116,6 +125,7 @@ func registerDirectoryEntry(tx *sql.Tx, entry directoryEntry) error {
 
 func (j *journal) sessionDirectory(p params) (any, error) {
 	result := struct {
+		Deleted  []deletedSession `json:"deleted,omitempty"`
 		Revision int64            `json:"revision"`
 		Sessions []directoryEntry `json:"sessions"`
 	}{}
@@ -152,7 +162,26 @@ func (j *journal) sessionDirectory(p params) (any, error) {
 			}
 			result.Sessions = append(result.Sessions, e)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		after := p.After
+		if len(p.Directory) != 0 || after > result.Revision {
+			after = 0
+		}
+		removed, err := tx.Query("SELECT id,agent,cwd,native FROM deleted_sessions WHERE revision>?", after)
+		if err != nil {
+			return err
+		}
+		defer removed.Close()
+		for removed.Next() {
+			var d deletedSession
+			if err := removed.Scan(&d.ID, &d.Agent, &d.Cwd, &d.Native); err != nil {
+				return err
+			}
+			result.Deleted = append(result.Deleted, d)
+		}
+		return removed.Err()
 	})
 	return result, err
 }

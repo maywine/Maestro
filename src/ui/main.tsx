@@ -82,6 +82,7 @@ function App() {
   const [focus,setFocus] = useState<{id:string;anchor:string; token:number}>();
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleteTarget = sessions.find(s => s.id === deleteId);
+  const deleteHost = projects.find(p => p.id === deleteTarget?.projectId);
   const [deleteProjectId, setDeleteProjectId] = useState<string | null>(null);
   const projectToDelete = projects.find(p => p.id === deleteProjectId);
   const blockedSession = projectSessions.find(s => s.deletionBlock);
@@ -247,9 +248,11 @@ function App() {
       sessions={projectSessions} open={sessionCreated} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
-    {deleteTarget && <ConfirmDelete key={deleteId} title={'删除「' + deleteTarget.title + '」？'} action="删除会话"
+    {deleteTarget && <ConfirmDelete key={deleteId} title={'从开发机删除「' + deleteTarget.title + '」？'} action="从开发机删除会话"
       blocked={deleteTarget.deletionBlock} close={() => setDeleteId(null)} remove={() => api.deleteSession(deleteTarget.id)}>
-      <p>这会清除本机保存的消息、截图和草稿。开发机上的原生会话历史会保留。</p>
+      {deleteHost && <p className="remote-path"><code>{hostLabel(deleteHost.target)}</code><ChevronRight size={13}/><code>{deleteTarget.worktree?.cwd || deleteHost.cwd}</code></p>}
+      <p>这会删除开发机上的 Maestro 会话和消息记录。所有连接此服务的客户端将在同步时移除该会话，清除缓存的消息、截图和草稿。此操作无法撤销。</p>
+      <p>Codex 或 Antigravity 的原生历史和项目文件会保留。</p>
     </ConfirmDelete>}
     {modal === 'rename' && session && <Rename session={session} close={close}/>}
   </div>;

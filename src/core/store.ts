@@ -1,4 +1,4 @@
-import type { Agent, TurnState, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
+import type { Agent, DeletedSession, TurnState, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey } from './questions.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -197,7 +197,31 @@ export class Store {
   }
 
   deleteSession(id: string) {
-    this.transaction(() => this.removeSessionData(id));
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+      this.removeSessionData(id);
+    });
+  }
+
+  applyDeletedSessions(target: string, identity: string, removed: DeletedSession[]) {
+    const ids = new Set<string>();
+    const bound = this.db.prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?');
+    const unbound = this.db.prepare(`SELECT s.id FROM sessions s JOIN projects p ON p.id=s.projectId
+      LEFT JOIN session_trees t ON t.sessionId=s.id LEFT JOIN worktrees w ON w.id=t.tree
+      WHERE p.target=? AND COALESCE(w.cwd,p.cwd)=? AND s.agent=? AND (s.id=? OR s.nativeId=?)
+      AND NOT EXISTS(SELECT 1 FROM replicas r WHERE r.sessionId=s.id)`);
+    this.transaction(() => {
+      for (const item of removed) {
+        const replica = bound.get(identity,item.id);
+        if (replica) ids.add(String(replica.sessionId));
+        for (const row of unbound.all(target,item.cwd,item.agent,item.id,item.nativeId || null)) ids.add(String(row.id));
+      }
+      for (const id of ids) {
+        this.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+        this.removeSessionData(id);
+      }
+    });
+    return [...ids];
   }
 
   private removeSessionData(id: string, hide = true) {

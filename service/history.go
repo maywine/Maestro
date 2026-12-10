@@ -10,6 +10,16 @@ import (
 )
 
 func nativeSession(q queryer, p params) (string, error) {
+	if p.ID != "" {
+		var deleted bool
+		err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE id=? OR (agent=? AND cwd=? AND native=?))", p.ID, p.Agent, p.Project.Cwd, p.Native).Scan(&deleted)
+		if err != nil {
+			return "", err
+		}
+		if deleted {
+			return "", errDeletedSession
+		}
+	}
 	var id string
 	err := q.QueryRow("SELECT id FROM sessions WHERE agent=? AND native=?", p.Agent, p.Native).Scan(&id)
 	if err != nil {

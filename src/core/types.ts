@@ -239,6 +239,13 @@ export interface SendInput extends MessageInput {
   expectedTurn?: string;
 }
 
+export interface DeletedSession {
+  id: string;
+  agent: Agent;
+  cwd: string;
+  nativeId?: string;
+}
+
 export interface DirectorySession {
   id: string;
   agent: Agent;

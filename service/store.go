@@ -137,6 +137,15 @@ func load(q queryer, id string) (session, error) {
 	var data []byte
 	var s session
 	err := q.QueryRow("SELECT meta FROM sessions WHERE id=?", id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		var deleted bool
+		if lookupErr := q.QueryRow("SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE id=?)", id).Scan(&deleted); lookupErr != nil {
+			return s, lookupErr
+		}
+		if deleted {
+			return s, errDeletedSession
+		}
+	}
 	if err == nil {
 		err = json.Unmarshal(data, &s)
 		if s.Outcome == "goalNeedsResume" || (s.State == "idle" && s.Outcome == "goalActive") {
@@ -254,6 +263,9 @@ func (j *journal) sync(id string, after int64) (any, error) {
 		}
 		return rows.Err()
 	})
+	if errors.Is(err, errDeletedSession) {
+		return map[string]any{"missing": true, "deleted": true}, nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return map[string]any{"missing": true}, nil
 	}

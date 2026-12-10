@@ -89,7 +89,10 @@ export class Workspace extends EventEmitter {
     this.release = release;
     this.store = store;
     this.connect = connect;
-    this.directory = new SessionDirectory(store, project => this.remote(project), () => this.change(), (input, id) => this.openHistory(input, id));
+    this.directory = new SessionDirectory(store, project => this.remote(project), removed => {
+      if (removed) this.forgetSessions(removed);
+      this.change();
+    }, (input, id) => this.openHistory(input, id));
     this.timer = setInterval(() => this.refresh(), 500);
     this.timer.unref();
     this.refresh();
@@ -460,12 +463,23 @@ export class Workspace extends EventEmitter {
     }
   }
 
-  deleteSession(id: string) {
+  async deleteSession(id: string) {
     if (!this.store.hasSession(id)) return;
     this.checkSessionDeletion(id);
-    this.store.deleteSession(id);
-    this.forgetSessions([id]);
-    this.change();
+    const session = this.store.session(id);
+    const project = this.store.effectiveProject(id);
+    const replica = this.store.replica(id);
+    const { rpc } = await this.remote(project, replica?.service);
+    const result = await optionalHostRequest(rpc.request('deleteSession', {
+      id: replica?.remoteId || id, project, agent: session.agent, nativeId: replica ? undefined : session.nativeId,
+    }, 15000, 'reject'));
+    if (result !== true) throw new Error('请更新开发机上的 Maestro 服务后再删除会话。');
+    if (!this.closed && this.store.hasSession(id)) {
+      this.store.deleteSession(id);
+      this.forgetSessions([id]);
+      this.directory.invalidate(project.target);
+      this.change();
+    }
   }
 
   deleteProject(id: string) {
@@ -601,7 +615,7 @@ export class Workspace extends EventEmitter {
     const project = this.store.projectAt(projectId,treeId);
     agentName(agent);
     const { rpc, identity } = await this.remote(project);
-    const remoteId = await rpc.request('open', { project, agent, nativeId }, 100000);
+    const remoteId = await rpc.request('open', { project, agent, nativeId, id: expectedLocal }, 100000);
     if (this.closed || (expectedLocal && !this.store.hasSession(expectedLocal))) throw new Error('本机会话已关闭');
     const existing = this.store.db
       .prepare('SELECT sessionId FROM replicas WHERE service=? AND remoteId=?')
@@ -825,6 +839,12 @@ export class Workspace extends EventEmitter {
         const page = await rpc.request('sync', { id: replica.remoteId, after });
         if (this.closed || !this.store.replica(id)) return;
         if (page.missing) {
+          if (page.deleted) {
+            this.store.deleteSession(id);
+            this.forgetSessions([id]);
+            this.change();
+            return;
+          }
           if (replica.cursor || replica.meta !== '{}')
             throw new Error('远端会话记录缺失。请检查服务数据卷。');
           break;

@@ -13,11 +13,11 @@ export class SessionDirectory {
   private closed = false;
   private store: Store;
   private connect: (host: { target: string }) => Promise<HostConnection>;
-  private changed: () => void;
+  private changed: (removed?: string[]) => void;
   private openLegacy: (input: { projectId: string; agent: Agent; nativeId: string; title: string; treeId?: string }, localId: string) => Promise<unknown>;
   private legacyRetries = new Map<string, number>();
 
-  constructor(store: Store, connect: (host: { target: string }) => Promise<HostConnection>, changed: () => void, openLegacy: SessionDirectory['openLegacy']) {
+  constructor(store: Store, connect: (host: { target: string }) => Promise<HostConnection>, changed: (removed?: string[]) => void, openLegacy: SessionDirectory['openLegacy']) {
     this.store = store;
     this.connect = connect;
     this.changed = changed;
@@ -98,6 +98,10 @@ export class SessionDirectory {
       throw error;
     });
     if (!response || this.closed) return;
+    if (response.deleted?.length) {
+      const removed = this.store.applyDeletedSessions(target, identity, response.deleted);
+      if (removed.length) this.changed(removed);
+    }
     const legacy = this.store.db.prepare(`SELECT s.id,s.projectId,s.agent,s.nativeId,s.title,t.tree FROM sessions s
       JOIN projects p ON p.id=s.projectId LEFT JOIN session_trees t ON t.sessionId=s.id
       WHERE p.target=? AND s.nativeId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM replicas r WHERE r.sessionId=s.id)`).all(target);
@@ -110,8 +114,14 @@ export class SessionDirectory {
         await this.openLegacy({ projectId: String(row.projectId), agent: row.agent as Agent, nativeId: String(row.nativeId),
           title: String(row.title), treeId: row.tree ? String(row.tree) : undefined }, id);
         this.legacyRetries.delete(id);
-      } catch {
+      } catch (error) {
         if (this.closed) return;
+        if (error instanceof Error && 'remote' in error && error.remote && error.message === '此 Maestro 会话已从开发机删除' &&
+            this.store.hasSession(id) && !this.store.replica(id) && this.store.session(id).nativeId === row.nativeId) {
+          this.store.deleteSession(id);
+          this.legacyRetries.delete(id);
+          this.changed([id]);
+        }
       }
     }
     if (this.closed) return;

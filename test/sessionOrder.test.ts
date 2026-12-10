@@ -36,7 +36,7 @@ test('旧会话按升级前的顺序排列，移动只影响本项目并在重�
   assert.deepEqual(order(), ['c', 'a', 'b']);
   assert.throws(() => workspace.moveSession('b', 'd', 'before'), /同一项目/);
   assert.deepEqual(order('q'), ['d']);
-  workspace.deleteSession('a');
+  workspace.store.deleteSession('a');
   assert.throws(() => workspace.moveSession('b', 'a', 'after'), /目标会话/);
   workspace.moveSession('b', 'c', 'before');
   const added = workspace.createSession({ projectId: 'p', agent: 'codex' });

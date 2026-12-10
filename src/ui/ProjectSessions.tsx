@@ -77,7 +77,7 @@ export function ProjectSessions({ sessions, currentId, select, remove, add, hist
           title="上移会话" onClick={() => move(session.id, sessions[index - 1].id, 'before')}><ArrowUp size={15}/></button>
         <button className="icon move-session" disabled={index === sessions.length - 1} aria-label={'下移会话 · ' + session.title}
           title="下移会话" onClick={() => move(session.id, sessions[index + 1].id, 'after')}><ArrowDown size={15}/></button>
-      </> : <button className="icon delete-session" aria-label={'删除会话 · ' + session.title} title="删除会话"
+      </> : <button className="icon delete-session" aria-label={'从开发机删除会话 · ' + session.title} title="从开发机删除会话"
         onClick={() => remove(session.id)}><Trash2 size={15}/></button>}
     </div>)}
   </section>;

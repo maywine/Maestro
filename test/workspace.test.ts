@@ -689,22 +689,21 @@ test('agy 首次读取命令时发送消息，共用一个原生会话', async t
   assert.deepEqual(readdirSync(h.project.cwd).filter(f => f.startsWith('.maestro-fixture-agy-')), ['.maestro-fixture-agy-' + native + '.json']);
 });
 
-test('删除本机会话会清理关联数据并保留远端历史', async t => {
+test('从开发机删除会话后可以手动重新导入原生历史', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
   const kept = h.w.createSession({ projectId: h.id, agent: 'agy' });
   await h.w.send({ id, text: '异步选择', images: [png] });
   const running = await h.matches(id, (s, messages) => messages.some(m => m.questions?.length) && s);
-  assert.throws(() => h.w.deleteSession(id), /结束当前轮次/);
+  await assert.rejects(h.w.deleteSession(id), /结束当前轮次/);
   await h.w.stop(id);
   await h.matches(id, s => s.state === 'idle');
   const attachment = h.w.store.history(id).messages.find(m => m.images.length)?.images[0];
   assert.ok(attachment);
   const models = await h.w.refreshModels(id);
   h.w.selectModel({ id, model: models[0].id });
-  const oldHistory = h.w.store.history(id).messages.map(m => m.body);
-  h.w.deleteSession(id);
-  h.w.deleteSession(id);
+  await h.w.deleteSession(id);
+  await h.w.deleteSession(id);
   assert.throws(() => h.w.store.image(attachment.id), /图片不存在/);
   assert.deepEqual(h.w.index().sessions.map(s => s.id), [kept]);
   assert.deepEqual(h.w.store.db.prepare('PRAGMA foreign_key_check').all(), []);
@@ -716,14 +715,29 @@ test('删除本机会话会清理关联数据并保留远端历史', async t => 
   assert.ok(running.nativeId);
   const reopened = await h.w.openHistory({ projectId: h.id, agent: 'codex', nativeId: running.nativeId });
   assert.notEqual(reopened.id, id);
-  assert.deepEqual(h.w.store.history(reopened.id).messages.map(m => m.body), oldHistory);
+  assert.equal(h.w.store.session(reopened.id).nativeId, running.nativeId);
+  assert.notEqual(h.w.store.replica(reopened.id)?.remoteId,id);
+  assert.ok(h.w.store.history(reopened.id).messages.some(m => m.body === '异步选择'));
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const legacy = { id:randomUUID(), agent:'codex', project:h.project, nativeId:running.nativeId };
+  await assert.rejects(rpc.request('open',legacy),/已从开发机删除/);
+  await rpc.request('deleteSession',legacy);
+  const imported = await rpc.request('sync',{id:h.w.store.replica(reopened.id)!.remoteId,after:0});
+  assert.ok(!imported.missing && imported.session.nativeId===running.nativeId);
+  const { DatabaseSync } = await import('node:sqlite');
+  const journal = new DatabaseSync(join(h.project.cwd,'..','sessions.db'),{readOnly:true});
+  try {
+    for (const table of ['events','sessions','session_directory']) assert.equal(journal.prepare('SELECT 1 FROM '+table+' WHERE id=?').get(id), undefined);
+  } finally { journal.close(); }
 });
 
-test('离线删除隔离在途同步，保留未获回执的消息', async t => {
+test('删除需要开发机确认，断线和未获回执的消息都保留本机记录', async t => {
   const db = new Store(':memory:');
   const sync = Promise.withResolvers(), began = Promise.withResolvers<void>();
   const w = new Workspace(db, () => ({ request(method: string) {
     if (method === 'hello') return Promise.resolve('service');
+    if (method === 'deleteSession') throw Error('SSH 已断开');
     assert.equal(method, 'sync'); began.resolve(); return sync.promise;
   }, close() {} } as Connection));
   t.after(async () => { await w.shutdown(); db.close(); });
@@ -733,15 +747,13 @@ test('离线删除隔离在途同步，保留未获回执的消息', async t => 
   const work = w.update(id);
   await began.promise;
   db.db.prepare('INSERT INTO outbox VALUES(?,?,?)').run(id, 'send', '{}');
-  assert.throws(() => w.deleteSession(id), /操作回执/);
+  await assert.rejects(w.deleteSession(id), /操作回执/);
   assert.throws(() => w.deleteProject(projectId), /操作回执/);
   db.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
-  w.deleteSession(id);
+  await assert.rejects(w.deleteSession(id), /SSH 已断开/);
   sync.reject(Error('SSH 已断开'));
   await work;
-  assert.deepEqual(w.index().sessions, []);
-  assert.equal(w.offline.has(id), false);
-  assert.equal(w.nextSync.has(id), false);
+  assert.ok(db.hasSession(id));
 });
 
 test('删除项目只清除该项目的本机数据，可重新打开开发机上的历史', async t => {
@@ -951,7 +963,7 @@ test('工作树与项目历史隔离，清空、重新打开、删除本机会�
   const nativeId=h.w.store.session(id).nativeId!;
   await h.w.send({id,text:'/clear'});
   assert.equal(h.w.store.tree(id)?.id,operation);
-  h.w.deleteSession(id);
+  await h.w.deleteSession(id);
   assert.equal(readFileSync(join(tree.cwd,fileName),'utf8'),'local\n');
   assert.ok((await h.w.listHistory({projectId:h.id,agent:'codex',treeId:operation})).sessions.some(s=>s.nativeId===nativeId));
   const restored=await h.w.openHistory({projectId:h.id,agent:'codex',nativeId,treeId:operation});
@@ -1116,7 +1128,7 @@ test('交接使用同一工作树、独立原生 ID 和可恢复的草稿', asyn
   assert.equal(h.w.store.history(target).messages.length,0);
   const back = h.w.createHandoff(target,'复查结果');
   assert.equal(h.w.store.session(back).agent,'agy');
-  h.w.deleteSession(source);
+  await h.w.deleteSession(source);
   assert.equal(h.w.index().sessions.find(s=>s.id===target)?.handoff?.sourceId,null);
   assert.equal(h.w.handoffDraft(target),'请检查失败的断言');
 });
@@ -2135,9 +2147,8 @@ test('两个桌面连接同一开发机后共享空会话、改名和执行记�
   h.attach();
   assert.equal(h.w.index().sessions.filter(s => s.title === '两端看到的新名字').length, 1);
   await until(() => other.index().sessions.some(s => s.state === 'idle' && s.nativeId));
-  other.deleteSession(visible.id);
-  h.w.renameSession({ id: original, title: '仅在另一端移除' });
-  await until(() => h.w.store.db.prepare("SELECT registered FROM directory_sync WHERE sessionId=? AND rename=''").get(original));
+  await other.deleteSession(visible.id);
+  await until(() => !h.w.store.hasSession(original));
   assert.equal(other.index().sessions.length, 0);
 });
 
@@ -2234,4 +2245,39 @@ test('先升级的历史导入端保留原创建端补录名称的机会', async
   await publish({...second,rename:randomUUID(),title:'升级后手动改名'});
   const resolved = await publish({...second,owner:true,title:'旧名称'});
   assert.equal(resolved.sessions?.find(s=>s.id===second.id)?.title,'升级后手动改名');
+});
+
+test('开发机删除检查实时状态，离线副本和迟到的请求不能恢复已删除会话', async t => {
+  const h = await setup(t);
+  const rpc = h.connect();
+  t.after(() => rpc.close());
+  const id = h.w.createSession({projectId:h.id,agent:'codex',title:'同名'});
+  const kept = h.w.createSession({projectId:h.id,agent:'codex',title:'同名'});
+  const dirEntry = {id, agent:'codex', project:h.project, title:'旧缓存'};
+  const remove = () => rpc.request('deleteSession',dirEntry);
+  await h.w.send({id,text:'等待'});
+  const running = await h.matches(id,s => s.state==='running' && s.nativeTurn && s);
+  await assert.rejects(remove(),/结束当前轮次/);
+  await h.w.enqueue({id,text:'留在队列',expectedTurn:running.turn});
+  await h.w.stop(id);
+  await h.matches(id,s=>s.state==='idle' && s.queue?.length===1);
+  await assert.rejects(remove(),/队列/);
+  await h.w.withdraw(id,h.w.index().sessions.find(s=>s.id===id)!.queue![0].id);
+  await h.detach();
+  assert.equal(await remove(),true);
+  assert.equal(await remove(),true);
+  await h.stopService();
+  await h.start();
+  const fresh = h.connect();
+  t.after(()=>fresh.close());
+  const stale = await fresh.request('sessionDirectory',{directory:[{...dirEntry,rename:randomUUID()}]});
+  assert.ok(stale.deleted?.some(d=>d.id===id));
+  assert.ok(!stale.sessions?.some(s=>s.id===id));
+  await assert.rejects(fresh.request('send',{...dirEntry,operation:randomUUID(),message:{text:'迟到的操作'}}),/已从开发机删除/);
+  const snapshot = await fresh.request('sync',{id,after:0});
+  assert.ok(snapshot.missing && snapshot.deleted);
+  h.attach();
+  await until(()=>!h.w.store.hasSession(id));
+  assert.ok(h.w.store.hasSession(kept));
+  assert.ok(h.w.index().deletedDrafts.includes(id));
 });

@@ -24,7 +24,7 @@ func waitsForSteerReceipt(method string) bool {
 }
 
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
-	if p.Agent == "agy" && (method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
+	if p.Agent == "agy" && (method == "deleteSession" || method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
 		done := make(chan struct{})
 		for {
 			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
@@ -48,6 +48,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return serviceVersion, nil
 	case "hello":
 		return sv.j.identity, nil
+	case "deleteSession":
+		return true, sv.deleteSession(p)
 	case "sessionDirectory":
 		return sv.j.sessionDirectory(p)
 	case "sync":

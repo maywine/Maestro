@@ -2,6 +2,7 @@ import type {
   Agent,
   AgentProject,
   DirectorySession,
+  DeletedSession,
   AgentStatus,
   QuotaBucket,
   AgentRequest,
@@ -243,7 +244,8 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
-  sessionDirectory: { revision: number; sessions: DirectorySession[] | null };
+  sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[] };
+  deleteSession: boolean;
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
   routineList: Routine[];
@@ -262,7 +264,7 @@ export interface RpcResults {
   acknowledge: unknown;
   withdraw: unknown;
   resumeQueue: unknown;
-  sync: (SyncPage & { missing?: false }) | { missing: true };
+  sync: (SyncPage & { missing?: false }) | { missing: true; deleted?: boolean };
   probe: Probe;
   list: HistoryPage;
   open: string;
