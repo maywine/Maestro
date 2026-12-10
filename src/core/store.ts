@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
 
 type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
-type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; changes: string | null };
+type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null };
 export class Store {
   readonly db: DatabaseSync;
   private revision: number;
@@ -69,6 +69,8 @@ export class Store {
     this.transaction(() => {
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('message_questions') WHERE name='nativeTurn'").get())
         this.db.exec('ALTER TABLE message_questions ADD COLUMN nativeTurn TEXT');
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('message_questions') WHERE name='dismissed'").get())
+        this.db.exec('ALTER TABLE message_questions ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0');
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='sidebarPosition'").get()) {
         this.db.exec(`
           ALTER TABLE sessions ADD COLUMN sidebarPosition INTEGER NOT NULL DEFAULT 0;
@@ -118,7 +120,7 @@ export class Store {
 
   inbox(): InboxItem[] {
     if (this.pendingQuestions) return this.pendingQuestions;
-    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data FROM message_questions q JOIN messages m ON m.id=q.messageId ORDER BY m.id`).all();
+    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data FROM message_questions q JOIN messages m ON m.id=q.messageId WHERE q.dismissed=0 ORDER BY m.id`).all();
     if (!rows.length) return this.pendingQuestions = [];
     const answered = new Set<string>();
     for (const row of this.db.prepare("SELECT sessionId,body FROM messages WHERE kind='user' AND body LIKE '<send_user_message_question_reply>%'").all()) {
@@ -128,7 +130,7 @@ export class Store {
       const item = String(row.msgKey).match(/(?:^|\/)ai:([^/]+)$/u)?.[1];
       const qs: Question[] = JSON.parse(String(row.data));
       const pending = qs.find((_,i) => !answered.has(JSON.stringify([row.sessionId,questionItemKey(item,i)])));
-      return item && pending ? [{sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title}] : [];
+      return item && pending ? [{sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title, questionKey: String(row.msgKey)}] : [];
     });
   }
 
@@ -343,6 +345,17 @@ export class Store {
       DO UPDATE SET data=excluded.data,nativeTurn=COALESCE(excluded.nativeTurn,nativeTurn)`).run(messageId, JSON.stringify(questions), nativeTurn || null);
   }
 
+  dismissQuestion(sessionId: string, questionKey: string) {
+    return this.transaction(() => {
+      const row = this.db.prepare(`UPDATE message_questions SET dismissed=1 WHERE dismissed=0 AND messageId=(
+        SELECT id FROM messages WHERE sessionId=? AND msgKey=?) RETURNING messageId`).get(sessionId, questionKey);
+      if (!row) return false;
+      this.db.prepare('UPDATE messages SET revision=? WHERE id=?').run(++this.revision, row.messageId);
+      this.pendingQuestions = undefined;
+      return true;
+    });
+  }
+
   restoreQuestions(id: string, items: QuestionHistory[]) {
     return this.transaction(() => {
       let changed = false;
@@ -363,10 +376,10 @@ export class Store {
 
   history(id: string, after = 0) {
     this.session(id);
-    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
+    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,q.dismissed,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
       LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND revision>? ORDER BY id`).all(id, after) as unknown as MessageRow[];
     const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
-    const messages = rows.map(({msgKey, data, nativeTurn, changes, ...fields}): Message => {
+    const messages = rows.map(({msgKey, data, nativeTurn, dismissed, changes, ...fields}): Message => {
       const m: Message = { ...fields, images: images.all(fields.id) as unknown as SavedImage[] };
       if (changes) m.fileChanges = JSON.parse(changes);
       else if (m.kind === 'tool' && m.label.startsWith('修改文件')) {
@@ -391,6 +404,8 @@ export class Store {
       if (m.kind === 'assistant') m.itemId = msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
       if (data) {
         m.questions = JSON.parse(data);
+        m.questionKey = msgKey;
+        m.questionsClosed = !!dismissed;
         const imported = /^remote\/history\/([^/]+)\/ai:/.exec(msgKey);
         m.originNativeTurn = nativeTurn || imported?.[1];
       }

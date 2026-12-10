@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.1 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.1)
+
+- Mac 的「添加开发机」窗口新增「选择本机目录」。SSH 地址留空即可浏览本机目录并添加项目。
+- 后续对话已解决的 Codex 提问，可以在聊天卡片或「待处理」列表中点击「关闭提问」。原问题会保留在聊天记录中，关闭后不会发送回答，重启桌面端后也不会再次提醒。
+
 ## v0.5.0 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.0)
 
 - Apple 芯片 Mac 可以直接打开本机项目。选择「这台 Mac」和项目目录后，即可用本机已安装的 Codex 或 Antigravity 开始会话，无需配置 SSH 或 Docker。

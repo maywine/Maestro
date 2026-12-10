@@ -13,7 +13,7 @@ export function handoffText(session: Session, messages: Message[]) {
   const answered = new Set(
     messages.flatMap((m) => (m.kind === 'user' ? readAnswers(m.body).map((a) => a.questionItemId) : [])),
   );
-  const pending = messages.flatMap((m) =>
+  const pending = messages.filter(m => !m.questionsClosed).flatMap((m) =>
     (m.questions || []).filter((_, i) => !answered.has(questionItemKey(m.itemId, i))).map((q) => q.title),
   );
   pending.push(...session.requests.map((q) => [q.title, q.details].filter(Boolean).join(' · ')));

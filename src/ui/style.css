@@ -289,6 +289,10 @@ form input.mono,form select.mono { font-size:13px; }
 .history-item { width:100%; min-height:44px; justify-content:space-between; text-align:left; border-bottom:1px solid var(--line); }
 .history-item strong { overflow-wrap:anywhere; }
 .history-item:hover { background:var(--soft); }
+.inbox-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.inbox-row .history-item { flex:1 1 12rem; min-width:0; flex-wrap:wrap; }
+.inbox-row .history-item small { max-width:100%; overflow-wrap:anywhere; }
+.inbox-row .error-line { flex-basis:100%; }
 .history-item small { flex:none; }
 .terminal-check { display:flex; align-items:center; gap:8px; padding:8px 0; font-size:13px; }
 .project-form .fields:not(.two) > label + label { margin-top:14px; }

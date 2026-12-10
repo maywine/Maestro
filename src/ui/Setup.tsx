@@ -142,14 +142,14 @@ export function Onboarding({ hosts, manage, choose }: {hosts: string[]; manage: 
     {host !== localMac && <RouteDiagram connection={connection}/>}
     {host ? <form className="project-form" onSubmit={event => { event.preventDefault(); choose(host); }}>
       <label>开发机<select value={host} onChange={event => setSelection(event.target.value)}>
-        {targets.map(target => <option key={target}>{target}</option>)}
+        {targets.map(target => <option key={target} value={target}>{hostLabel(target)}</option>)}
         <option value="">连接新开发机…</option>
       </select></label>
       <footer className="form-actions">
         {host !== localMac && <button type="button" className="btn subtle" onClick={() => manage(host)}>开发机管理</button>}
         <button className="btn primary">选择项目目录 <ArrowRight/></button>
       </footer>
-    </form> : <AddHostForm cancel={targets.length ? () => setSelection(null) : undefined}
+    </form> : <AddHostForm chooseDirectory={choose} cancel={targets.length ? () => setSelection(null) : undefined}
       connected={target => { setSelection(target); manage(target); }}/>}
   </section></div>;
 }

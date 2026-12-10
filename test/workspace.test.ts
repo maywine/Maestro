@@ -962,6 +962,35 @@ test('工作树与项目历史隔离，清空、重新打开、删除本机会�
   assert.ok(git('worktree','list','--porcelain').toString().includes('worktree ' + tree.cwd));
 });
 
+test('关闭提问只更新对应卡片，重开工作区和补读选项后仍保持关闭', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId: h.id, agent: 'codex'});
+  const other = h.w.createSession({projectId: h.id, agent: 'codex'});
+  const key = 'remote/previous/ai:call_shared';
+  const questions = [{title: '是否继续？', options: ['继续', '结束']}];
+  for (const sid of [id, other]) {
+    const message = h.w.store.entry(sid, {key, kind: 'assistant'});
+    h.w.store.saveQuestions(message, questions);
+  }
+  const before = h.w.store.history(id);
+  assert.equal(h.w.index().inbox.length, 2);
+  h.w.dismissQuestion(id, key);
+  const change = h.w.store.history(id, before.revision);
+  assert.equal(change.messages.length, 1);
+  assert.equal(change.messages[0].questionsClosed, true);
+  assert.deepEqual(change.messages[0].questions, questions);
+  assert.deepEqual(h.w.index().inbox.map(i => i.sessionId), [other]);
+  h.w.dismissQuestion(id, key);
+  assert.deepEqual(h.w.store.history(id, change.revision).messages, []);
+  await h.detach();
+  h.attach();
+  h.w.store.restoreQuestions(id, [{itemId: 'call_shared', nativeTurn: 'previous', questions}]);
+  const history = h.w.store.history(id).messages;
+  assert.equal(history.length, 1);
+  assert.equal(history[0].questionsClosed, true);
+  assert.deepEqual(h.w.index().inbox.map(i => i.sessionId), [other]);
+});
+
 test('跨项目待处理列表区分技能、授权及异步回答，过期选择不能停止新任务',async t=>{
   const h=await setup(t);
   const second=h.w.addProject({...h.project,name:'另一个项目'});

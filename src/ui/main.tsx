@@ -12,6 +12,7 @@ import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx'
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
+import { CloseQuestion } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
 import { Chat } from './Chat.tsx';
 import { useWorkspaceSelection } from './useWorkspaceSelection.ts';
@@ -214,8 +215,11 @@ function App() {
     {modal==='hosts' && <Hosts hosts={index?.hosts || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
-      {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<button className="history-item" key={s.id+item.anchor} onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>
-        <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>;})}
+      {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<div className="inbox-row" key={s.id+item.anchor}>
+        <button className="history-item" onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>
+          <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>
+        {item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
+      </div>;})}
     </Dialog>}
     {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}

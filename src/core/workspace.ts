@@ -506,6 +506,10 @@ export class Workspace extends EventEmitter {
     return buckets;
   }
 
+  dismissQuestion(id: string, questionKey: string) {
+    if (this.store.dismissQuestion(id, questionKey)) this.change(id);
+  }
+
   async readQuestionChoices(id: string) {
     const s = this.store.session(id), replica = this.store.replica(id);
     if (s.agent !== 'codex' || !s.nativeId || !replica) return;

@@ -166,7 +166,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   const quoteSources = useMemo(() => new Map(messages.filter(m => ['assistant', 'tool', 'error'].includes(m.kind))
     .map(m => [messageReference(m), m])), [messages]);
   const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
-  const latestQuestion = messages.findLast(m => m.questions?.some((_, index) =>
+  const latestQuestion = messages.findLast(m => !m.questionsClosed && m.questions?.some((_, index) =>
     !previousAnswers.has(questionItemKey(m.itemId, index))));
   const missingChoices = agent === 'codex' && messages.some(m => m.kind === 'assistant' && ((m.itemId?.startsWith('call_') && !m.questions) || (m.questions?.length && !m.originNativeTurn)));
   useEffect(() => {

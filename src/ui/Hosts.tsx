@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { FolderOpen, Plus } from 'lucide-react';
 import { hostLabel, localMac } from '../core/types.ts';
 import type { SessionState } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
@@ -220,7 +220,7 @@ export function Hosts({
 
   return (
     <Dialog wide title={adding ? '添加开发机' : '开发机管理'} close={close}>
-      {adding ? <AddHostForm cancel={cancelAdd} connected={showConnected}/> : (
+      {adding ? <AddHostForm cancel={cancelAdd} connected={showConnected} chooseDirectory={addProject}/> : (
         <>
           <div className="host-picker">
             <label>
@@ -240,7 +240,11 @@ export function Hosts({
   );
 }
 
-export function AddHostForm({ cancel, connected }: { cancel?: () => void; connected: (host: string) => void }) {
+export function AddHostForm({ cancel, connected, chooseDirectory }: {
+  cancel?: () => void;
+  connected: (host: string) => void;
+  chooseDirectory: (host: string) => void;
+}) {
   const [type, setType] = useState('ssh'),
     [address, setAddress] = useState('');
   const [login, setLogin] = useState('');
@@ -329,6 +333,9 @@ export function AddHostForm({ cancel, connected }: { cancel?: () => void; connec
         </datalist>
         <ErrorLine>{error}</ErrorLine>
         <footer className="form-actions end">
+          {api.supportsLocalMac && <button type="button" className="btn" onClick={() => chooseDirectory(localMac)}>
+            <FolderOpen aria-hidden="true"/>选择本机目录
+          </button>}
           {cancel && <button type="button" className="btn" onClick={cancel}>取消</button>}
           <button className="btn primary" disabled={busy}>
             {busy ? '正在连接…' : '连接开发机'}

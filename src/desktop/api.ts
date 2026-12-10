@@ -7,7 +7,7 @@ export const workspaceMethods = [
   'pullRequest', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',
   'index', 'editProject', 'deleteProject', 'openHistory', 'listHistory', 'readCodexStatus', 'readAgyStatus', 'agyQuota', 'readQuestionChoices',
-  'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',
+  'dismissQuestion', 'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',
   'listDirectories', 'addProject', 'probe', 'createSession', 'renameSession', 'deleteSession', 'moveSession',
   'clearedDrafts', 'send', 'stop', 'answer',
 ] as const satisfies readonly (keyof Workspace)[];

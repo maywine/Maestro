@@ -128,6 +128,7 @@ export interface InboxItem {
   sessionId: string;
   anchor: string;
   title: string;
+  questionKey?: string;
 }
 export interface HostActivity {
   id: string;
@@ -213,6 +214,8 @@ export interface Message {
   images: SavedImage[];
   itemId?: string;
   questions?: Question[];
+  questionKey?: string;
+  questionsClosed?: boolean;
   fileChanges?: FileChange[];
   originTurn?: string;
   originNativeTurn?: string;
