@@ -62,6 +62,8 @@ function HostDetails({
   }
   const agent = status?.service?.agent;
   const probe = status?.service?.probe;
+  const local = target === localMac;
+  const current = local && !!status?.service && status.desktop === status.service.version;
   return (
     <section className="host-detail">
       {status ? (
@@ -97,6 +99,7 @@ function HostDetails({
           {status.service?.basicDiagnostics && (
             <p className="field-note">已连接旧版服务。选择「全部空闲后升级」后，可查看 Codex 和 agy 的路径与版本。</p>
           )}
+          {local && <p className="field-note">{current ? '本机服务已是当前版本。' : '本机服务随桌面端提供。升级会等待本机会话和队列空闲，可以关闭此窗口。'}</p>}
           <ErrorLine>{status.error}</ErrorLine>
           <ErrorLine>{status.service?.diagnosticError}</ErrorLine>
           {target !== localMac && <><h3>受升级影响的会话</h3>
@@ -169,17 +172,17 @@ function HostDetails({
             启动已有服务
           </button>
         )}
-        {target !== localMac && <button
+        <button
           className={status?.login && !status.service ? 'btn primary' : 'btn'}
           disabled={
-            !status?.login ||
+            !status?.login || current ||
             busy ||
             ['building', 'preparing', 'waiting', 'installing'].includes(status.update?.phase || '')
           }
           onClick={install}
         >
-          {busy ? '正在准备镜像…' : status?.service ? '全部空闲后升级' : '安装服务'}
-        </button>}
+          {busy ? (local ? '正在安排升级…' : '正在准备镜像…') : status?.service ? '全部空闲后升级' : local ? '启动本机服务' : '安装服务'}
+        </button>
         <button className={status?.service ? 'btn primary' : 'btn'} onClick={addProject}>
           选择项目目录
         </button>

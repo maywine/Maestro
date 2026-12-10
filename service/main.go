@@ -136,6 +136,37 @@ func (sv *server) serve(c net.Conn) {
 	}
 }
 
+var localUpgradeCommand func(string, string) error
+
+func dialService(socket string, startLocal bool) (*net.UnixConn, error) {
+	addr := &net.UnixAddr{Name: socket, Net: "unix"}
+	conn, err := net.DialUnix("unix", nil, addr)
+	if startLocal && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+		helper, lookupErr := os.Executable()
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		cmd := exec.Command(helper, "serve")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		go cmd.Wait()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			conn, err = net.DialUnix("unix", nil, addr)
+			if err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("本机服务启动失败: %w", err)
+		}
+	}
+	return conn, err
+}
+
 func run() error {
 	if len(os.Args) == 4 && os.Args[1] == "resume-agy" {
 		return resumeAgy(os.Args[2], os.Args[3])
@@ -151,33 +182,12 @@ func run() error {
 		}
 		dir = filepath.Join(home, ".local", "state", "maestro")
 	}
+	if len(os.Args) == 3 && os.Args[1] == "local-upgrade" && localUpgradeCommand != nil {
+		return localUpgradeCommand(dir, os.Args[2])
+	}
 	socket := filepath.Join(dir, "service.sock")
 	if len(os.Args) == 2 && (os.Args[1] == "bridge" || os.Args[1] == "local-bridge") {
-		addr := &net.UnixAddr{Name: socket, Net: "unix"}
-		conn, err := net.DialUnix("unix", nil, addr)
-		if os.Args[1] == "local-bridge" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
-			helper, lookupErr := os.Executable()
-			if lookupErr != nil {
-				return lookupErr
-			}
-			cmd := exec.Command(helper, "serve")
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			go cmd.Wait()
-			deadline := time.Now().Add(10 * time.Second)
-			for time.Now().Before(deadline) {
-				conn, err = net.DialUnix("unix", nil, addr)
-				if err == nil {
-					break
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			if err != nil {
-				return fmt.Errorf("本机服务启动失败: %w", err)
-			}
-		}
+		conn, err := dialService(socket, os.Args[1] == "local-bridge")
 		if err != nil {
 			return fmt.Errorf("无法连接 Maestro 服务: %w", err)
 		}

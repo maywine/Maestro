@@ -1,7 +1,7 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",

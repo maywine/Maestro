@@ -202,6 +202,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
   },[focus,messages,session.requests]);
   const [stopTurn, setStopTurn] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null), files = useRef<HTMLInputElement>(null);
+  const feedContent = useRef<HTMLDivElement>(null);
+  const lastPinnedTop = useRef(0);
   const pausedForQuestion = useRef(false);
   const locked = useRef(false), reading = useRef(false), mounted = useRef(true);
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
@@ -243,13 +245,22 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     if (!focus) input.current?.focus();
     return () => { mounted.current = false; };
   }, []);
+  function scrollToBottom() {
+    const feed = scroll.current;
+    if (!feed) return;
+    feed.scrollTop = feed.scrollHeight;
+    lastPinnedTop.current = feed.scrollTop;
+  }
   useLayoutEffect(() => {
-    if (document.activeElement?.closest('.async-questions')) {
-      pauseQuestionFollow();
-    } else if (!pausedForQuestion.current && stick.current && scroll.current) {
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-    }
-  }, [messages, state]);
+    const follow = () => {
+      if (stick.current && !pausedForQuestion.current) scrollToBottom();
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(scroll.current!);
+    observer.observe(feedContent.current!);
+    return () => observer.disconnect();
+  }, []);
   function pauseQuestionFollow() {
     pausedForQuestion.current = true;
     stick.current = false;
@@ -259,7 +270,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     input.current?.focus({ preventScroll: true });
     pausedForQuestion.current = false;
     stick.current = true;
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    scrollToBottom();
     setNearBottom(true);
   }
   function jumpToQuote(reference: string) {
@@ -289,8 +300,12 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     if (pausedForQuestion.current) return;
     const el = scroll.current;
     if (!el) return;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    setNearBottom(stick.current);
+    const bottom = el.scrollHeight - el.clientHeight;
+    const reference = stick.current ? Math.min(lastPinnedTop.current, bottom) : bottom;
+    const near = reference - el.scrollTop < 80;
+    if (near && !stick.current) lastPinnedTop.current = bottom;
+    stick.current = near;
+    setNearBottom(near);
   }
   async function addFiles(list: File[] | FileList | null) {
     if (!savedDraft || reading.current) return;
@@ -409,8 +424,8 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
       </div>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
-    <div className="feed" data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
-      <div className="feed-content">
+    <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
+      <div className="feed-content" ref={feedContent}>
         {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
         {!messages.length && !active && !historyError && <div className="empty-chat">
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>

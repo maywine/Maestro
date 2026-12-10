@@ -4,7 +4,7 @@ import { app, BrowserWindow, ipcMain, Menu, Notification, nativeTheme, shell, se
 import { fileURLToPath } from 'node:url';
 import { localMac } from '../core/types.ts';
 import { connectService } from '../core/transport.ts';
-import { connectMacService } from './macService.ts';
+import { macService } from './macService.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from '../core/store.ts';
@@ -90,11 +90,12 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.themeSource = 'dark';
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(appIcon);
     store = new Store(join(app.getPath('userData'), 'maestro.sqlite'));
-    const macService = app.isPackaged ? join(process.resourcesPath, 'mac-service') : fileURLToPath(new URL('./mac-service/', page));
-    workspace = new Workspace(store, project => project.target === localMac && process.platform === 'darwin'
-      ? connectMacService(macService, join(app.getPath('userData'), 'local-service'), process.execPath)
+    const resources = app.isPackaged ? join(process.resourcesPath, 'mac-service') : fileURLToPath(new URL('./mac-service/', page));
+    const local = process.platform === 'darwin' ? macService(resources, join(app.getPath('userData'), 'local-service'), process.execPath) : undefined;
+    workspace = new Workspace(store, project => project.target === localMac && local
+      ? local.connect()
       : connectService(project), {
-      version: app.getVersion(),
+      local, version: app.getVersion(),
       archive: fileURLToPath(new URL('./maestro-service.tar.gz', page)),
       inspector: fileURLToPath(new URL('./maintenance.py', page)),
     });

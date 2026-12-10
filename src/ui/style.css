@@ -177,7 +177,7 @@ form input.mono,form select.mono { font-size:13px; }
 .state.running,.state.connecting { background:var(--good-bg); color:var(--good); }
 .state.waiting { background:var(--warn-bg); color:var(--warn); }
 .feed { flex:1; min-height:0; overflow-y:auto; scrollbar-gutter:stable; }
-.feed[data-reading-question] { overflow-anchor:none; }
+.feed[data-following],.feed[data-reading-question] { overflow-anchor:none; }
 .feed-content,.compose-area { width:100%; max-width:880px; padding:24px clamp(16px,4vw,54px); margin:0 auto; }
 .feed-content { min-height:100%; display:flex; flex-direction:column; gap:19px; }
 .empty-chat { margin:auto; padding:25px 0; text-align:center; }

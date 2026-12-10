@@ -129,7 +129,7 @@ export class Workspace extends EventEmitter {
     const host = sshTarget(target);
     const project = projectInput({ name: '开发机', target: host, cwd: '/' });
     const [login, maintenance, service] = await Promise.allSettled([
-      hostExec(host,'id -un'), host === localMac ? Promise.resolve({sessions: [], update: undefined}) : this.release ? maintenanceStatus(host,this.release) : Promise.reject(new Error('缺少安装包。')),
+      hostExec(host,'id -un'), maintenanceStatus(host,this.release),
       this.remote(project).then(({rpc}) => readHostService(rpc, project))
     ]);
     const sessions = maintenance.status === 'fulfilled' ? maintenance.value.sessions.map(item => {
@@ -173,7 +173,6 @@ export class Workspace extends EventEmitter {
 
   async installHost(target: string) {
     const host = sshTarget(target);
-    if (host === localMac) throw new Error('本机服务随客户端提供。');
     if (!this.release) throw new Error('桌面端缺少服务安装包。');
     await scheduleUpdate(host,this.release);
   }

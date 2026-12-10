@@ -2,19 +2,21 @@ import { createHash } from 'node:crypto';
 import { serviceImage } from './serviceImage.ts';
 import { readFile } from 'node:fs/promises';
 import { hostExec } from './transport.ts';
+import { localMac } from './types.ts';
 import type { HostActivity } from './types.ts';
 
+export interface ServiceUpdate { phase?: string; version?: string; detail?: string }
 export interface Release {
+  local?: { status(): Promise<ServiceUpdate>; schedule(): Promise<void> };
   version: string;
   archive: string;
   inspector: string;
 }
-export async function maintenanceStatus(target: string, release: Release) {
+export async function maintenanceStatus(target: string, release?: Release): Promise<{update: ServiceUpdate; sessions: HostActivity[]}> {
+  if (target === localMac) return {sessions: [], update: await release?.local?.status() ?? {}};
+  if (!release) throw new Error('缺少安装包。');
   const data = await hostExec(target, 'exec python3 - inspect', await readFile(release.inspector));
-  return JSON.parse(data) as {
-    update: { phase?: string; version?: string; detail?: string };
-    sessions: HostActivity[];
-  };
+  return JSON.parse(data);
 }
 async function prepareHostImage(target: string, release: Release) {
   const platform = (
@@ -66,6 +68,10 @@ async function prepareHostImage(target: string, release: Release) {
 }
 
 export async function scheduleUpdate(target: string, release: Release) {
+  if (target === localMac) {
+    if (!release.local) throw new Error('桌面端缺少本机服务。');
+    return release.local.schedule();
+  }
   const archive = await readFile(release.archive);
   const imageId = await prepareHostImage(target, release);
   const checksum = createHash('sha256').update(archive).digest('hex');

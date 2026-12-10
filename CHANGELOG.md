@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.2 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.2)
+
+- 更新 Mac 桌面端后，可在「开发机管理」中选择「这台 Mac」，点击「全部空闲后升级」。即使退出桌面端，本机服务也会等待会话结束、队列清空，再切换到新版本。
+- 修复点击「最新消息」后聊天停止自动滚动的问题。展开工具输出、加载图片或调整窗口大小时，聊天会继续跟随新消息。手动上翻或填写提问时会保留阅读位置。
+
 ## v0.5.1 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.1)
 
 - Mac 的「添加开发机」窗口新增「选择本机目录」。SSH 地址留空即可浏览本机目录并添加项目。
