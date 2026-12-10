@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.5.3 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.3)
+
+- Codex 多题卡片现在显示题号和填写进度。漏答时，点击「填写第 N 题」即可跳到首个未答问题，已填写的自定义回答会保留。补齐后即可一起提交。
+
 ## v0.5.2 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.2)
 
 - 更新 Mac 桌面端后，可在「开发机管理」中选择「这台 Mac」，点击「全部空闲后升级」。即使退出桌面端，本机服务也会等待会话结束、队列清空，再切换到新版本。

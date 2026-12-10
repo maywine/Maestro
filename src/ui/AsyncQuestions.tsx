@@ -33,15 +33,20 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
   const [busy, setBusy] = useState(false), [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState(''), [confirmTurn, setConfirmTurn] = useState<{turn: string; nativeTurn: string} | null>(null);
   const locked = useRef(false);
+  const firstMissingGroup = useRef<HTMLFieldSetElement>(null);
   const values: Record<string, AnswerField> = JSON.parse(draft?.text || '{}');
   const rows = (item.questions || []).map((q, i) => {
     const key = questionItemKey(item.itemId, i);
     const field = values[key] || {};
-    return { ...q, key, field, previous: previous.get(key), answer: field.mode === 'option' ? field.option : field.text };
+    return { ...q, key, number: i + 1, field, previous: previous.get(key), answer: field.mode === 'option' ? field.option : field.text };
   });
   const pending = item.questionsClosed ? [] : rows.filter(q => q.previous == null);
+  const missing = pending.filter(q => !q.answer?.trim());
+  const firstMissing = missing[0];
+  const showProgress = rows.length > 1 && !!draft && pending.length > 0 && !submitted;
+  const progressId = 'question-progress-' + item.id;
   const sameTurn = !!session.nativeTurn && item.originNativeTurn === session.nativeTurn;
-  const ready = !!draft && !disabled && !busy && !submitted && pending.length > 0 && pending.every(q => q.answer?.trim());
+  const ready = !!draft && !disabled && !busy && !submitted && pending.length > 0 && !firstMissing;
   function edit(key: string, fields: AnswerField) {
     change(old => {
       const data: Record<string, AnswerField> = JSON.parse(old.text || '{}');
@@ -72,8 +77,8 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
     else setConfirmTurn({turn, nativeTurn});
   }
   return <><form id={'question-' + item.id} tabIndex={-1} aria-label="Codex 提问" className="async-questions" onSubmit={submit} onFocusCapture={pauseFollow}>
-    {rows.map(q => <fieldset key={q.key} disabled={!draft || busy || submitted || q.previous != null}>
-      <legend>{q.title}</legend>
+    {rows.map(q => <fieldset key={q.key} ref={q === firstMissing ? firstMissingGroup : undefined} disabled={!draft || busy || submitted || q.previous != null}>
+      <legend>{rows.length > 1 && `第 ${q.number} 题 · `}{q.title}</legend>
       {q.previous != null ? <p>已回答 · {q.previous}</p> : item.questionsClosed ? <p>已关闭</p> : <>
         {q.options?.map((option, i) => <label className="async-option" key={i}>
           <input type="radio" name={q.key} checked={q.field.mode === 'option' && q.field.option === option}
@@ -89,8 +94,15 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
     </fieldset>)}
     <ErrorLine>{error || draftError}</ErrorLine>
     {draftError && <button type="button" className="btn small" onClick={retry}>重试草稿</button>}
+    {showProgress && <p id={progressId} className="field-note" role="status">
+      已填写 {rows.length - missing.length} / {rows.length} 题{firstMissing ? '，全部填完后可提交。' : '。'}
+    </p>}
     {!!pending.length && <div className="options">
-      <button className="btn small primary" disabled={!ready}>
+      {showProgress && firstMissing && <button type="button" className="btn small" disabled={busy} onClick={() => {
+        const selector = firstMissing.field.mode === 'custom' ? 'input:not([type=radio])' : 'input';
+        firstMissingGroup.current?.querySelector<HTMLInputElement>(selector)?.focus();
+      }}>填写第 {firstMissing.number} 题</button>}
+      <button className="btn small primary" disabled={!ready} aria-describedby={showProgress ? progressId : undefined}>
         {submitted ? '已提交' : !active ? '以回答开始新一轮' : sameTurn ? '提交回答' : '选择如何回答'}</button>
       {item.questionKey && <CloseQuestion sessionId={session.id} questionKey={item.questionKey} disabled={busy} onClosing={setBusy}/>}
     </div>}
