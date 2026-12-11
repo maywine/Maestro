@@ -5,7 +5,7 @@ import type { RequestTarget } from '../desktop/api.ts';
 import { hostLabel } from '../core/types.ts';
 import type { Session } from '../core/types.ts';
 import type { ReactNode } from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
 import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx';
@@ -79,7 +79,11 @@ function App() {
   const { projects, sessions, project, projectSessions, session, select: choose, waiting } = useWorkspaceSelection(index);
   const [modal, setModal] = useState('');
   const [target,setTarget] = useState('');
-  const [focus,setFocus] = useState<{id:string;anchor:string; token:number}>();
+  const [focus, setFocus] = useState<RequestTarget>();
+  const [requestNavigation, setRequestNavigation] = useState(0);
+  const clearFocus = useCallback((target: RequestTarget) => {
+    setFocus(current => current === target ? undefined : current);
+  }, []);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleteTarget = sessions.find(s => s.id === deleteId);
   const deleteHost = projects.find(p => p.id === deleteTarget?.projectId);
@@ -129,7 +133,13 @@ function App() {
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
     if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   }
-  function select(projectId: string, sessionId?: string | null) {
+  function select(projectId: string, sessionId?: string | null, anchor?: string) {
+    if (sessionId && anchor) {
+      setFocus({projectId, sessionId, anchor});
+      setRequestNavigation(n => n + 1);
+    } else {
+      setFocus(undefined);
+    }
     choose(projectId, sessionId);
     if (narrow) setSidebar(false);
   }
@@ -138,8 +148,7 @@ function App() {
     setModal('');
     setDeleteId(null);
     setDeleteProjectId(null);
-    select(target.projectId,target.sessionId);
-    setFocus({id:target.sessionId,anchor:target.anchor,token:Date.now()});
+    select(target.projectId, target.sessionId, target.anchor);
   };
   useEffect(() => api.onOpenRequest(target => openRequest.current(target)), []);
   function addProject() {
@@ -206,7 +215,7 @@ function App() {
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
       {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding hosts={index.hosts} manage={manageHost} choose={chooseHostDirectory}/> :
-        session ? <Chat key={JSON.stringify([session.id, session.contextStart, focus?.id === session.id ? focus.token : null])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.id===session.id?focus:undefined} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
+        session ? <Chat key={JSON.stringify([session.id, session.contextStart, requestNavigation])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.sessionId === session.id ? focus : undefined} clearFocus={clearFocus} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
           <div className="remote-path"><Server size={16}/><code>{hostLabel(project.target)}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
@@ -217,7 +226,7 @@ function App() {
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<div className="inbox-row" key={s.id+item.anchor}>
-        <button className="history-item" onClick={()=>{select(p.id,s.id);setFocus({id:s.id,anchor:item.anchor,token:Date.now()});close();}}>
+        <button className="history-item" onClick={()=>{select(p.id,s.id,item.anchor);close();}}>
           <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>
         {item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
       </div>;})}

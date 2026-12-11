@@ -1,4 +1,5 @@
 import type { ReactNode, ClipboardEvent } from 'react';
+import type { RequestTarget } from '../desktop/api.ts';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
 import type { DraftImage } from './sessionDraft.ts';
@@ -157,8 +158,8 @@ async function readImage(file: File): Promise<DraftImage> {
   return { key: crypto.randomUUID(), name: file.name || '粘贴的图片', mime: file.type, data: src.split(',')[1], size: file.size };
 }
 
-export function Chat({ session, project, rename, compact, openSession, focus }: {
-  focus?: {anchor:string;token:number};
+export function Chat({ session, project, rename, compact, openSession, focus, clearFocus }: {
+  focus?: RequestTarget; clearFocus: (target: RequestTarget) => void;
   session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string) => void;
 }) {
   const { id, agent, state } = session;
@@ -194,12 +195,15 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     moreActions.current?.focus();
     action();
   }
-  const focused = useRef(0);
-  useEffect(()=>{
-    if (!focus || focus.token===focused.current) return;
-    const el=document.getElementById(focus.anchor);
-    if(el){pauseQuestionFollow();el.scrollIntoView({block:'center'});el.focus({preventScroll:true});focused.current=focus.token;}
-  },[focus,messages,session.requests]);
+  useEffect(() => {
+    if (!focus) return;
+    const el = document.getElementById(focus.anchor);
+    if (!el) return;
+    pauseQuestionFollow();
+    el.scrollIntoView({block: 'center'});
+    el.focus({preventScroll: true});
+    clearFocus(focus);
+  }, [focus, messages, session.requests, clearFocus]);
   const [stopTurn, setStopTurn] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null), files = useRef<HTMLInputElement>(null);
   const feedContent = useRef<HTMLDivElement>(null);
@@ -267,6 +271,7 @@ export function Chat({ session, project, rename, compact, openSession, focus }: 
     setNearBottom(false);
   }
   function jumpLatest() {
+    if (focus) clearFocus(focus);
     input.current?.focus({ preventScroll: true });
     pausedForQuestion.current = false;
     stick.current = true;

@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.5.6 · 2026-12-11 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.6)
+
+- 修复切回会话时再次跳到旧提问的问题。从「待处理」或桌面通知打开提问后，点击「最新消息」，切走再回来会停在最新消息处。再次点击通知仍可定位到指定提问。
+
 ## v0.5.5 · 2026-12-10 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.5)
 
 - 在侧栏确认「从开发机删除会话」后，开发机会删除这条 Maestro 会话及其消息记录。连接同一服务的其他客户端会在同步时移除会话并清理本地副本。离线客户端会在下次连接时处理。
