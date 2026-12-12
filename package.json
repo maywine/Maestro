@@ -1,7 +1,7 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
+    "@types/hast": "^3.0.5",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -32,7 +33,8 @@
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "unist-util-visit": "^5.2.0"
   },
   "build": {
     "appId": "dev.maestro.workspace",

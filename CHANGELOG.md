@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.5.7 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.7)
+
+- 聊天回复中的文件引用现在会在标题旁显示目标路径，可以直接选中复制。长路径会自动换行，文件名中的空格和引用中的行号都会保留。更新桌面端后，历史回复也会显示路径。
+
 ## v0.5.6 · 2026-12-11 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.6)
 
 - 修复切回会话时再次跳到旧提问的问题。从「待处理」或桌面通知打开提问后，点击「最新消息」，切走再回来会停在最新消息处。再次点击通知仍可定位到指定提问。

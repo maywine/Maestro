@@ -200,6 +200,7 @@ form input.mono,form select.mono { font-size:13px; }
 .answer pre,.tool-entry pre,.agent-question pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:11px 13px; background:var(--soft); border-radius:6px; font:12.5px/1.6 var(--mono); }
 .answer pre { white-space:pre; overflow:auto; }
 .answer :not(pre)>code { font-size:.88em; padding:2px 4px; border-radius:4px; background:var(--soft); }
+.answer .file-path { white-space:break-spaces; }
 .answer a { color:var(--accent); } .answer table { display:block; overflow:auto; border-collapse:collapse; }
 .answer th,.answer td { border:1px solid var(--line); padding:4px 10px; } .answer blockquote { border-left:3px solid var(--line); padding-left:12px; color:var(--muted); }
 .tool-entry { border:1px solid var(--line); border-radius:7px; font-size:12px; color:var(--muted); }

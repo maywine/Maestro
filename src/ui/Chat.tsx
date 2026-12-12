@@ -20,6 +20,7 @@ import Markdown from 'react-markdown';
 import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
 import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
+import { replyFilePaths } from './replyFilePaths.ts';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
@@ -85,7 +86,7 @@ const Message = memo(function Message({ m, agent, attach, links, children }: {
     <div className={user ? 'bubble' : 'answer'}>
       {m.images?.length > 0 && <div className="image-row">{m.images.map(i => <SavedImage key={i.id} image={i}/>)}</div>}
       {user ? m.body && <div className="plain">{answers.length ? answers.map(a => a.question + '\n' + a.answer).join('\n\n') : m.body}</div> :
-        hasReply && <div ref={body}><Markdown remarkPlugins={[remarkGfm]} components={markdownParts} skipHtml>{m.body}</Markdown></div>}
+        hasReply && <div ref={body}><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[replyFilePaths]} components={markdownParts} skipHtml>{m.body}</Markdown></div>}
       {links}
       {children}
     </div>
