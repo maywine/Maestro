@@ -46,6 +46,10 @@ function finish(stopped = false) {
   let body = (resumed ? '续聊' : '首轮') + '完成';
   if (text === '延迟' || text === '离线审批') body = 'B';
   if (text === 'pwd') body = cwd;
+  if (text.startsWith('读取测试附件\n附件（开发机路径）\n')) {
+    const attachment = text.split('\n')[2];
+    if (attachment.startsWith(join(cwd, '.maestro-uploads') + '/')) body = '附件大小 ' + readFileSync(attachment).length;
+  }
   if (text.startsWith('记住 ')) body = history.value = text.slice(3);
   if (text === '取回') body = history.value ?? '';
   const t = history.turns.at(-1)!;

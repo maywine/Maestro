@@ -12,7 +12,9 @@ export const workspaceMethods = [
   'clearedDrafts', 'send', 'stop', 'answer',
 ] as const satisfies readonly (keyof Workspace)[];
 
-type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'image'>;
+type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'image'> & {
+  uploadFiles(id: string): ReturnType<Workspace['uploadFiles']>;
+};
 export type Requests = {
   [K in keyof Handlers]: (...args: Parameters<Handlers[K]>) => Promise<Awaited<ReturnType<Handlers[K]>>>
 };

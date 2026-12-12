@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.5.8 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.8)
+
+- 聊天输入框新增「上传文件」。可以多选本机文件，直接发送给 Codex 或 Antigravity，也可以先在草稿中补充要求。文件保存在开发机当前项目或工作树的 `.maestro-uploads` 目录，同名文件会分别保存。
+- 上传中断时会清理未传完的文件。批量上传时，成功的文件会保留在草稿中，可以单独重试失败的文件。
+- 修复查询开发机状态时偶发的 `EPIPE` 错误。
+
 ## v0.5.7 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.7)
 
 - 聊天回复中的文件引用现在会在标题旁显示目标路径，可以直接选中复制。长路径会自动换行，文件名中的空格和引用中的行号都会保留。更新桌面端后，历史回复也会显示路径。

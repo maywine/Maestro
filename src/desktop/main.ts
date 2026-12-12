@@ -1,8 +1,8 @@
 import type { Requests, RequestTarget } from './api.ts';
 import { workspaceMethods } from './api.ts';
-import { app, BrowserWindow, ipcMain, Menu, Notification, nativeTheme, shell, session as electronSession } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, shell, session as electronSession } from 'electron';
 import { fileURLToPath } from 'node:url';
-import { localMac } from '../core/types.ts';
+import { hostLabel, localMac } from '../core/types.ts';
 import { connectService } from '../core/transport.ts';
 import { macService } from './macService.ts';
 import { existsSync } from 'node:fs';
@@ -122,6 +122,15 @@ if (!app.requestSingleInstanceLock()) {
       handle(name, (...args) => Reflect.apply(workspace![name], workspace, args));
     }
     handle('history', (...args) => store.history(...args));
+    handle('uploadFiles', async id => {
+      const project = store.effectiveProject(id);
+      const selection = await dialog.showOpenDialog(win!, {
+        title: '上传文件到 ' + hostLabel(project.target) + ' · ' + project.cwd,
+        buttonLabel: '上传文件', properties: ['openFile', 'multiSelections'],
+      });
+      if (selection.canceled) return { paths: [], errors: [] };
+      return workspace!.uploadFiles(id, selection.filePaths);
+    });
     handle('image', id => store.image(id));
     workspace.on('change', ({ index, sessionId }) => {
       indexChanged ||= !!index;

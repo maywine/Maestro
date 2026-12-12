@@ -5,7 +5,7 @@ import type { Connection } from '../src/core/rpc.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -149,6 +149,71 @@ for (const agent of ['codex', 'agy'] as const) {
     );
   });
 }
+
+test('上传文件保留二进制内容、同名文件及部分成功的结果，两个 Agent 可读取开发机路径', async t => {
+  const h = await setup(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = dir + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  const local = mkdtempSync(join(dir, 'upload-'));
+  const name = "报告 ' $1.bin";
+  const first = join(local, name);
+  mkdirSync(join(local, 'more'));
+  const second = join(local, 'more', name);
+  const bytes = Buffer.alloc(512 * 1024);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
+  writeFileSync(first, bytes);
+  writeFileSync(second, '');
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const { paths, errors } = await h.w.uploadFiles(id, [first, join(local, 'missing'), second]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /missing/);
+  assert.equal(paths.length, 2);
+  assert.notEqual(paths[0], paths[1]);
+  execFileSync('git', ['init', '-q'], { cwd: h.project.cwd });
+  execFileSync('git', ['check-ignore', ...paths], { cwd: h.project.cwd });
+  for (const path of paths) {
+    assert.ok(path.startsWith(join(h.project.cwd, '.maestro-uploads') + '/'));
+    assert.ok(path.endsWith('/' + name));
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(readFileSync(paths[0]), bytes);
+  assert.equal(statSync(paths[1]).size, 0);
+  for (const session of [id, h.w.createSession({ projectId: h.id, agent: 'agy' })]) {
+    await h.w.send({ id: session, text: '读取测试附件\n附件（开发机路径）\n' + paths[0] });
+    await h.matches(session, (s, ms) => s.state === 'idle' && ms.some(m => m.body === '附件大小 ' + bytes.length));
+  }
+  renameSync(join(h.project.cwd, '.maestro-uploads'), join(h.project.cwd, 'moved'));
+  symlinkSync(local, join(h.project.cwd, '.maestro-uploads'));
+  const blocked = await h.w.uploadFiles(id, [first]);
+  assert.deepEqual(blocked.paths, []);
+  assert.match(blocked.errors[0], /符号链接/);
+});
+
+test('上传中断后清理不完整的文件，再次选择可以完成上传', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const bin = mkdtempSync(join(dir, 'short-upload-'));
+  const source = join(bin, 'data.txt');
+  writeFileSync(source, 'abcdef');
+  writeFileSync(join(bin, 'ssh'), `#!/bin/sh
+for arg do last=$arg; done
+{ IFS= read -r cwd; IFS= read -r name; IFS= read -r size
+  printf '%s\\n' "$cwd" "$name" "$size"; printf a
+} | sh -c "$last"
+`, { mode: 0o700 });
+  const previousPath = process.env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  process.env.PATH = bin + ':' + previousPath;
+  const incomplete = await h.w.uploadFiles(id, [source]);
+  assert.deepEqual(incomplete.paths, []);
+  assert.match(incomplete.errors[0], /传输中断/);
+  assert.deepEqual(readdirSync(join(h.project.cwd, '.maestro-uploads')), ['.gitignore']);
+  process.env.PATH = dir + ':' + previousPath;
+  const retry = await h.w.uploadFiles(id, [source]);
+  assert.deepEqual(retry.errors, []);
+  assert.equal(readFileSync(retry.paths[0], 'utf8'), 'abcdef');
+});
 
 test('Mac 本机项目在所选目录运行两个 Agent 并恢复原生会话', {skip: process.platform !== 'darwin'}, async t => {
   const h = await setup(t, localMac);

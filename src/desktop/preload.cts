@@ -4,6 +4,7 @@ const call = <K extends keyof Requests>(method: K) => (...args: Parameters<Reque
   ipcRenderer.invoke('maestro:' + method, ...args) as ReturnType<Requests[K]>;
 contextBridge.exposeInMainWorld('maestro', {
   supportsLocalMac: process.platform === 'darwin',
+  uploadFiles: call('uploadFiles'),
   supportsWsl: process.platform === 'win32',
   inspectTree: call('inspectTree'),
   archiveTree: call('archiveTree'),

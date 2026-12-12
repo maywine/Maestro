@@ -40,7 +40,7 @@ export function hostCommand(target: string, command: string): [string, string[]]
 export async function hostExec(target: string, command: string, input: string | Buffer | Readable = '', timeout = 30000) {
   const result = execute(...hostCommand(target, command), {timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true});
   const stdin = result.child.stdin!;
-  const source = input instanceof Readable ? input : Readable.from([input]);
+  const source = input instanceof Readable ? input : Readable.from(input.length ? [input] : []);
   const transfer = pipeline(source, stdin).catch(error => {
     if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') result.child.kill();
     throw error;

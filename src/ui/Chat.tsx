@@ -6,7 +6,7 @@ import type { DraftImage } from './sessionDraft.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
-import { isModeCommand, liveSessionCommand } from '../core/commands.ts';
+import { isModeCommand, liveSessionCommand, sessionCommand } from '../core/commands.ts';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
@@ -21,7 +21,7 @@ import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
 import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
 import { replyFilePaths } from './replyFilePaths.ts';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
@@ -174,17 +174,19 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
-  const { draft: savedDraft, savedImages, change, changeReview, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const { draft: savedDraft, savedImages, change, changeReview, uploadFiles, uploadingFiles, uploadError, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
   const contextStart = session.contextStart ?? 0;
   const draftLoaded = !!savedDraft;
   useEffect(() => {
     if (draftLoaded) changeReview(previous => discardEarlierReview(previous, contextStart));
   }, [draftLoaded, contextStart, changeReview]);
   const draft = savedDraft ?? emptyDraft;
+  const hasAttachments = draft.images.length > 0 || draft.files.length > 0;
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
-  const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !draft.images.length;
+  const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !hasAttachments;
   const [error, setError] = useState('');
-  const [uploading, setUploading] = useState(false);
+  const [readingImages, setReadingImages] = useState(false);
+  const uploading = readingImages || uploadingFiles;
   const [sending, setSending] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
@@ -227,7 +229,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   }, [localSelection, session.model, session.effort]);
   const modelRef = useRef<HTMLSelectElement>(null);
   const modelCommand = /^\/model(?:\s|$)/u.test(draft.text.trim());
-  const showModels = draft.text.trim() === '/model' && !draft.images.length && !recalling;
+  const showModels = draft.text.trim() === '/model' && !hasAttachments && !recalling;
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
   const modeCommand = isModeCommand(agent, draft.text);
@@ -238,13 +240,13 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   let hint = '';
   if (!savedDraft) hint = draftError ? '请先恢复草稿' : '正在读取草稿…';
   else if (session.offline) hint = '离线，可编辑草稿';
+  else if (uploading) hint = uploadingFiles ? '正在上传到开发机…' : '正在读取图片…';
   else if (session.pending || sending) hint = '正在等待操作回执';
   else if (clearCommand) hint = canClear ? 'Enter 重置当前上下文' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
   else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
   else if (canSteer) hint = 'Enter 追加到当前轮次';
   else if (active) hint = 'Enter 加入下一轮队列';
   else if (!canSend) hint = '请先确认远端任务状态';
-  else if (uploading) hint = '正在读取图片…';
   useEffect(() => {
     mounted.current = true;
     if (!focus) input.current?.focus();
@@ -314,8 +316,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     setNearBottom(near);
   }
   async function addFiles(list: File[] | FileList | null) {
-    if (!savedDraft || reading.current) return;
-    reading.current = true; setUploading(true); setError('');
+    if (!savedDraft || uploadingFiles || locked.current || reading.current) return;
+    reading.current = true; setReadingImages(true); setError('');
     try {
       const batch = Array.from(list || []);
       if (draft.images.length + batch.length > 4) throw new Error('每条消息最多添加 4 张图片。');
@@ -323,7 +325,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       const images = await Promise.all(batch.map(readImage));
       change(old => ({ ...old, images: [...old.images, ...images] }));
     } catch (e) { if (mounted.current) setError(explain(e)); }
-    finally { reading.current = false; if (mounted.current) setUploading(false); }
+    finally { reading.current = false; if (mounted.current) setReadingImages(false); }
   }
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const imgs = Array.from(e.clipboardData.items).filter(x => x.kind === 'file' && x.type.startsWith('image/')).map(x => x.getAsFile()).filter((f): f is File => f !== null);
@@ -365,7 +367,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     } catch (err) { if (mounted.current) setError(explain(err)); }
   }
   function recallPrompt(key: 'ArrowUp' | 'ArrowDown') {
-    if (!savedDraft || draft.images.length) return false;
+    if (!savedDraft || hasAttachments) return false;
     const next = stepPromptHistory(messages, draft.text, historyPosition, key);
     if (!next) return false;
     const text = next.entries[next.index];
@@ -374,6 +376,11 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     return true;
   }
   async function send(next = false) {
+    if (uploadingFiles || reading.current || locked.current) return;
+    if (draft.files.length && sessionCommand(draft.text.trim())) {
+      setError('请先从草稿移除文件，再使用会话命令。');
+      return;
+    }
     if (modelCommand) {
       if (draft.images.length) { setError('请先移除图片，再选择模型。'); return; }
       if (draft.text.trim() === '/model') {
@@ -386,14 +393,20 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       await selectModel(model, effort);
       return;
     }
-    if (locked.current || reading.current || (next ? !savedDraft || unavailable || sending || uploading : !readyToSend) || (!draft.text.trim() && !draft.images.length)) return;
+    if ((next ? !savedDraft || unavailable || sending || uploading : !readyToSend) || (!draft.text.trim() && !hasAttachments)) return;
     locked.current = true; setSending(true); setError('');
     const sent = draft;
     try {
-      if (next) await api.enqueue({id, expectedTurn:session.turn, text:sent.text,images:sent.images.map(({name,mime,data})=>({name,mime,data}))});
-      else await api.send({ id, confirmed, ...(clearCommand || (agent === 'agy' && modeCommand) ? { expectedTurn: session.turn || '' } : {}), steerTurn: (liveCommand || canSteer) && !clearCommand ? session.turn : undefined, text: sent.text, images: sent.images.map(({ name, mime, data }) => ({ name, mime, data })) });
+      const text = sent.files.length ? [sent.text.trim(), '附件（开发机路径）', ...sent.files].filter(Boolean).join('\n') : sent.text;
+      const images = sent.images.map(({ name, mime, data }) => ({ name, mime, data }));
+      if (next) await api.enqueue({ id, expectedTurn: session.turn, text, images });
+      else await api.send({ id, confirmed, ...(clearCommand || (agent === 'agy' && modeCommand) ? { expectedTurn: session.turn || '' } : {}), steerTurn: (liveCommand || canSteer) && !clearCommand ? session.turn : undefined, text, images });
       setConfirmed(false);
-      change(old => old === sent ? emptyDraft : old);
+      change(old => {
+        if (old === sent) return emptyDraft;
+        if (!sent.files.length) return old;
+        return { ...old, files: old.files.filter(path => !sent.files.includes(path)) };
+      });
       stick.current = true;
     } catch (err) { if (mounted.current) setError(explain(err)); }
     finally { locked.current = false; if (mounted.current) { setSending(false); input.current?.focus(); } }
@@ -464,6 +477,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
+      <ErrorLine>{uploadError}</ErrorLine>
       {!cleaned && !compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       {!cleaned && <div className="composer">
@@ -473,17 +487,22 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
             ? <PreviewImage thumbnail="draft-image" src={`data:${img.mime};base64,${img.data}`} name={img.name}/>
             : <span className="attachment-pending" role="status">{draftError ? '待保存' : '保存中…'}</span>}
             <button className="remove" title="移除图片" aria-label={'移除 ' + img.name} onClick={() => change(old => ({ ...old, images: old.images.filter(i => i.key !== img.key) }))}><X size={12}/></button></div>)}</div>}
+        {draft.files.length > 0 && <ul className="uploaded-files" aria-label="已上传的文件">{draft.files.map(path =>
+          <li key={path}><code>{path}</code><button type="button" className="icon" title="从草稿移除" aria-label={'从草稿移除 ' + path}
+            onClick={() => change(old => ({ ...old, files: old.files.filter(file => file !== path) }))}><X size={14}/></button></li>)}</ul>}
         <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
           recalling={recalling} onRecall={recallPrompt}
-          readOnly={!savedDraft} hasImages={!!draft.images.length} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
+          readOnly={!savedDraft} hasAttachments={hasAttachments} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
           onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand && !modeCommand)}/>
         <div className="composer-tools">
           <input className="sr-only" type="file" accept={allowed.join(',')} multiple ref={files} tabIndex={-1} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
-          <button className="attach" disabled={!savedDraft || uploading} aria-label="添加图片" onClick={() => files.current?.click()}><ImagePlus size={17}/><span>{uploading ? '读取中…' : '添加图片'}</span></button>
-          <span id="send-hint" className="send-hint">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
-          {active && !clearCommand && !modeCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !draft.images.length) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
+          <button className="attach" disabled={!savedDraft || uploading || sending} aria-label="添加图片" onClick={() => files.current?.click()}><ImagePlus size={17}/><span>{readingImages ? '读取中…' : '添加图片'}</span></button>
+          <button type="button" className="attach" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
+            title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{uploadingFiles ? '上传中…' : '上传文件'}</span></button>
+          <span id="send-hint" className="send-hint" role="status">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
+          {active && !clearCommand && !modeCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
-          {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !draft.images.length)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
+          {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !hasAttachments)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
       {compact

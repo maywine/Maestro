@@ -4,6 +4,8 @@ import { projectAction, pullRequest, type ProjectAction } from './projectTools.t
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
 import { SessionDirectory } from './sessionDirectory.ts';
+import { uploadFile } from './upload.ts';
+import { basename } from 'node:path';
 import type { Store } from './store.ts';
 import type { Connection } from './rpc.ts';
 import { EventEmitter } from 'node:events';
@@ -75,6 +77,7 @@ export class Workspace extends EventEmitter {
   offline = new Map<string, string>();
   private updates = new Map<string, Promise<void>>();
   private sending = new Set<string>();
+  private uploading = new Set<string>();
   private creatingTrees = new Set<{projectId: string}>();
   private cleaningTrees = new Set<string>();
   nextSync = new Map<string, number>();
@@ -367,7 +370,7 @@ export class Workspace extends EventEmitter {
     this.cleaningTrees.add(id);
     try {
       const {rpc} = await this.remote(project);
-      if (this.index().sessions.some(s => s.worktree?.id === id && (s.pending || this.sending.has(s.id))))
+      if (this.index().sessions.some(s => s.worktree?.id === id && (s.pending || this.sending.has(s.id) || this.uploading.has(s.id))))
         throw new Error('工作树中仍有操作等待回执。');
       const checked = {base: tree.base || snapshot.base, head:snapshot.head, baseHead:snapshot.baseHead};
       const result = await rpc.request('treeClean',{project,id,tree:checked,confirmed:true},100000);
@@ -399,6 +402,27 @@ export class Workspace extends EventEmitter {
     const tree = this.store.tree(id);
     if (tree?.status === 'cleaned' || (tree && this.cleaningTrees.has(tree.id)))
       throw new Error('工作树已清理或正在清理。');
+  }
+  async uploadFiles(id: string, localPaths: string[]) {
+    const paths: string[] = [], errors: string[] = [];
+    const project = this.store.effectiveProject(id);
+    this.checkWorkingDirectory(id);
+    if (this.uploading.has(id)) throw new Error('此会话正在上传文件。');
+    this.uploading.add(id);
+    try {
+      await this.remote(project, this.store.replica(id)?.service);
+      for (const localPath of localPaths) {
+        try {
+          this.store.session(id);
+          paths.push(await uploadFile(project, localPath));
+        } catch (error) {
+          errors.push(basename(localPath) + '：' + (error instanceof Error ? error.message : String(error)));
+        }
+      }
+      return { paths, errors };
+    } finally {
+      this.uploading.delete(id);
+    }
   }
   runAction(id: string, actionId: string) {
     this.checkWorkingDirectory(id);
@@ -446,6 +470,7 @@ export class Workspace extends EventEmitter {
   }
 
   private checkSessionDeletion(id: string, title?: string) {
+    if (this.uploading.has(id)) throw new Error('请等待会话文件上传完成。');
     const meta: Partial<TurnState> = JSON.parse(this.store.replica(id)?.meta || '{}');
     const pending = this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id);
     const blocked = deletionBlock(meta.state, !!pending, meta.queue?.length);

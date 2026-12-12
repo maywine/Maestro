@@ -40,9 +40,9 @@ function suggestions(agent: Agent, text: string, commands: Command[], active: bo
     .sort((a, b) => Number(b.name.toLowerCase().startsWith(query)) - Number(a.name.toLowerCase().startsWith(query)));
 }
 
-export function CommandInput({ input, text, session, project, active, readOnly, hasImages, canSubmit, recalling, onRecall, onText, onPaste, onSubmit }: {
+export function CommandInput({ input, text, session, project, active, readOnly, hasAttachments, canSubmit, recalling, onRecall, onText, onPaste, onSubmit }: {
   input: RefObject<HTMLTextAreaElement | null>; text: string; session: Session; project: Project;
-  active: boolean; readOnly: boolean; hasImages: boolean; canSubmit: boolean;
+  active: boolean; readOnly: boolean; hasAttachments: boolean; canSubmit: boolean;
   recalling: boolean; onRecall: (key: 'ArrowUp' | 'ArrowDown') => boolean;
   onText: (text: string) => void; onPaste: ClipboardEventHandler<HTMLTextAreaElement>; onSubmit: () => void;
 }) {
@@ -56,7 +56,7 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   const { id, agent, offline } = session;
   const scope = JSON.stringify([id, project.target, project.cwd, project[`${agent}Bin`]]);
   const choosingSkill = skill.test(text);
-  const open = focused && atEnd && !readOnly && !recalling && !composing && !hasImages && text !== dismissed && text !== '/model' &&
+  const open = focused && atEnd && !readOnly && !recalling && !composing && !hasAttachments && text !== dismissed && text !== '/model' &&
     (token.test(text) || (!active && choosingSkill));
   const fetchCatalog = open && !active;
   const version = JSON.stringify([scope, session.turn]);
@@ -120,7 +120,7 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
         event.preventDefault(); select(options[index]); return;
       }
     }
-    if (!open && !readOnly && !hasImages && unmodified && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    if (!open && !readOnly && !hasAttachments && unmodified && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       const field = event.currentTarget;
       const atHistoryEnd = recalling && field.selectionEnd === field.value.length;
       if (field.selectionStart === field.selectionEnd && (!text.trim() || atHistoryEnd) && onRecall(event.key)) {
