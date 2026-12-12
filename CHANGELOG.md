@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.9 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.9)
+
+- 「添加图片」现在会提示可多选，并显示已选张数。可以分次选择或连续粘贴，发送前可以逐张移除。每条消息最多 4 张，单张不超过 8 MB，合计不超过 16 MB。
+- 批量选择时，损坏或超限的图片会显示提示，已成功添加的图片会按顺序保留在草稿中。
+
 ## v0.5.8 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.8)
 
 - 聊天输入框新增「上传文件」。可以多选本机文件，直接发送给 Codex 或 Antigravity，也可以先在草稿中补充要求。文件保存在开发机当前项目或工作树的 `.maestro-uploads` 目录，同名文件会分别保存。

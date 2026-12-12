@@ -1,10 +1,10 @@
-import type { ImageData } from '../core/types.ts';
+import { readDraftImages, type DraftImage } from './draftImages.ts';
 import { useEffect, useSyncExternalStore } from 'react';
 
-export interface DraftImage extends ImageData { key: string; size: number }
+type AttachmentAction = '' | 'images' | 'files';
 export interface Draft { text: string; images: DraftImage[]; files: string[] }
 interface StoredDraft extends Draft { review: string }
-interface Snapshot { draft: Draft | null; review: string; savedImages: DraftImage[]; error: string; uploadingFiles: boolean; uploadError: string }
+interface Snapshot { draft: Draft | null; review: string; savedImages: DraftImage[]; error: string; preparing: AttachmentAction; attachmentError: string }
 export const emptyDraft: Draft = { text: '', images: [], files: [] };
 const sessions = new Map<string, ReturnType<typeof sessionDraft>>();
 const pendingDrafts = new Map<string, StoredDraft>();
@@ -33,12 +33,13 @@ function openDatabase() {
 
 function sessionDraft(id: string, handoff: boolean) {
   let savedImages: DraftImage[] = [];
-  let uploadingFiles = false, uploadError = '';
-  let snapshot: Snapshot = { draft: null, review: '', savedImages, error: '', uploadingFiles, uploadError };
+  let pendingImages: File[] = [];
+  let preparing: AttachmentAction = '', attachmentError = '';
+  let snapshot: Snapshot = { draft: null, review: '', savedImages, error: '', preparing, attachmentError };
   let database: IDBDatabase, loading = false, discarded = false;
   const listeners = new Set<() => void>();
   function publish(draft: Draft | null, error: string, review = snapshot.review) {
-    snapshot = { draft, review, savedImages, error, uploadingFiles, uploadError };
+    snapshot = { draft, review, savedImages, error, preparing, attachmentError };
     for (const listener of listeners) listener();
   }
   async function load() {
@@ -108,28 +109,49 @@ function sessionDraft(id: string, handoff: boolean) {
     const draft = update(previous);
     const previousReview = snapshot.review;
     if (draft === previous && review === previousReview) return;
-    if (draft === emptyDraft) uploadError = '';
+    if (draft === emptyDraft) attachmentError = '';
     const error = snapshot.error;
     publish(draft, error, review);
     persist({ ...draft, review }, error ? null : { ...previous, review: previousReview });
   }
+  async function prepareAttachments(action: 'images' | 'files', prepare: () => Promise<string[]>) {
+    if (discarded || preparing || !snapshot.draft) return;
+    preparing = action;
+    attachmentError = '';
+    publish(snapshot.draft, snapshot.error);
+    try {
+      attachmentError = (await prepare()).join('\n');
+    } catch (error) {
+      attachmentError = error instanceof Error ? error.message : String(error);
+    } finally {
+      preparing = '';
+      if (!discarded) publish(snapshot.draft, snapshot.error);
+    }
+  }
   return {
     load,
-    async uploadFiles() {
-      if (discarded || uploadingFiles || !snapshot.draft) return;
-      uploadingFiles = true;
-      uploadError = '';
-      publish(snapshot.draft, snapshot.error);
-      try {
+    addImages(files: File[]) {
+      if (!files.length || discarded || !snapshot.draft || preparing === 'files') return;
+      pendingImages = pendingImages.concat(files);
+      if (preparing === 'images') return;
+      return prepareAttachments('images', async () => {
+        const skipped: string[] = [];
+        while (!discarded && snapshot.draft && pendingImages.length) {
+          const batch = pendingImages;
+          pendingImages = [];
+          const { images, errors } = await readDraftImages(batch, snapshot.draft.images);
+          if (images.length) change(old => ({ ...old, images: [...old.images, ...images] }));
+          for (const error of errors) skipped.push(error);
+        }
+        return skipped;
+      });
+    },
+    uploadFiles() {
+      return prepareAttachments('files', async () => {
         const { paths, errors } = await window.maestro.uploadFiles(id);
         if (paths.length) change(old => ({ ...old, files: [...old.files, ...paths] }));
-        uploadError = errors.join('\n');
-      } catch (error) {
-        uploadError = error instanceof Error ? error.message : String(error);
-      } finally {
-        uploadingFiles = false;
-        if (!discarded) publish(snapshot.draft, snapshot.error);
-      }
+        return errors;
+      });
     },
     discard() { discarded = true; },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
@@ -179,5 +201,5 @@ export function useSessionDraft(id: string, handoff = false) {
   const record = sessions.get(id)!;
   const snapshot = useSyncExternalStore(record.subscribe, record.snapshot);
   useEffect(() => { record.load(); }, [record]);
-  return { ...snapshot, change: record.change, changeReview: record.changeReview, retry: record.retry, uploadFiles: record.uploadFiles };
+  return { ...snapshot, change: record.change, changeReview: record.changeReview, retry: record.retry, uploadFiles: record.uploadFiles, addImages: record.addImages };
 }

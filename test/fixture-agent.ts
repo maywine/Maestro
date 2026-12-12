@@ -416,6 +416,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
+    if (text === '比较两张图片') {
+      const formats = parts.filter(part => part.type === 'image')
+        .map(part => agent === 'agy' ? part.mimeType : part.url?.slice(5).split(';')[0]);
+      if (formats.join(',') !== 'image/png,image/gif') { error('incorrect image order or count'); continue; }
+    }
     if (text.startsWith('check tier ') && serviceTier !== text.slice(11)) { error('incorrect native service tier'); continue; }
     if (text === 'check parameters' && (model !== 'second-model' || effort !== 'high' || (agent === 'codex' && p.effort !== 'high'))) {
       error('incorrect native model or reasoning effort'); continue;

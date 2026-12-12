@@ -1,10 +1,11 @@
 import type { Agent, AgentProject, ProjectInput, MessageInput } from './types.ts';
 import { localMac } from './types.ts';
 import { posix } from 'node:path';
+import { IMAGE_TYPES, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from './imageLimits.ts';
+export { MAX_IMAGES } from './imageLimits.ts';
 
 export const AGENTS = { codex: 'Codex', agy: 'Antigravity' };
-export const MAX_IMAGES = 4;
-const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const allowedTypes = new Set(IMAGE_TYPES);
 
 function field(value: unknown, label: string, max: number) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -59,11 +60,11 @@ export function messageInput(input: MessageInput) {
   const images = input.images ?? [];
   if (images.length && /^(?:\/|\/\?|\/help|\/(?:model|clear|compact)(?:\s+[\s\S]*)?)$/u.test(text.trim()))
     throw new Error('请先移除图片，再使用会话管理命令。');
-  if (!Array.isArray(images) || images.length > MAX_IMAGES) throw new Error('每条消息最多添加 4 张图片。');
+  if (!Array.isArray(images) || images.length > MAX_IMAGES) throw new Error(`每条消息最多添加 ${MAX_IMAGES} 张图片。`);
   let totalBytes = 0;
   const checked = images.map(image => {
     if (!allowedTypes.has(image?.mime) || typeof image.data !== 'string' || !image.data.length ||
-      image.data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
+      image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
       throw new Error('请选择 8 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。');
     }
     const bytes = Buffer.from(image.data, 'base64');
@@ -75,7 +76,7 @@ export function messageInput(input: MessageInput) {
     };
     if (!signatures[image.mime]) throw new Error('图片内容与文件类型不匹配。');
     totalBytes += bytes.length;
-    if (bytes.length > 8 * 1024 * 1024 || totalBytes > 16 * 1024 * 1024 || bytes.toString('base64') !== image.data) {
+    if (bytes.length > MAX_IMAGE_BYTES || totalBytes > MAX_TOTAL_IMAGE_BYTES || bytes.toString('base64') !== image.data) {
       throw new Error('图片数据无效或图片总大小超过 16 MB。');
     }
     return { mime: image.mime, name: String(image.name || '图片').slice(0, 180), data: image.data };

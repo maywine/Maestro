@@ -148,6 +148,16 @@ for (const agent of ['codex', 'agy'] as const) {
       2,
     );
   });
+
+  test(agent + ' 发送多张图片时保留原生图片块及历史中的顺序', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent });
+    const gif = { name: '第二张.gif', mime: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' };
+    await h.w.send({ id, text: '比较两张图片', images: [png, gif] });
+    const pair = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '首轮完成' &&
+      ms.find(m => m.kind === 'user' && m.body === '比较两张图片'));
+    assert.deepEqual(pair.images.map(image => h.w.store.image(image.id)), [png, gif].map(image => 'data:' + image.mime + ';base64,' + image.data));
+  });
 }
 
 test('上传文件保留二进制内容、同名文件及部分成功的结果，两个 Agent 可读取开发机路径', async t => {

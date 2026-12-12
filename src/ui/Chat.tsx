@@ -2,7 +2,7 @@ import type { ReactNode, ClipboardEvent } from 'react';
 import type { RequestTarget } from '../desktop/api.ts';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
-import type { DraftImage } from './sessionDraft.ts';
+import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
@@ -118,7 +118,6 @@ function AgentQuestion({ q, id, turn, unavailable, report }: {turn:string; q: Ag
   </section>;
 }
 
-const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
 function SessionFooter({ session, project }: {session: Session; project: Project}) {
@@ -145,20 +144,6 @@ function SessionFooter({ session, project }: {session: Session; project: Project
   </footer>;
 }
 
-async function readImage(file: File): Promise<DraftImage> {
-  if (!allowed.includes(file.type) || file.size > 8 * 1024 * 1024) throw new Error('请选择 8 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。');
-  const src = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error('无法读取图片。'));
-    reader.readAsDataURL(file);
-  });
-  const decoded = new Image();
-  decoded.src = src;
-  try { await decoded.decode(); } catch { throw new Error('图片内容无效，请重新粘贴或选择文件。'); }
-  return { key: crypto.randomUUID(), name: file.name || '粘贴的图片', mime: file.type, data: src.split(',')[1], size: file.size };
-}
-
 export function Chat({ session, project, rename, compact, openSession, focus, clearFocus }: {
   focus?: RequestTarget; clearFocus: (target: RequestTarget) => void;
   session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string) => void;
@@ -174,7 +159,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
-  const { draft: savedDraft, savedImages, change, changeReview, uploadFiles, uploadingFiles, uploadError, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
+  const { draft: savedDraft, savedImages, change, changeReview, uploadFiles, addImages, preparing, attachmentError, error: draftError, retry } = useSessionDraft(id, !!session.handoff);
   const contextStart = session.contextStart ?? 0;
   const draftLoaded = !!savedDraft;
   useEffect(() => {
@@ -185,8 +170,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
   const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !hasAttachments;
   const [error, setError] = useState('');
-  const [readingImages, setReadingImages] = useState(false);
-  const uploading = readingImages || uploadingFiles;
+  const uploading = !!preparing;
   const [sending, setSending] = useState(false);
   const [nearBottom, setNearBottom] = useState(true);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
@@ -212,7 +196,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const feedContent = useRef<HTMLDivElement>(null);
   const lastPinnedTop = useRef(0);
   const pausedForQuestion = useRef(false);
-  const locked = useRef(false), reading = useRef(false), mounted = useRef(true);
+  const locked = useRef(false), mounted = useRef(true);
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
   const needsCheck = session.imported || state === 'unknown';
   const [confirmed, setConfirmed] = useState(false);
@@ -240,7 +224,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   let hint = '';
   if (!savedDraft) hint = draftError ? '请先恢复草稿' : '正在读取草稿…';
   else if (session.offline) hint = '离线，可编辑草稿';
-  else if (uploading) hint = uploadingFiles ? '正在上传到开发机…' : '正在读取图片…';
+  else if (uploading) hint = preparing === 'files' ? '正在上传到开发机…' : '正在读取图片…';
   else if (session.pending || sending) hint = '正在等待操作回执';
   else if (clearCommand) hint = canClear ? 'Enter 重置当前上下文' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
   else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
@@ -315,18 +299,6 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     stick.current = near;
     setNearBottom(near);
   }
-  async function addFiles(list: File[] | FileList | null) {
-    if (!savedDraft || uploadingFiles || locked.current || reading.current) return;
-    reading.current = true; setReadingImages(true); setError('');
-    try {
-      const batch = Array.from(list || []);
-      if (draft.images.length + batch.length > 4) throw new Error('每条消息最多添加 4 张图片。');
-      if ([...draft.images, ...batch].reduce((n, f) => n + f.size, 0) > 16 * 1024 * 1024) throw new Error('图片总大小最多 16 MB。');
-      const images = await Promise.all(batch.map(readImage));
-      change(old => ({ ...old, images: [...old.images, ...images] }));
-    } catch (e) { if (mounted.current) setError(explain(e)); }
-    finally { reading.current = false; if (mounted.current) setReadingImages(false); }
-  }
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const imgs = Array.from(e.clipboardData.items).filter(x => x.kind === 'file' && x.type.startsWith('image/')).map(x => x.getAsFile()).filter((f): f is File => f !== null);
     if (!imgs.length) return;
@@ -336,7 +308,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       const start = e.currentTarget.selectionStart, end = e.currentTarget.selectionEnd;
       change(old => ({ ...old, text: old.text.slice(0, start) + pasted + old.text.slice(end) }));
     }
-    addFiles(imgs);
+    if (!locked.current) { setError(''); void addImages(imgs); }
   }
   function closeModels() {
     change(old => ({ ...old, text: '' }));
@@ -376,7 +348,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     return true;
   }
   async function send(next = false) {
-    if (uploadingFiles || reading.current || locked.current) return;
+    if (uploading || locked.current) return;
     if (draft.files.length && sessionCommand(draft.text.trim())) {
       setError('请先从草稿移除文件，再使用会话命令。');
       return;
@@ -404,8 +376,12 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       setConfirmed(false);
       change(old => {
         if (old === sent) return emptyDraft;
-        if (!sent.files.length) return old;
-        return { ...old, files: old.files.filter(path => !sent.files.includes(path)) };
+        if (!sent.images.length && !sent.files.length) return old;
+        return {
+          ...old,
+          images: sent.images.length ? old.images.filter(image => !sent.images.includes(image)) : old.images,
+          files: sent.files.length ? old.files.filter(path => !sent.files.includes(path)) : old.files,
+        };
       });
       stick.current = true;
     } catch (err) { if (mounted.current) setError(explain(err)); }
@@ -477,7 +453,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
-      <ErrorLine>{uploadError}</ErrorLine>
+      <ErrorLine>{attachmentError}</ErrorLine>
       {!cleaned && !compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       {!cleaned && <div className="composer">
@@ -495,10 +471,16 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           readOnly={!savedDraft} hasAttachments={hasAttachments} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
           onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand && !modeCommand)}/>
         <div className="composer-tools">
-          <input className="sr-only" type="file" accept={allowed.join(',')} multiple ref={files} tabIndex={-1} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
-          <button className="attach" disabled={!savedDraft || uploading || sending} aria-label="添加图片" onClick={() => files.current?.click()}><ImagePlus size={17}/><span>{readingImages ? '读取中…' : '添加图片'}</span></button>
+          <input className="sr-only" type="file" accept={IMAGE_TYPES.join(',')} multiple ref={files} tabIndex={-1} onChange={e => {
+            const selected = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (!locked.current && selected.length) { setError(''); void addImages(selected); }
+          }}/>
+          <button type="button" className="attach" disabled={!savedDraft || uploading || sending || draft.images.length >= MAX_IMAGES}
+            title={`可多选或分次添加，每条消息最多 ${MAX_IMAGES} 张图片`} onClick={() => files.current?.click()}><ImagePlus size={17}/>
+            <span>{preparing === 'images' ? '读取中…' : draft.images.length ? `添加图片（${draft.images.length}/${MAX_IMAGES}）` : '添加图片（可多选）'}</span></button>
           <button type="button" className="attach" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
-            title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{uploadingFiles ? '上传中…' : '上传文件'}</span></button>
+            title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{preparing === 'files' ? '上传中…' : '上传文件'}</span></button>
           <span id="send-hint" className="send-hint" role="status">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
           {active && !clearCommand && !modeCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
