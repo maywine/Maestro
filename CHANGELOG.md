@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.5.10 · 2026-12-14 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.10)
+
+- 点击「加入草稿」打开引用弹窗后，可以直接编辑引用文字。确认时默认将编辑后的全文追加到草稿，也可以选中片段，只追加选中的内容。聊天记录保留原文。
+
 ## v0.5.9 · 2026-12-12 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.9)
 
 - 「添加图片」现在会提示可多选，并显示已选张数。可以分次选择或连续粘贴，发送前可以逐张移除。每条消息最多 4 张，单张不超过 8 MB，合计不超过 16 MB。

@@ -26,8 +26,13 @@ export function QuoteButton({ source, label, disabled, attach }: {
       attach(text);
       return;
     }
-    setExcerpt('');
-    setPicker({ text: source.current?.innerText || '', attach });
+    const original = source.current?.innerText || '';
+    setExcerpt(original);
+    setPicker({ text: original, attach });
+  }
+  function updateExcerpt(input: HTMLTextAreaElement) {
+    const { value, selectionStart, selectionEnd } = input;
+    setExcerpt(selectionStart === selectionEnd ? value : value.slice(selectionStart, selectionEnd));
   }
   return <>
     <button type="button" className="btn small quote-button" disabled={disabled}
@@ -35,13 +40,10 @@ export function QuoteButton({ source, label, disabled, attach }: {
       onMouseDown={event => { if (selectedText(source.current)) event.preventDefault(); }}
       onClick={quote}>加入草稿</button>
     {picker && <Dialog title={'引用' + label} close={() => setPicker(null)}>
-      <label>选择要加入草稿的文字
-        <textarea ref={field} aria-readonly="true" className="quote-picker" value={picker.text}
-          onBeforeInput={event => event.preventDefault()} onChange={() => setExcerpt('')}
-          onSelect={event => {
-            const input = event.currentTarget;
-            setExcerpt(picker.text.slice(input.selectionStart, input.selectionEnd));
-          }}/>
+      <label>编辑引用文字，或选中要加入的片段
+        <textarea ref={field} className="quote-picker" defaultValue={picker.text}
+          onChange={event => updateExcerpt(event.currentTarget)}
+          onSelect={event => updateExcerpt(event.currentTarget)}/>
       </label>
       <footer className="form-actions end">
         <button type="button" className="btn primary" disabled={!excerpt.trim()} onClick={() => {
