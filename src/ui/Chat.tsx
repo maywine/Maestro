@@ -4,7 +4,7 @@ import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
 import { usesDefaultMacCodex } from '../core/types.ts';
 import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { isModeCommand, liveSessionCommand, sessionCommand } from '../core/commands.ts';
@@ -96,15 +96,20 @@ const Message = memo(function Message({ m, agent, attach, links, children }: {
   </article>;
 });
 
-function AgentQuestion({ q, id, turn, unavailable, report }: {turn:string; q: AgentRequest; id: string; unavailable: boolean; report: (text: string) => void}) {
+function AgentQuestion({ q, id, turn, unavailable, report, onAnswered }: {
+  turn: string; q: AgentRequest; id: string; unavailable: boolean; report: (text: string) => void; onAnswered: () => void;
+}) {
   const [text, setText] = useState('');
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   async function answer(value: string) {
     if (busy || unavailable) return;
     setBusy(true);
-    try { await api.answer({ id, key: q.key, answer: value }); }
-    catch (err) { report(explain(err)); }
+    report('');
+    try {
+      await api.answer({ id, key: q.key, answer: value });
+      onAnswered();
+    } catch (err) { report(explain(err)); }
     finally { setBusy(false); }
   }
   return <section tabIndex={-1} id={'request-'+q.key} className="agent-question" aria-label="Agent 请求">
@@ -187,6 +192,27 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   }
   const [stopTurn, setStopTurn] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null), files = useRef<HTMLInputElement>(null);
+  const [holdComposerSize, setHoldComposerSize] = useState(false);
+  useEffect(() => {
+    if (!holdComposerSize) return;
+    const release = () => setHoldComposerSize(false);
+    const events = new AbortController();
+    for (const type of ['pointerup', 'pointercancel', 'blur'])
+      window.addEventListener(type, release, { signal: events.signal });
+    return () => events.abort();
+  }, [holdComposerSize]);
+  const [answerSubmitted, setAnswerSubmitted] = useState(false);
+  function onAnswered() {
+    setAnswerSubmitted(true);
+  }
+  function showLatest() {
+    setAnswerSubmitted(false);
+    input.current?.focus({ preventScroll: true });
+    jumpLatest();
+  }
+  useLayoutEffect(() => {
+    if (answerSubmitted && !session.pending && !session.requests.length) showLatest();
+  }, [answerSubmitted, session.pending, session.requests.length, showLatest]);
   const locked = useRef(false), mounted = useRef(true);
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
   const needsCheck = session.imported || state === 'unknown';
@@ -379,7 +405,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       </div>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
-    <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
+    <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}
+      onPointerDownCapture={() => {
+        if (input.current?.closest('.compose-area')?.contains(document.activeElement)) setHoldComposerSize(true);
+      }}>
       <div className="feed-content" ref={feedContent}>
         {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
         {history?.window.hasOlder && <button className="btn small history-page" disabled={!!loading} onClick={() => load('older')}>
@@ -393,6 +422,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
+            onAnswered={onAnswered}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
         {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
@@ -404,16 +434,13 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
       </div>
     </div>
-    <div className="compose-area">
+    <div className="compose-area" data-hold-size={holdComposerSize || undefined}>
       {historyError && <div className="draft-error" role="alert">{historyError}<button className="btn small" onClick={retryHistory}>重新加载消息</button></div>}
       {cleaned && <p role="status">工作树已清理。可以查看此会话的历史记录。</p>}
       {session.offline && <div className="chat-notice notice" role="status">离线 · 上次状态为{states[state]}。{session.requests.length > 0 && '重连后可处理请求。'}{session.offline}</div>}
-      {session.requests.map(q => <AgentQuestion key={q.key + q.title + q.details} q={q} id={id} turn={session.turn || ''} unavailable={unavailable} report={setError}/>)}
+      {session.requests.map(q => <AgentQuestion key={q.key + q.title + q.details} q={q} id={id} turn={session.turn || ''} unavailable={unavailable} report={setError} onAnswered={onAnswered}/>)}
       {(!nearBottom || latestQuestion) && <div className="feed-actions">
-        {!nearBottom && <button className="btn small" onClick={() => {
-          input.current?.focus({ preventScroll: true });
-          jumpLatest();
-        }}><ArrowDown/> 最新消息</button>}
+        {!nearBottom && <button className="btn small" onClick={showLatest}><ArrowDown/> 最新消息</button>}
         {latestQuestion && <button className="btn small question-link" onClick={() =>
           jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>查看待回答的提问</button>}
       </div>}

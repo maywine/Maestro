@@ -218,7 +218,15 @@ form input.mono,form select.mono { font-size:13px; }
 .compose-area .error-line { margin:0 0 6px; }
 .composer { padding:10px 12px; border:1px solid var(--field-border); border-radius:13px; box-shadow:0 3px 12px #0b0d1829; background:var(--card); }
 .composer:focus-within { border-color:var(--ring); }
-.composer textarea { width:100%; min-height:51px; max-height:130px; resize:vertical; padding:2px 3px; display:block; border:0; background:transparent; color:var(--ink); font-size:14px; }
+.composer textarea { width:100%; min-height:51px; max-height:51px; resize:none; padding:2px 3px; display:block; border:0; background:transparent; color:var(--ink); font-size:14px; }
+.compose-area:is(:focus-within,[data-hold-size]):has(.composer) {
+  display:flex; flex-direction:column; max-height:70%;
+  & > .btn { align-self:flex-start; }
+  & .composer { display:flex; flex-direction:column; min-height:110px; overflow:auto; }
+  & .uploaded-files { min-height:40px; overflow:auto; }
+  & .composer textarea { max-height:min(38dvh,360px); resize:vertical; }
+  & .composer textarea:not(:placeholder-shown) { field-sizing:content; padding-bottom:1lh; }
+}
 .composer textarea:focus-visible { outline:none; } .composer:has(textarea:focus-visible) { outline:2px solid var(--ring); outline-offset:1px; }
 .composer-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:5px; }
 .attach { display:flex; align-items:center; gap:6px; padding:6px; border-radius:5px; color:var(--muted); font-size:12px; }

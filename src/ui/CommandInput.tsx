@@ -53,6 +53,10 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   const [catalog, setCatalog] = useState<{commands: Command[]; scope?: string; loading?: boolean; error?: string}>({ commands: [] });
   const refreshed = useRef<string | null>(null);
   const [box, setBox] = useState<CSSProperties | null>(null);
+  const empty = !text;
+  useLayoutEffect(() => {
+    if (empty) input.current?.style.removeProperty('height');
+  }, [empty, input]);
   const { id, agent, offline } = session;
   const scope = JSON.stringify([id, project.target, project.cwd, project[`${agent}Bin`]]);
   const choosingSkill = skill.test(text);

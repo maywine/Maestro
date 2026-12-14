@@ -23,9 +23,9 @@ export function CloseQuestion({ sessionId, questionKey, disabled, onClosing }: {
   </button><ErrorLine>{error}</ErrorLine></>;
 }
 
-export function AsyncQuestions({ item, previous, session, active, disabled, send, pauseFollow }: {
+export function AsyncQuestions({ item, previous, session, active, disabled, send, pauseFollow, onAnswered }: {
   item: Message; previous: Map<string, string>; session: Session; active: boolean; disabled: boolean;
-  send: (text: string, turn: string, nativeTurn?: string) => Promise<unknown>; pauseFollow: () => void;
+  send: (text: string, turn: string, nativeTurn?: string) => Promise<unknown>; pauseFollow: () => void; onAnswered: () => void;
 }) {
   const draftKey = ['answer', session.id, item.itemId];
   if (session.contextStart) draftKey.push(String(session.contextStart));
@@ -64,6 +64,7 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
       await send(start + '\n' + json + '\n' + end, turn, nativeTurn);
       setSubmitted(true);
       change(() => emptyDraft);
+      onAnswered();
     } catch (err) { setError(explain(err)); }
     finally { locked.current = false; setBusy(false); }
   }
