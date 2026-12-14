@@ -1,6 +1,10 @@
 # 部署和恢复
 
-Mac 本机项目使用客户端自带的服务，以当前用户身份运行。服务的 SQLite 数据库位于 Electron 用户数据目录下的 `local-service/sessions.db`，桌面缓存位于同一用户数据目录下的 `maestro.sqlite`。CLI 在所选项目目录运行，并沿用当前用户的登录状态和原生会话历史。
+Mac 本机项目使用客户端自带的服务，以当前用户身份运行。服务的 SQLite 数据库位于 Electron 用户数据目录下的 `local-service/sessions.db`，桌面缓存位于同一用户数据目录下的 `maestro.sqlite`。Agent 使用所选项目目录，并沿用当前用户的登录状态和原生会话历史。
+
+使用默认的 `codex` 时，Mac 本机服务优先连接已运行的 Codex 守护进程。可在终端运行 `codex app-server daemon version` 查看状态。常用 CLI 路径中找不到 `codex` 时，Maestro 还会查找 `$CODEX_HOME/packages/app-server-daemon/current/bin/codex`。`CODEX_HOME` 默认为 `~/.codex`。
+
+守护进程未运行或连接初始化失败时，Maestro 改用独立的 `codex app-server`。已发送的请求不会因断线而自动重发。Maestro 只关闭自己的连接。守护进程使用启动时的环境变量。如果指定了其他 CLI 路径、设置了 `CODEX_EXEC_SERVER_URL` 或存在 `~/.config/maestro/agent-proxy.env`，Maestro 直接使用独立进程。
 
 连接 Linux 开发机时，每个 Linux 登录账号运行一个服务。安装脚本使用当前账号的 UID 和 GID 启动容器。桌面的 SSH 连接调用宿主机上的 `~/.local/bin/maestro bridge`。该程序把标准输入输出转发到账号自己的 Unix 套接字。容器内的适配器使用另一条 SSH 连接运行宿主机 CLI。
 

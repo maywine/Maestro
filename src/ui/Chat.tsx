@@ -2,6 +2,7 @@ import type { ReactNode, ClipboardEvent } from 'react';
 import type { RequestTarget } from '../desktop/api.ts';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
+import { usesDefaultMacCodex } from '../core/types.ts';
 import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
@@ -204,7 +205,6 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const unavailable = !!session.offline || session.pending || cleaned;
   const canStop = !unavailable && ['connecting', 'running', 'waiting'].includes(state) && !!session.turn;
   const canSend = !unavailable && (!needsCheck || confirmed);
-  const catalog = useModelCatalog(id, project[`${agent}Bin`], project.target, project.cwd);
   const [localSelection, setLocalSelection] = useState<ModelPreference | null>(null);
   const selectedSession = localSelection ? { ...session, ...localSelection } : session;
   useEffect(() => {
@@ -214,6 +214,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const modelRef = useRef<HTMLSelectElement>(null);
   const modelCommand = /^\/model(?:\s|$)/u.test(draft.text.trim());
   const showModels = draft.text.trim() === '/model' && !hasAttachments && !recalling;
+  const catalog = useModelCatalog(id, project[`${agent}Bin`], project.target, project.cwd, showModels || !usesDefaultMacCodex(project, agent));
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
   const modeCommand = isModeCommand(agent, draft.text);

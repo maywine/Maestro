@@ -1,9 +1,10 @@
 import type { Agent, AgentProject, Probe, ProjectInput } from './types.ts';
 import { readFile } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { projectInput, agentName } from './input.ts';
-import { localMac } from './types.ts';
+import { localMac, usesDefaultMacCodex } from './types.ts';
 import { agyQuotaBuckets } from './agyStatus.ts';
 
 const execute = promisify(execFile);
@@ -18,7 +19,10 @@ const agentProxy = [
 ].join(' ');
 
 function agentCommand(project: AgentProject, script: string, args: string[]): [string, string[]] {
-  if (project.target === localMac) return ['/bin/sh', ['-c', setup + script, 'maestro', project.cwd, ...args]];
+  if (project.target === localMac) {
+    const managed = args[0] === 'codex' ? 'PATH="$PATH:${CODEX_HOME:-$HOME/.codex}/packages/app-server-daemon/current/bin"; ' : '';
+    return ['/bin/sh', ['-c', setup + managed + script, 'maestro', project.cwd, ...args]];
+  }
   const command = ['exec sh -c', quote(setup + script), 'maestro', ...[project.cwd, ...args].map(quote)].join(' ');
   return ['ssh', [
     ...(process.env.MAESTRO_HOST_CONFIG ? ['-F', process.env.MAESTRO_HOST_CONFIG] : []),
@@ -94,6 +98,19 @@ export function openAgent(input: ProjectInput, provider: Agent, nativeId?: strin
   return spawnAgentCommand(p, agentProxy + ' exec "$@"', command);
 }
 
+export async function codexDaemon(project: AgentProject) {
+  if (!usesDefaultMacCodex(project, 'codex') || process.env.CODEX_EXEC_SERVER_URL) return;
+  const script = 'test ! -f "$HOME/.config/maestro/agent-proxy.env" && exec "$1" app-server daemon version';
+  const result = execute(...agentCommand(project, script, [project.codexBin]), { timeout: 3000, maxBuffer: 16384 });
+  result.child.stdin!.on('error', () => {});
+  result.child.stdin!.end();
+  try {
+    const { status, socketPath, appServerVersion } = JSON.parse((await result).stdout);
+    if (status === 'running' && typeof socketPath === 'string' && isAbsolute(socketPath) && typeof appServerVersion === 'string')
+      return { socketPath, version: appServerVersion };
+  } catch {}
+}
+
 export function probeProject(input: ProjectInput): Promise<Probe> {
   const p = projectInput(input);
   const probe = 'for bin do if test -x "$(command -v "$bin")" && test ! -d "$(command -v "$bin")"; then echo maestro:yes; else echo maestro:no; fi; done';
@@ -129,8 +146,9 @@ for bin do
 done`;
   const r = execute(...agentCommand(project,script,[project.codexBin, project.agyBin]), {timeout: 35000, windowsHide: true});
   r.child.stdin!.on('error', () => {}); r.child.stdin!.end();
-  const [user, home, codex, agy] = (await r).stdout.split('\0').map(s => s.trim());
-  return {user, home, codex, agy};
+  const [result, daemon] = await Promise.all([r, codexDaemon(project)]);
+  const [user, home, codex, agy] = result.stdout.split('\0').map(s => s.trim());
+  return {user, home, codex: daemon ? `${codex} · 守护进程 ${daemon.version}` : codex, agy};
 }
 
 export async function inspectWorktree(project: AgentProject, request: object) {

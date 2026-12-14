@@ -5,12 +5,13 @@ import type { Agent, AgentProject, Entry, HistoryPage } from '../core/types.ts';
 import { posix } from 'node:path';
 import { goalControl } from '../core/codexCommands.ts';
 import { runsCodexGoal } from '../core/commands.ts';
-import { activity, codexItemKey, codexSkills, initializeCodex, readWeeklyLimit, threadStatus } from '../core/codex.ts';
+import { activity, codexItemKey, codexSkills, readWeeklyLimit, threadStatus } from '../core/codex.ts';
 import { agyCommandUpdates, initializeAgy, openAgySession, toolBody } from '../core/agy.ts';
 import { agyModels, codexModels } from '../core/models.ts';
-import { Rpc, unsupported } from '../core/rpc.ts';
-import { agyHistoryScope, listAgyModels, openAgent, readAgyQuota, readGitBranch } from '../core/ssh.ts';
+import { type Rpc, unsupported } from '../core/rpc.ts';
+import { agyHistoryScope, listAgyModels, readAgyQuota, readGitBranch } from '../core/ssh.ts';
 import { agySessionStatus } from '../core/agyStatus.ts';
+import { connectAgent } from './agent.ts';
 
 function sameDirectory(a: string, b: string) {
   return typeof a === 'string' && posix.isAbsolute(a) && posix.resolve(a) === posix.resolve(b);
@@ -209,10 +210,9 @@ export async function history(job: Job) {
   if (job.mode === 'agyQuota') return readAgyQuota(project);
   if (job.mode === 'commands') {
     const available = agyCommandUpdates();
-    const rpc = new Rpc(openAgent(project, agent, nativeId), available.notify, (...[method]) => { throw unsupported(method); });
+    const { rpc } = await connectAgent(job, available.notify, (...[method]) => { throw unsupported(method); });
     try {
       if (agent === 'codex') {
-        await initializeCodex(rpc);
         const skills = await codexSkills(rpc, project.cwd);
         return { commands: skills.map(s => ({ name: s.name, description: s.shortDescription || s.description })) };
       }
@@ -265,15 +265,13 @@ export async function history(job: Job) {
     }
   };
   if (job.mode === 'models' && agent === 'agy') return agyModels(await listAgyModels(project));
-  const rpc = new Rpc(openAgent(project, agent, job.mode === 'agyStatus' ? nativeId : undefined), notify, (...[method]) => {
-    throw unsupported(method);
-  });
+  let connection: Rpc | undefined;
   const statusTimeout = job.mode === 'goalStatus' ? new Error('查询目标状态超时，请稍后重试。') : undefined;
-  const statusTimer = statusTimeout && setTimeout(() => rpc.close(statusTimeout), 10000);
+  const statusTimer = statusTimeout && setTimeout(() => connection?.close(statusTimeout), 10000);
   try {
+    const { rpc, version } = await connectAgent(job, notify, (...[method]) => { throw unsupported(method); }, rpc => { connection = rpc; });
     let agyVersion: string | undefined;
     if (agent === 'codex') {
-      const version = await initializeCodex(rpc, job.mode === 'goalStatus' || job.mode === 'recover' && (!!job.goalAction || runsCodexGoal(job.message.text)));
       if (job.mode === 'models') return await codexModels(rpc);
       if (job.mode !== 'list') return await codexHistory(rpc, job, version);
     }
@@ -309,6 +307,6 @@ export async function history(job: Job) {
     throw err;
   } finally {
     clearTimeout(statusTimer);
-    rpc.close();
+    connection?.close();
   }
 }

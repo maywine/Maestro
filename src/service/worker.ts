@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
-import { openAgent, probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
-import { Rpc } from '../core/rpc.ts';
+import { probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
+import type { Rpc } from '../core/rpc.ts';
+import { connectAgent } from './agent.ts';
 import { UnconfirmedGoalError } from '../core/codexCommands.ts';
 import { history, MissingGoalAnchor, replayGoalHistory } from './history.ts';
 
@@ -110,7 +111,10 @@ async function run(job: Job) {
     message: messageInput(job.message),
     entry: (entry) => write({ type: 'entry', entry }),
     codexStatus: (codexStatus) => write({ type: 'codexStatus', codexStatus }),
-    connect: (notify, request) => (rpc = new Rpc(openAgent(job.project, job.agent, job.nativeId), notify, request)),
+    connect: (notify, request) => connectAgent(job, notify, request, connection => {
+      rpc = connection;
+      if (stopping || process.stdin.readableEnded) rpc.close(new Error('连接已停止。'));
+    }),
     syncBeforeNewTurn: () => restoreGoalHistory(undefined, undefined, true),
     restoreGoalHistory: beforeLiveTurn => restoreGoalHistory(undefined, beforeLiveTurn),
     checkpoint: async goalCheckpoint => {

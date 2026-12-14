@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { CodexGoalRun, checkpointGoalThread, fastCommand, goalControl, goalResult } from './codexCommands.ts';
 import { patchFiles } from './diffs.ts';
 import type { AgentContext, CodexItem, CodexTurn, Notification, RateLimits, Skill, ThreadResponse, TokenUsage } from './protocol.ts';
@@ -26,12 +27,6 @@ export function activity(item: CodexItem): [string, string] | null {
     case 'webSearch': return ['搜索', item.query || ''];
     default: return null;
   }
-}
-
-export async function initializeCodex(rpc: Rpc, experimentalApi = false) {
-  const result = await rpc.request('initialize', { clientInfo: { name: 'maestro', title: 'Maestro', version: '0.2.2' }, capabilities: experimentalApi ? { experimentalApi: true } : {} });
-  rpc.notify('initialized', {});
-  return result.userAgent?.match(/^[^/\s]+\/(\d[^\s]*)/)?.[1];
 }
 
 export function threadStatus(response: ThreadResponse, version?: string): CodexStatus {
@@ -230,8 +225,7 @@ export async function runCodex(ctx: AgentContext) {
     throw unsupported(method);
   };
 
-  const rpc = ctx.connect(notify, request);
-  const version = await initializeCodex(rpc, true);
+  const { rpc, version } = await ctx.connect(notify, request);
   if (command?.name === 'fast' || command?.name === 'goal') {
     if (ctx.message.images.length) throw new Error('请先移除图片，再使用会话命令。');
     if (command.name === 'fast') return fastCommand(ctx, rpc, command.args);
@@ -244,8 +238,13 @@ export async function runCodex(ctx: AgentContext) {
   const settings = { cwd: ctx.project.cwd, model: ctx.session.model || undefined, serviceTier: ctx.session.serviceTier,
     config: ctx.session.effort ? { model_reasoning_effort: ctx.session.effort } : undefined };
   let thread: ThreadResponse;
+  const busy = '原终端仍在执行任务。请在终端结束本轮后继续。';
   if (ctx.session.nativeId) {
     if (!goalPlan && ctx.session.goalNeedsResume) throw new Error('请先使用 /goal resume 恢复目标，或使用 /goal pause 暂停目标后继续会话。');
+    if (rpc.shared && goalPlan?.action !== 'attach') {
+      const current = await rpc.request('thread/read', { threadId: ctx.session.nativeId, includeTurns: false });
+      if (current.thread.status?.type === 'active') throw new Error(busy);
+    }
     if (ctx.session.goalCheckpoint && (!goalPlan || goalPlan.action === 'create')) await ctx.syncBeforeNewTurn();
     if (goalPlan && !ctx.session.goalCheckpoint) await checkpointGoalThread(ctx, rpc, ctx.session.nativeId);
     const attached = goalPlan && goalPlan.action !== 'create' ? Promise.withResolvers<void>() : undefined;
@@ -260,6 +259,22 @@ export async function runCodex(ctx: AgentContext) {
   }
   threadId = thread.thread.id;
   if (!threadId || (ctx.session.nativeId && threadId !== ctx.session.nativeId)) throw new Error('远端返回了不同的原生会话 ID。');
+  if (rpc.shared) {
+    const cwd = thread.cwd ?? thread.thread.cwd;
+    if (cwd !== settings.cwd && await realpath(cwd) !== await realpath(settings.cwd))
+      throw new Error('Codex 守护进程中的会话目录与当前项目不一致。');
+    if (thread.thread.status?.type === 'active' && goalPlan?.action !== 'attach') throw new Error(busy);
+    const { model, serviceTier, effort } = ctx.session;
+    if (ctx.session.nativeId && goalPlan?.action !== 'attach' && (
+      model && model !== thread.model || effort && effort !== thread.reasoningEffort ||
+      serviceTier && serviceTier !== (thread.serviceTier || 'default')
+    )) {
+      await rpc.request('thread/settings/update', { threadId, model: model || undefined, effort: effort || undefined, serviceTier });
+      if (model) thread.model = model;
+      if (effort) thread.reasoningEffort = effort;
+      if (serviceTier) thread.serviceTier = serviceTier;
+    }
+  }
   if (ctx.session.serviceTier && (thread.serviceTier || 'default') !== ctx.session.serviceTier)
     throw new Error('Codex 未确认快速档位，请使用 /fast off 或切换到支持的模型。');
   if (goalPlan && !ctx.session.nativeId) await ctx.checkpoint({ nativeId: threadId, turnId: '', after: true });

@@ -98,7 +98,7 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
     return { outcome: answer == null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: answer } };
   };
 
-  const rpc = ctx.connect(notify, request);
+  const { rpc } = await ctx.connect(notify, request);
   const branch = readGitBranch(ctx.project).catch(() => undefined);
   const { caps, version } = await initializeAgy(rpc);
   if (ctx.message.images.length && !caps.promptCapabilities?.image) throw new Error('远端 agy 未声明图片支持，请升级 CLI。');

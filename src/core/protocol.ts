@@ -58,7 +58,7 @@ export interface AgentContext {
   previousAgyStatus?: AgentStatus;
   agyStatus(status: AgentStatus): void;
   ask(id: number | string | null, view: Omit<AgentRequest, 'key'>): Promise<string | null>;
-  connect(notify: NotificationHandler, request: RequestHandler): Rpc;
+  connect(notify: NotificationHandler, request: RequestHandler): Promise<{rpc: Rpc; version?: string}>;
   entry(entry: Entry): void;
   codexStatus(status: CodexStatus): void;
   setModel(model: string): void;

@@ -1,10 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type WebSocket from 'ws';
 import type { Notification, ServerRequest, RpcResults } from './protocol.ts';
 // Both agent protocols use newline-delimited JSON on the SSH channel.
 import { createInterface } from 'node:readline';
 
 export type NotificationHandler = (...event: Notification) => void;
 export type RequestHandler = (...request: ServerRequest) => unknown;
+const maxFrameBytes = 16 * 1024 * 1024;
 interface Envelope {
   id?: number | string; method?: string; params?: object; result?: unknown;
   error?: {code?: number; message?: string};
@@ -16,25 +18,32 @@ export interface Connection {
 }
 
 export class Rpc implements Connection {
-  readonly child: ChildProcessWithoutNullStreams;
+  private readonly transport: ChildProcessWithoutNullStreams | WebSocket;
   private nextId: number;
   private pending = new Map<number, {resolve: (value: unknown) => void; reject: (error: unknown) => void; timer?: NodeJS.Timeout}>();
   private stderr: string;
   error: Error | null;
   readonly closed: Promise<Error>;
   private signalClose!: (err: Error) => void;
-  constructor(child: ChildProcessWithoutNullStreams, onNotification: NotificationHandler, onRequest: RequestHandler) {
-    this.child = child;
+  constructor(transport: ChildProcessWithoutNullStreams | WebSocket, onNotification: NotificationHandler, onRequest: RequestHandler) {
+    this.transport = transport;
     this.nextId = 0;
     this.stderr = '';
     this.error = null;
     this.closed = new Promise(resolve => { this.signalClose = resolve; });
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on('line', line => {
+    const receive = (line: string) => {
       if (!line.trim() || this.error) return;
       try { this.receive(JSON.parse(line), onNotification, onRequest); }
       catch (err) { this.close(new Error(`无法处理远端协议消息：${err instanceof Error ? err.message : err}`)); }
-    });
+    };
+    if (!('stdin' in transport)) {
+      transport.on('message', data => receive(data.toString()));
+      transport.on('error', err => this.close(err));
+      transport.on('close', code => this.close(new Error(`Codex 守护进程连接已结束（${code}）。`)));
+      return;
+    }
+    const child = transport;
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', receive);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-1600); });
     child.on('error', err => this.close(err));
@@ -42,9 +51,20 @@ export class Rpc implements Connection {
     child.on('close', code => this.close(new Error(this.stderr.trim() || `远端连接已结束（${code ?? '中断'}）。`)));
   }
 
+  get shared() { return !('stdin' in this.transport); }
+
   write(packet: object) {
     if (this.error) throw this.error;
-    this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
+    const data = JSON.stringify({ jsonrpc: '2.0', ...packet });
+    if ('stdin' in this.transport) this.transport.stdin.write(data + '\n');
+    else if (Buffer.byteLength(data) <= maxFrameBytes) this.transport.send(data);
+    else {
+      const bytes = Buffer.from(data);
+      for (let start = 0; start < bytes.length; start += maxFrameBytes) {
+        const end = start + maxFrameBytes;
+        this.transport.send(bytes.subarray(start, end), {binary: false, fin: end >= bytes.length});
+      }
+    }
   }
 
   request<M extends keyof RpcResults>(method: M, params: object, timeout = 45000, onTimeout: 'close' | 'reject' = 'close'): Promise<RpcResults[M]> {
@@ -98,12 +118,17 @@ export class Rpc implements Connection {
     }
     this.pending.clear();
     this.signalClose(error);
-    this.child.stdin.end();
+    const child = this.transport;
+    if (!('stdin' in child)) {
+      child.close();
+      return;
+    }
+    child.stdin.end();
     // Give the remote CLI a chance to flush its native session before closing SSH.
-    if (this.child.exitCode === null && this.child.signalCode === null) {
-      const timer = setTimeout(() => this.child.kill(), 1200);
+    if (child.exitCode === null && child.signalCode === null) {
+      const timer = setTimeout(() => child.kill(), 1200);
       timer.unref();
-      this.child.once('close', () => clearTimeout(timer));
+      child.once('close', () => clearTimeout(timer));
     }
   }
 }

@@ -3,10 +3,11 @@ import type { Model, Session } from '../core/types.ts';
 import { useEffect, useRef, useState } from 'react';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-export function useModelCatalog(id: string, binary: string, target: string, cwd: string) {
+export function useModelCatalog(id: string, binary: string, target: string, cwd: string, enabled: boolean) {
   const [catalog, setCatalog] = useState<{models: Model[]; error: string}>({ models: [], error: '' });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     setCatalog({ models: [], error: '' });
     async function load() {
@@ -22,7 +23,7 @@ export function useModelCatalog(id: string, binary: string, target: string, cwd:
     }
     load();
     return () => { current = false; };
-  }, [id, binary, target, cwd, retry]);
+  }, [id, binary, target, cwd, retry, enabled]);
   return { ...catalog, retry: () => setRetry(n => n + 1) };
 }
 

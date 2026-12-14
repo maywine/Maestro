@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.5.11 · 2026-12-14 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.11)
+
+- Mac 本机项目使用默认的 `codex` 时，会优先连接已运行的 Codex 守护进程。连接初始化失败时，Maestro 会启动独立的 Codex 进程。指定自定义 CLI 路径的项目仍使用指定程序。
+- 无需单独安装 Homebrew 版 Codex。常用路径中找不到 `codex` 时，Maestro 会查找官方托管包中的程序。点击「检测连接」可查看版本，重新打开 `/model` 可刷新模型列表。
+- 续聊时，如果终端仍在执行任务，Maestro 会提示等待。空闲会话会应用新选择的模型和推理等级。
+
 ## v0.5.10 · 2026-12-14 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.10)
 
 - 点击「加入草稿」打开引用弹窗后，可以直接编辑引用文字。确认时默认将编辑后的全文追加到草稿，也可以选中片段，只追加选中的内容。聊天记录保留原文。

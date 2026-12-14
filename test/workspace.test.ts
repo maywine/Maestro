@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { localMac } from '../src/core/types.ts';
@@ -34,7 +36,8 @@ before(() => {
   script('gh', 'touch .unexpected-gh-call; exit 1');
   script('ssh', 'test "$MAESTRO_HOST" != "local:mac" || exit 1\nfor arg do last=$arg; done\nexec sh -c "$last"');
   for (const agent of ['codex', 'agy'] as const)
-    script(agent, 'exec ' + quote(process.execPath) + ' --experimental-strip-types ' + quote(fixture) + ' load "$@"');
+    script(agent, 'if [ "$*" = "app-server daemon version" ]; then cat .daemon.json; exit; fi\n' +
+      'exec ' + quote(process.execPath) + ' --experimental-strip-types ' + quote(fixture) + ' load "$@"');
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 async function until<T>(check: () => T | Promise<T>): Promise<Exclude<T, false | null | undefined | ''>> {
@@ -242,6 +245,77 @@ test('Mac 本机项目在所选目录运行两个 Agent 并恢复原生会话', 
     await h.matches(id, (s, messages) => s.state === 'idle' && messages.at(-1)?.body === '续聊完成');
     assert.equal(h.w.store.session(id).nativeId, nativeId);
   }
+});
+
+test('Mac 默认 Codex 复用守护进程，只有初始化失败时才回退到 CLI', {skip: process.platform !== 'darwin'}, async t => {
+  const h = await setup(t, localMac);
+  const project = { ...h.project, codexBin: 'codex' };
+  const socketPath = join(project.cwd, 'codex.sock');
+  const server = createServer();
+  const daemon = new WebSocketServer({server});
+  t.after(() => {
+    for (const socket of daemon.clients) socket.terminate();
+    daemon.close();
+    server.close();
+  });
+  let model = 'shared-model', active = false, disconnect = false, rejectInit = false;
+  const methods: string[] = [];
+  daemon.on('connection', socket => socket.on('message', data => {
+    const {id, method, params} = JSON.parse(data.toString());
+    methods.push(method);
+    const reply = (result: object) => socket.send(JSON.stringify({ id, result }));
+    if (method === 'initialize') {
+      if (rejectInit) return socket.close();
+      reply({userAgent: 'codex-tui/9.8.7'});
+    } else if (method === 'model/list') {
+      if (disconnect) return socket.terminate();
+      reply({data: [{model, isDefault: true}]});
+    } else if (method === 'thread/read') {
+      reply({thread: {id: 'shared-thread', cwd: project.cwd, status: {type: active ? 'active' : 'idle'}}});
+    } else if (method === 'thread/start' || method === 'thread/resume') {
+      assert.equal(params.cwd, project.cwd);
+      if (method === 'thread/resume') assert.equal(params.threadId, 'shared-thread');
+      reply({model: 'shared-model', thread: {id: 'shared-thread', cwd: params.cwd, status: {type: 'idle'}}});
+    } else if (method === 'thread/settings/update') {
+      assert.equal(params.model, 'updated-model');
+      reply({});
+    } else if (method === 'account/rateLimits/read') reply({});
+    else if (method === 'turn/start') {
+      assert.equal(params.threadId, 'shared-thread');
+      reply({turn: {id: 'turn'}});
+      for (const threadId of ['other-thread', 'shared-thread'])
+        socket.send(JSON.stringify({method: 'item/completed', params: {threadId, turnId: 'turn', item: {id: threadId, type: 'agentMessage', text: threadId}}}));
+      socket.send(JSON.stringify({method: 'turn/completed', params: {threadId: 'shared-thread', turn: {id: 'turn', status: 'completed'}}}));
+    } else if (method !== 'initialized') assert.fail(method);
+  }));
+  server.listen(socketPath);
+  await once(server, 'listening');
+  writeFileSync(join(project.cwd, '.daemon.json'), JSON.stringify({status: 'running', socketPath, appServerVersion: '9.8.7'}));
+  assert.doesNotMatch((await h.w.probe(h.project)).details!.codex, /守护进程/);
+  assert.match((await h.w.probe(project)).details!.codex, /fixture 1.2.3 · 守护进程 9.8.7/);
+  h.w.editProject({...project, id: h.id});
+  const id = h.w.createSession({projectId: h.id, agent: 'codex'});
+  assert.equal((await h.w.refreshModels(id))[0].id, model);
+  model = 'updated-model';
+  assert.equal((await h.w.refreshModels(id))[0].id, model);
+  await h.w.send({id, text: '测试'});
+  await h.matches(id, (s, ms) => s.outcome === 'completed' && s.codexStatus?.version === '9.8.7' && ms.at(-1)?.body === 'shared-thread');
+  assert.ok(!h.w.store.history(id).messages.some(m => m.body === 'other-thread'));
+  h.w.selectModel({id, model, effort: ''});
+  await h.w.send({id, text: '更换模型'});
+  await h.matches(id, s => s.outcome === 'completed' && s.codexStatus?.model === model);
+  assert.equal(methods.filter(m => m === 'thread/settings/update').length, 1);
+  active = true;
+  await h.w.send({id, text: '不打断终端'});
+  await h.matches(id, s => s.outcome === 'failed');
+  assert.equal(methods.filter(m => m === 'turn/start').length, 2);
+  disconnect = true;
+  await assert.rejects(h.w.refreshModels(id), /守护进程连接已结束/);
+  assert.equal(existsSync(join(project.cwd, '.catalog-reads')), false);
+  rejectInit = true;
+  assert.equal((await h.w.refreshModels(id))[0].id, 'fixture-model');
+  rmSync(join(project.cwd, '.daemon.json'));
+  assert.equal((await h.w.refreshModels(id))[0].id, 'fixture-model');
 });
 
 test('侧栏中靠后的会话收到新消息仍保持原位', async t => {

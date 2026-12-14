@@ -1,5 +1,5 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
-import { localMac } from './types.ts';
+import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
@@ -590,6 +590,7 @@ export class Workspace extends EventEmitter {
       if (!models?.length) throw new Error('当前 Agent 未返回可用模型。');
       if (!this.closed) this.store.db.prepare('INSERT OR REPLACE INTO model_catalogs SELECT ?,? FROM projects WHERE id=?')
         .run(scope, JSON.stringify(models), project.id);
+      if (usesDefaultMacCodex(project, agent)) this.modelReads.delete(key);
       return models;
     }).catch(error => { this.modelReads.delete(key); throw error; });
     this.modelReads.set(key, work);

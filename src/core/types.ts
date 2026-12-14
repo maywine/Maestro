@@ -13,6 +13,8 @@ export interface ProjectInput {
   agyBin?: string;
 }
 export type AgentProject = Required<ProjectInput>;
+export const usesDefaultMacCodex = (project: AgentProject, agent: Agent) =>
+  project.target === localMac && agent === 'codex' && project.codexBin === 'codex';
 export interface Project extends AgentProject {
   id: string;
 }

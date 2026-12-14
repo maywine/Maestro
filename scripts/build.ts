@@ -32,6 +32,7 @@ if (process.platform === 'darwin') {
   await build({
     entryPoints: ['src/service/worker.ts'], outfile: dir + '/worker.mjs', bundle: true,
     platform: 'node', format: 'esm', target: 'node22',
+    banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   });
   await copyFile('src/core/worktree.py', dir + '/worktree.py');
 }
