@@ -4,13 +4,14 @@ import type { Message } from '../core/types.ts';
 export interface PromptHistory {
   entries: string[];
   index: number;
+  before?: number;
 }
 
 export function stepPromptHistory(messages: readonly Pick<Message, 'kind' | 'body'>[], text: string,
   current: PromptHistory | null, key: 'ArrowUp' | 'ArrowDown'): PromptHistory | null {
   if (current && current.entries[current.index] === text) {
     const index = key === 'ArrowUp' ? Math.min(current.index + 1, current.entries.length - 1) : current.index - 1;
-    return { entries: current.entries, index: Math.max(0, index) };
+    return { ...current, index: Math.max(0, index) };
   }
   if (key !== 'ArrowUp' || text.trim()) return null;
   const entries = [text];

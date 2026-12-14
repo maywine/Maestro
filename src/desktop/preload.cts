@@ -67,6 +67,9 @@ contextBridge.exposeInMainWorld('maestro', {
   stop: call('stop'),
   answer: call('answer'),
   history: call('history'),
+  historyPage: call('historyPage'),
+  promptBefore: call('promptBefore'),
+  quoteSources: call('quoteSources'),
   image: call('image'),
   onOpenRequest(callback) {
     let subscribed = true;

@@ -122,6 +122,9 @@ if (!app.requestSingleInstanceLock()) {
       handle(name, (...args) => Reflect.apply(workspace![name], workspace, args));
     }
     handle('history', (...args) => store.history(...args));
+    handle('historyPage', (...args) => store.historyPage(...args));
+    handle('promptBefore', (...args) => store.promptBefore(...args));
+    handle('quoteSources', (...args) => store.quoteSources(...args));
     handle('uploadFiles', async id => {
       const project = store.effectiveProject(id);
       const selection = await dialog.showOpenDialog(win!, {

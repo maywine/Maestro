@@ -70,17 +70,17 @@ export function useIndex() {
   return useRead(refresh => api.onChange(change => { if (change.index) refresh(); }), () => api.index(), []);
 }
 
-export function useHistory(id: string) {
+export function useReviewHistory(id: string) {
   // These values belong to the effect for this session and survive its refreshes.
   let revision = 0;
   const records = new Map<number, Message>();
   const [data, error] = useRead(
     refresh => api.onChange(change => { if (change.sessions.includes(id)) refresh(); }),
     async () => {
-      const diff = await api.history(id, revision);
+      const diff = await api.history(id, revision, 'reports');
       for (const msg of diff.messages) records.set(msg.id, msg);
       revision = diff.revision;
-      return { id, messages: Array.from(records.values()) };
+      return { id, messages: Array.from(records.values()).sort((a, b) => a.id - b.id) };
     }, [id]);
-  return [data?.id === id ? data.messages : [], error] as const;
+  return [data?.id === id ? data.messages : null, error] as const;
 }

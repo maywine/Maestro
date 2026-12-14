@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { maxMessages, mergeMessages, pageSize, retryAfterScroll, type PageAction } from '../src/core/messagePage.ts';
+import { Store } from '../src/core/store.ts';
+import { start, end, questionItemKey } from '../src/core/questions.ts';
+
+function fixture(t: TestContext) {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const project = store.addProject({ name: '项目', target: 'host', cwd: '/repo' });
+  const id = store.createSession(project, 'codex');
+  const other = store.createSession(project, 'agy');
+  const ids: number[] = [];
+  function fill(count: number) {
+    store.transaction(() => {
+      for (let i = 0; i < count; i++) {
+        ids.push(store.entry(id, { key: String(ids.length), kind: 'tool', body: String(ids.length), time: 1 }));
+        store.entry(other, { kind: 'assistant', body: '其他会话' });
+      }
+    });
+  }
+  let current: ReturnType<Store['historyPage']> | undefined;
+  function read(action: PageAction) {
+    const page = store.historyPage(id, action, current?.window);
+    const messages = mergeMessages(current?.messages ?? [], page.messages, page.window);
+    current = { ...page, messages };
+    return { ...page, visible: messages.map(m => m.id) };
+  }
+  return { store, id, other, read, ids, fill };
+}
+
+test('分页按会话和消息 ID 排序，页首、页尾和空会话边界准确', t => {
+  const { read, fill, ids } = fixture(t);
+  assert.deepEqual(read('latest').visible, []);
+  fill(pageSize);
+  const full = read('follow');
+  assert.deepEqual(full.visible, ids);
+  assert.equal(full.window.hasOlder, false);
+  assert.equal(full.window.hasNewer, false);
+  fill(1);
+  const latest = read('latest');
+  assert.deepEqual(latest.visible, ids.slice(1));
+  assert.equal(latest.window.hasOlder, true);
+  const first = read('older');
+  assert.deepEqual(first.visible, ids);
+  assert.equal(first.window.hasOlder, false);
+  assert.equal(first.messages.length, 1);
+});
+
+test('连续双向翻页限制消息数量，重叠部分只更新修改内容', t => {
+  const { store, id, read, fill, ids } = fixture(t);
+  fill(maxMessages + pageSize * 2 + 3);
+  const latest = read('latest');
+  assert.deepEqual(latest.visible, ids.slice(-pageSize));
+  assert.equal(latest.messages.length, pageSize);
+  assert.equal(read('follow').messages.length, 0);
+  store.entry(id, { key: '0', kind: 'tool', body: '较早的更新' });
+  const tail = store.entry(id, { key: String(ids.length - 1), kind: 'tool', append: true, body: '追加' });
+  const change = read('follow');
+  assert.deepEqual(change.messages.map(m => m.id), [tail]);
+  assert.ok(change.messages[0].body.endsWith('追加'));
+  for (let n = 2; n <= 5; n++) {
+    const page = read('older');
+    assert.deepEqual(page.visible, ids.slice(-n * pageSize).slice(0, maxMessages));
+    assert.equal(page.messages.length, pageSize);
+  }
+  const oldest = read('older');
+  assert.deepEqual(oldest.visible, ids.slice(0, maxMessages));
+  assert.equal(oldest.messages[0].body, '较早的更新');
+  assert.equal(oldest.window.hasOlder, false);
+  assert.equal(oldest.window.hasNewer, true);
+  fill(10);
+  assert.deepEqual(read('refresh').visible, oldest.visible);
+  assert.deepEqual(read('newer').visible, ids.slice(pageSize, pageSize + maxMessages));
+  assert.deepEqual(read('latest').visible, ids.slice(-pageSize));
+  fill(maxMessages);
+  assert.deepEqual(read('follow').visible, ids.slice(-maxMessages));
+  fill(1);
+  assert.equal(read('refresh').window.hasNewer, true);
+  assert.deepEqual(read('newer').visible, ids.slice(-maxMessages));
+});
+
+test('跨页定位保留提问、答复、旧引用、历史输入和变更报告', t => {
+  const { store, id, other, read, fill, ids } = fixture(t);
+  const prompt = store.entry(id, { kind: 'user', body: '第一条输入' });
+  const file = store.entry(id, { key: 'remote/t/tool:a', kind: 'tool', body: 'x'.repeat(1000) });
+  store.saveChanges(file, [{ path: 'a.ts', diff: '+test' }]);
+  fill(pageSize);
+  const key = 'remote/t/ai:call_q';
+  const question = store.entry(id, { key, kind: 'assistant', body: '选择' });
+  store.saveQuestions(question, [{ title: '甲' }, { title: '乙' }], 'native');
+  fill(maxMessages * 2);
+  const latest = read('latest');
+  assert.equal(latest.question, 'question-' + question);
+  assert.equal(latest.visible.includes(question), false);
+  const around = read({ around: question });
+  assert.equal(around.visible.length, pageSize);
+  assert.equal(around.visible[pageSize / 2], question);
+  assert.equal(around.window.hasOlder && around.window.hasNewer, true);
+  assert.equal(around.messages.find(m => m.id === question)?.originNativeTurn, 'native');
+  const answer = { questionItemId: questionItemKey('call_q', 0), question: '甲', answer: '可以' };
+  const reply = store.entry(id, { kind: 'user', body: start + JSON.stringify([answer]) + end });
+  const answered = read('refresh');
+  assert.deepEqual(answered.answers, [[answer.questionItemId, '可以']]);
+  assert.equal(answered.messages.length, 0);
+  assert.equal(store.inbox()[0].title, '乙');
+  store.dismissQuestion(id, key);
+  const closed = read('refresh');
+  assert.equal(closed.question, undefined);
+  assert.equal(closed.messages[0].questionsClosed, true);
+  assert.deepEqual(closed.answers, answered.answers);
+  assert.equal(store.quoteSources(id, [file, prompt])[0].body.length, 100);
+  assert.deepEqual(store.quoteSources(other, [file]), []);
+  assert.deepEqual(store.history(id, 0, 'reports').messages.map(m => m.id), [file]);
+  assert.equal(store.history(id).messages.length, ids.length + 4);
+  assert.equal(store.promptBefore(id)?.id, prompt);
+  assert.equal(store.promptBefore(id, prompt), undefined);
+  const foreign = store.entry(other, { kind: 'assistant', body: '其他会话' });
+  assert.deepEqual(read({ around: foreign }).visible, ids.slice(1 - pageSize).concat(reply));
+});
+
+test('首屏以外的旧提问仍可补读选项并跳转，清空上下文后不再出现', t => {
+  const { store, id, fill, read } = fixture(t);
+  store.bind(id, 'remote', 'service');
+  const question = store.entry(id, { key: 'remote/t/ai:call_legacy', kind: 'assistant', body: '旧提问' });
+  fill(pageSize);
+  assert.equal(read('latest').missingChoices, true);
+  store.restoreQuestions(id, [{ itemId: 'call_legacy', nativeTurn: 't', questions: [{ title: '旧提问' }] }]);
+  const restored = read('follow');
+  assert.equal(restored.missingChoices, false);
+  assert.equal(restored.question, 'question-' + question);
+  assert.equal(restored.messages.length, 0);
+  assert.equal(read({ around: question }).messages[0].questions?.[0].title, '旧提问');
+  store.apply(id, { session: { seq: 1, contextStart: 1, state: 'idle', requests: [] }, events: [] });
+  const cleared = store.historyPage(id, 'latest');
+  assert.equal(cleared.question, undefined);
+  assert.deepEqual(cleared.messages, []);
+  assert.deepEqual(store.quoteSources(id, [question]), []);
+});
+
+test('翻页请求返回前改变滚动方向，按当前阅读位置选择数据', t => {
+  const { store, id, fill, read, ids } = fixture(t);
+  fill(maxMessages + pageSize);
+  read('latest');
+  read('older');
+  const current = read('older').window;
+  const older = store.historyPage(id, 'older', current);
+  assert.equal(older.window.hasNewer, true);
+  assert.equal(retryAfterScroll('older', current, older.window, false), undefined);
+  assert.equal(retryAfterScroll('older', current, older.window, true), 'latest');
+  fill(1);
+  const following = store.historyPage(id, 'follow', current);
+  assert.equal(following.window.last, ids.at(-1));
+  assert.equal(retryAfterScroll('follow', current, following.window, false), 'refresh');
+  const paused = store.historyPage(id, 'refresh', current);
+  assert.equal(paused.window.first, current.first);
+  assert.equal(retryAfterScroll('refresh', current, paused.window, true), 'latest');
+});

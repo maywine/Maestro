@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { numberedDiff } from '../core/diffs.ts';
-import type { Message } from '../core/types.ts';
-import { api, Dialog, ErrorLine, explain } from './shared.tsx';
+import { api, Dialog, ErrorLine, explain, useReviewHistory } from './shared.tsx';
 
 import { useSessionDraft } from './sessionDraft.ts';
 import { DiffViewer } from './DiffViewer.tsx';
@@ -11,19 +10,20 @@ import { editReviewNote, locateReviewLines, readReviewNotes, reportedLines, save
 
 export function ReviewPanel({
   id, contextStart, open, reviewer,
-  messages, projectId, cwd,
+  projectId, cwd,
   close,
   attach,
 }: {
   id: string; contextStart: number; open: (id: string) => void; reviewer: string;
-  messages: Message[]; projectId: string; cwd: string;
+  projectId: string; cwd: string;
   close: () => void;
   attach: (body: string, clearReview?: boolean) => void;
 }) {
   const scopeField = useRef<HTMLSelectElement>(null);
   const [pageKind,setPageKind] = useState('diff');
   const [expanded, setExpanded] = useState(false);
-  const groups = useMemo(() => turnReports(messages), [messages]);
+  const [messages, historyError] = useReviewHistory(id);
+  const groups = useMemo(() => turnReports(messages ?? []), [messages]);
   const [scope, setScope] = useState('turn'),
     [turn, setTurn] = useState(''),
     [base, setBase] = useState('');
@@ -163,7 +163,7 @@ export function ReviewPanel({
         </label>}
         {scope !== 'turn' && <button className="btn small" onClick={() => setReload(n => n + 1)}>刷新 Git 变更</button>}
       </div>
-      <ErrorLine>{error}</ErrorLine>
+      <ErrorLine>{error || (scope === 'turn' && historyError)}</ErrorLine>
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>重试草稿</button></div>}
       {options.length ? (
         <>
@@ -182,9 +182,9 @@ export function ReviewPanel({
           </label>
         </>
       ) : (
-        !error && (
+        !error && !(scope === 'turn' && historyError) && (
           <p role="status">
-            {busy
+            {busy || (scope === 'turn' && !messages)
               ? '正在读取变更…'
               : scope === 'turn'
                 ? '此会话尚无 Agent 报告的文件变更。'

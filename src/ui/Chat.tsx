@@ -4,7 +4,7 @@ import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
 import { usesDefaultMacCodex } from '../core/types.ts';
 import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { isModeCommand, liveSessionCommand, sessionCommand } from '../core/commands.ts';
@@ -16,14 +16,16 @@ import { PreviewImage, SavedImage } from './SavedImage.tsx';
 import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
-import { questionItemKey, readAnswers } from '../core/questions.ts';
+import { useChatHistory } from './useChatHistory.ts';
+import { useQuoteSources, type QuoteSource } from './useQuoteSources.ts';
+import { readAnswers } from '../core/questions.ts';
 import Markdown from 'react-markdown';
 import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
 import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
 import { replyFilePaths } from './replyFilePaths.ts';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
-import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states, useHistory } from './shared.tsx';
+import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
 const time = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(stamp);
@@ -49,14 +51,14 @@ function CopyText({ text, label, iconOnly = false }: {text: string; label: strin
   </button>;
 }
 function QuoteLinks({ text, sources, jump }: {
-  text: string; sources: Map<string, ChatMessage>; jump: (reference: string) => void;
+  text: string; sources: Map<string, QuoteSource>; jump: (anchor: string, messageId: number) => void;
 }) {
   const references = quotedReferences(text).filter(reference => sources.has(reference));
   if (!references.length) return null;
   return <div className="quote-links">{references.map(reference => {
     const source = sources.get(reference)!;
     const label = source.kind === 'assistant' ? '查看原回复' : source.kind === 'error' ? '查看原报错' : '查看工具输出';
-    return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)} onClick={() => jump(reference)}>
+    return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)} onClick={() => jump('message-' + reference, source.id)}>
       {label} · {time(source.time)}
     </button>;
   })}</div>;
@@ -71,16 +73,16 @@ const Message = memo(function Message({ m, agent, attach, links, children }: {
   const label = m.kind === 'assistant' ? agents[agent] + ' 回复' : m.kind === 'error' ? '报错' : '工具输出';
   const quote = <QuoteButton source={body} label={label} disabled={!attach} attach={text =>
     attach?.(quoteText(m.kind === 'tool' && m.label ? label + ' · ' + m.label : label, text, reference))}/>;
-  if (m.kind === 'tool') return <details id={anchor} tabIndex={-1} className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary>
+  if (m.kind === 'tool') return <details data-message-id={m.id} id={anchor} tabIndex={-1} className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary>
     <div ref={body}><pre>{m.body || m.label}</pre></div>{quote}</details>;
-  if (m.kind === 'notice') return <div role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
-  if (m.kind === 'error') return <div id={anchor} tabIndex={-1} role="alert" className="chat-notice error">
+  if (m.kind === 'notice') return <div data-message-id={m.id} role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
+  if (m.kind === 'error') return <div data-message-id={m.id} id={anchor} tabIndex={-1} role="alert" className="chat-notice error">
     <CircleAlert size={16}/><div className="plain" ref={body}>{m.body}</div>{m.body && quote}</div>;
   const user = m.kind === 'user';
   const answers = user ? readAnswers(m.body) : [];
   const questionText = m.questions?.map(q => [q.title, ...(q.options || []).map(o => '- ' + o)].join('\n')).join('\n\n');
   const hasReply = !user && !!m.body && m.body !== questionText;
-  return <article id={user ? undefined : anchor} tabIndex={user ? undefined : -1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
+  return <article data-message-id={m.id} id={user ? undefined : anchor} tabIndex={user ? undefined : -1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
     <div className="message-by">{!user && <span className={'agent-mark mini ' + agent}><AgentIcon size={14} agent={agent}/></span>}
       <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body} label="复制回复" iconOnly/>}
       {hasReply && quote}</div>
@@ -150,13 +152,12 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string) => void;
 }) {
   const { id, agent, state } = session;
-  const [messages, historyError] = useHistory(id);
-  const quoteSources = useMemo(() => new Map(messages.filter(m => ['assistant', 'tool', 'error'].includes(m.kind))
-    .map(m => [messageReference(m), m])), [messages]);
-  const previousAnswers = useMemo(() => new Map(messages.flatMap(m => m.kind === 'user' ? readAnswers(m.body).map(a => [a.questionItemId, a.answer]) : [])), [messages]);
-  const latestQuestion = messages.findLast(m => !m.questionsClosed && m.questions?.some((_, index) =>
-    !previousAnswers.has(questionItemKey(m.itemId, index))));
-  const missingChoices = agent === 'codex' && messages.some(m => m.kind === 'assistant' && ((m.itemId?.startsWith('call_') && !m.questions) || (m.questions?.length && !m.originNativeTurn)));
+  const { history, error: historyError, retryHistory, loading, nearBottom, pausedForQuestion, scroll, feedContent,
+    track, jumpLatest, jumpTo, pauseQuestionFollow, load } = useChatHistory(session, focus, clearFocus);
+  const messages = history?.messages ?? [];
+  const previousAnswers = useMemo(() => new Map(history?.answers), [history?.answers]);
+  const latestQuestion = history?.question;
+  const missingChoices = agent === 'codex' && history?.missingChoices;
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
   }, [id, missingChoices, session.nativeId, session.offline]);
@@ -167,13 +168,14 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     if (draftLoaded) changeReview(previous => discardEarlierReview(previous, contextStart));
   }, [draftLoaded, contextStart, changeReview]);
   const draft = savedDraft ?? emptyDraft;
+  const quoteSources = useQuoteSources(id, messages, draft.text);
   const hasAttachments = draft.images.length > 0 || draft.files.length > 0;
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
   const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !hasAttachments;
   const [error, setError] = useState('');
   const uploading = !!preparing;
   const [sending, setSending] = useState(false);
-  const [nearBottom, setNearBottom] = useState(true);
+  const recallingPrompt = useRef(false);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
   const [handoff,setHandoff] = useState(false);
   const actionsId = useId();
@@ -183,20 +185,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     moreActions.current?.focus();
     action();
   }
-  useEffect(() => {
-    if (!focus) return;
-    const el = document.getElementById(focus.anchor);
-    if (!el) return;
-    pauseQuestionFollow();
-    el.scrollIntoView({block: 'center'});
-    el.focus({preventScroll: true});
-    clearFocus(focus);
-  }, [focus, messages, session.requests, clearFocus]);
   const [stopTurn, setStopTurn] = useState<string | null>(null);
-  const scroll = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null), files = useRef<HTMLInputElement>(null);
-  const feedContent = useRef<HTMLDivElement>(null);
-  const lastPinnedTop = useRef(0);
-  const pausedForQuestion = useRef(false);
+  const input = useRef<HTMLTextAreaElement>(null), files = useRef<HTMLInputElement>(null);
   const locked = useRef(false), mounted = useRef(true);
   const active = ['connecting','running','waiting','stopping','recovering'].includes(state);
   const needsCheck = session.imported || state === 'unknown';
@@ -237,43 +227,6 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     if (!focus) input.current?.focus();
     return () => { mounted.current = false; };
   }, []);
-  function scrollToBottom() {
-    const feed = scroll.current;
-    if (!feed) return;
-    feed.scrollTop = feed.scrollHeight;
-    lastPinnedTop.current = feed.scrollTop;
-  }
-  useLayoutEffect(() => {
-    const follow = () => {
-      if (stick.current && !pausedForQuestion.current) scrollToBottom();
-    };
-    follow();
-    const observer = new ResizeObserver(follow);
-    observer.observe(scroll.current!);
-    observer.observe(feedContent.current!);
-    return () => observer.disconnect();
-  }, []);
-  function pauseQuestionFollow() {
-    pausedForQuestion.current = true;
-    stick.current = false;
-    setNearBottom(false);
-  }
-  function jumpLatest() {
-    if (focus) clearFocus(focus);
-    input.current?.focus({ preventScroll: true });
-    pausedForQuestion.current = false;
-    stick.current = true;
-    scrollToBottom();
-    setNearBottom(true);
-  }
-  function jumpToQuote(reference: string) {
-    const source = document.getElementById('message-' + reference);
-    if (!source || !scroll.current?.contains(source)) return;
-    pauseQuestionFollow();
-    if (source instanceof HTMLDetailsElement) source.open = true;
-    source.scrollIntoView({ block: 'center' });
-    source.focus({ preventScroll: true });
-  }
   const appendToDraft = useCallback((body: string, clearReview = false) => {
     setHistoryPosition(null);
     change(old => {
@@ -289,17 +242,6 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       field.setSelectionRange(field.value.length, field.value.length);
     });
   }, [change]);
-  function track() {
-    if (pausedForQuestion.current) return;
-    const el = scroll.current;
-    if (!el) return;
-    const bottom = el.scrollHeight - el.clientHeight;
-    const reference = stick.current ? Math.min(lastPinnedTop.current, bottom) : bottom;
-    const near = reference - el.scrollTop < 80;
-    if (near && !stick.current) lastPinnedTop.current = bottom;
-    stick.current = near;
-    setNearBottom(near);
-  }
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const imgs = Array.from(e.clipboardData.items).filter(x => x.kind === 'file' && x.type.startsWith('image/')).map(x => x.getAsFile()).filter((f): f is File => f !== null);
     if (!imgs.length) return;
@@ -341,10 +283,27 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   }
   function recallPrompt(key: 'ArrowUp' | 'ArrowDown') {
     if (!savedDraft || hasAttachments) return false;
-    const next = stepPromptHistory(messages, draft.text, historyPosition, key);
+    if (recallingPrompt.current) return true;
+    const current = recalling ? historyPosition : null;
+    const recent = history?.window.hasNewer ? [] : messages;
+    const next = stepPromptHistory(recent, draft.text, current, key);
+    if (key === 'ArrowUp' && (!next || next.index === current?.index)) {
+      recallingPrompt.current = true;
+      api.promptBefore(id, current?.before ?? recent[0]?.id).then(prompt => {
+        if (!mounted.current || !prompt) return;
+        change(old => {
+          if (old !== savedDraft) return old;
+          const entries = [...(current?.entries ?? [old.text]), prompt.body];
+          setHistoryPosition({ entries, index: entries.length - 1, before: prompt.id });
+          return { ...old, text: prompt.body };
+        });
+      }).catch(err => { if (mounted.current) setError(explain(err)); })
+        .finally(() => { recallingPrompt.current = false; });
+      return true;
+    }
     if (!next) return false;
     const text = next.entries[next.index];
-    setHistoryPosition(next.index ? next : null);
+    setHistoryPosition(next.index ? { ...next, before: current?.before ?? recent[0]?.id } : null);
     if (text !== draft.text) change(old => ({ ...old, text }));
     return true;
   }
@@ -384,7 +343,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           files: sent.files.length ? old.files.filter(path => !sent.files.includes(path)) : old.files,
         };
       });
-      stick.current = true;
+      if (mounted.current && !pausedForQuestion.current) jumpLatest();
     } catch (err) { if (mounted.current) setError(explain(err)); }
     finally { locked.current = false; if (mounted.current) { setSending(false); input.current?.focus(); } }
   }
@@ -423,33 +382,41 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}>
       <div className="feed-content" ref={feedContent}>
         {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
-        {!messages.length && !active && !historyError && <div className="empty-chat">
+        {history?.window.hasOlder && <button className="btn small history-page" disabled={!!loading} onClick={() => load('older')}>
+          <ArrowUp/>{loading === 'older' ? '正在加载…' : '加载更早的消息'}
+        </button>}
+        {!history && !historyError && <div className="live-state" role="status">正在加载消息…</div>}
+        {history && !messages.length && !active && !historyError && <div className="empty-chat">
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
         </div>}
         {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
-          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpToQuote}/>}>
+          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
-        {(state === 'unknown' || session.outcome === 'failed') && <div tabIndex={-1} id={'outcome-'+session.turn} className="chat-notice notice"><span>{state==='unknown'?'请在开发机上确认原生任务是否已结束。':messages.findLast(m=>m.kind==='error')?.body || '本轮失败。'}</span>
+        {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
+          <ArrowDown/>{loading === 'newer' ? '正在加载…' : '加载后续消息'}
+        </button>}
+        {!history?.window.hasNewer && (state === 'unknown' || session.outcome === 'failed') && <div tabIndex={-1} id={'outcome-'+session.turn} className="chat-notice notice"><span>{state==='unknown'?'请在开发机上确认原生任务是否已结束。':messages.findLast(m=>m.kind==='error')?.body || '本轮失败。'}</span>
           {state==='unknown' && <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>}</div>}
-        <ErrorLine>{historyError}</ErrorLine>
-        {active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
+        {!history?.window.hasNewer && active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
           {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
       </div>
     </div>
     <div className="compose-area">
+      {historyError && <div className="draft-error" role="alert">{historyError}<button className="btn small" onClick={retryHistory}>重新加载消息</button></div>}
       {cleaned && <p role="status">工作树已清理。可以查看此会话的历史记录。</p>}
       {session.offline && <div className="chat-notice notice" role="status">离线 · 上次状态为{states[state]}。{session.requests.length > 0 && '重连后可处理请求。'}{session.offline}</div>}
       {session.requests.map(q => <AgentQuestion key={q.key + q.title + q.details} q={q} id={id} turn={session.turn || ''} unavailable={unavailable} report={setError}/>)}
       {(!nearBottom || latestQuestion) && <div className="feed-actions">
-        {!nearBottom && <button className="btn small" onClick={jumpLatest}><ArrowDown/> 最新消息</button>}
-      {latestQuestion && <button className="btn small question-link" onClick={() => {
-        const form = document.getElementById('question-' + latestQuestion.id);
-        form?.scrollIntoView({ block: 'center' });
-        form?.focus({ preventScroll: true });
-      }}>查看待回答的提问</button>}</div>}
+        {!nearBottom && <button className="btn small" onClick={() => {
+          input.current?.focus({ preventScroll: true });
+          jumpLatest();
+        }}><ArrowDown/> 最新消息</button>}
+        {latestQuestion && <button className="btn small question-link" onClick={() =>
+          jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>查看待回答的提问</button>}
+      </div>}
       {!!session.queue?.length && <button className="btn small" onClick={()=>setQueueView(true)}>待发送 {session.queue.length} 条{session.queuePaused?' · 已暂停':''}</button>}
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
@@ -458,7 +425,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       {!cleaned && !compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       {!cleaned && <div className="composer">
-        <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpToQuote}/>
+        <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpTo}/>
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
           <div key={img.key}>{savedImages.includes(img)
             ? <PreviewImage thumbnail="draft-image" src={`data:${img.mime};base64,${img.data}`} name={img.name}/>
@@ -498,7 +465,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} messages={messages} close={()=>setReview(false)} attach={appendToDraft}/>}
+    {review && <ReviewPanel contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;
