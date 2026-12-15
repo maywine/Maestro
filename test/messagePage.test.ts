@@ -101,7 +101,7 @@ test('跨页定位保留提问、答复、旧引用、历史输入和变更报�
   const answer = { questionItemId: questionItemKey('call_q', 0), question: '甲', answer: '可以' };
   const reply = store.entry(id, { kind: 'user', body: start + JSON.stringify([answer]) + end });
   const answered = read('refresh');
-  assert.deepEqual(answered.answers, [[answer.questionItemId, '可以']]);
+  assert.deepEqual(answered.answers, [[question, [[answer.questionItemId, '可以']]]]);
   assert.equal(answered.messages.length, 0);
   assert.equal(store.inbox()[0].title, '乙');
   store.dismissQuestion(id, key);
@@ -119,7 +119,11 @@ test('跨页定位保留提问、答复、旧引用、历史输入和变更报�
   assert.deepEqual(read({ around: foreign }).visible, ids.slice(1 - pageSize).concat(reply));
 });
 
-test('首屏以外的旧提问仍可补读选项并跳转，清空上下文后不再出现', t => {
+function resetEvent(seq: number) {
+  return { seq, entry: { key: seq + '/state', kind: 'state' as const, body: JSON.stringify({ contextStart: seq }), time: seq } };
+}
+
+test('首屏以外的旧提问仍可补读选项并跳转，重置上下文后保留为只读记录', t => {
   const { store, id, fill, read } = fixture(t);
   store.bind(id, 'remote', 'service');
   const question = store.entry(id, { key: 'remote/t/ai:call_legacy', kind: 'assistant', body: '旧提问' });
@@ -131,11 +135,47 @@ test('首屏以外的旧提问仍可补读选项并跳转，清空上下文后�
   assert.equal(restored.question, 'question-' + question);
   assert.equal(restored.messages.length, 0);
   assert.equal(read({ around: question }).messages[0].questions?.[0].title, '旧提问');
-  store.apply(id, { session: { seq: 1, contextStart: 1, state: 'idle', requests: [] }, events: [] });
+  const missing = store.entry(id, { key: 'remote/t/ai:call_missing', kind: 'assistant', body: '旧选项' });
+  store.apply(id, { session: { seq: 1, contextStart: 1, state: 'idle', requests: [] }, events: [resetEvent(1)] });
   const cleared = store.historyPage(id, 'latest');
   assert.equal(cleared.question, undefined);
-  assert.deepEqual(cleared.messages, []);
-  assert.deepEqual(store.quoteSources(id, [question]), []);
+  assert.equal(cleared.missingChoices, false);
+  assert.equal(read('refresh').messages.find(m => m.id === question)?.questionsClosed, true);
+  assert.equal(store.quoteSources(id, [question])[0].body, '旧提问');
+  assert.equal(store.restoreQuestions(id, [{ itemId: 'call_missing', nativeTurn: 'new', questions: [{ title: '新问题' }] }]), false);
+  assert.equal(store.history(id).messages.find(m => m.id === missing)?.questions, undefined);
+});
+
+test('跨页回放多次 clear 时保留变更和问答，重复的提问 ID 只匹配各自的回答', t => {
+  const { store, id } = fixture(t);
+  store.bind(id, 'remote', 'service');
+  const session = { seq: 8, contextStart: 7, state: 'idle' as const, requests: [] };
+  const questionItemId = questionItemKey('call_q', 0);
+  function ask(seq: number) {
+    return { seq, entry: { key: seq + '/ai:call_q', kind: 'assistant' as const, time: seq, body: '提问', questions: [{ title: '提问' }], nativeTurn: 't' + seq } };
+  }
+  function reply(seq: number, answer: string) {
+    const body = start + JSON.stringify([{ questionItemId, question: '提问', answer }]) + end;
+    return { seq, entry: { key: seq + '/user', kind: 'user' as const, time: seq, body } };
+  }
+  const file = { seq: 1, entry: { key: 't/tool:a', kind: 'tool' as const, time: 1, body: '变更', fileChanges: [{ path: 'a.ts', diff: '+test' }] } };
+  store.apply(id, { session, events: [file, ask(2)] });
+  assert.equal(store.replica(id)?.cursor, 2);
+  assert.deepEqual(store.inbox(), []);
+  store.apply(id, { session, events: [reply(3, '甲'), resetEvent(4), ask(5)] });
+  assert.deepEqual(store.inbox(), []);
+  const last = { session, events: [reply(6, '乙'), resetEvent(7), ask(8)] };
+  store.apply(id, last);
+  store.apply(id, last);
+  const page = store.historyPage(id, 'latest');
+  assert.equal(page.messages.length, 8);
+  assert.deepEqual(page.messages[0].fileChanges, file.entry.fileChanges);
+  assert.deepEqual(store.history(id, 0, 'reports').messages, []);
+  const questions = page.messages.filter(m => m.questions);
+  assert.deepEqual(questions.map(m => m.questionsClosed), [true, true, false]);
+  assert.deepEqual(page.answers, [[questions[0].id, [[questionItemId, '甲']]], [questions[1].id, [[questionItemId, '乙']]]]);
+  assert.deepEqual(store.inbox().map(item => item.anchor), ['question-' + questions[2].id]);
+  assert.deepEqual(store.history(id, 0, 'current').messages, [questions[2]]);
 });
 
 test('翻页请求返回前改变滚动方向，按当前阅读位置选择数据', t => {

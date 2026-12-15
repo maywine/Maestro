@@ -24,7 +24,7 @@ export function CloseQuestion({ sessionId, questionKey, disabled, onClosing }: {
 }
 
 export function AsyncQuestions({ item, previous, session, active, disabled, send, pauseFollow, onAnswered }: {
-  item: Message; previous: Map<string, string>; session: Session; active: boolean; disabled: boolean;
+  item: Message; previous?: Map<string, string>; session: Session; active: boolean; disabled: boolean;
   send: (text: string, turn: string, nativeTurn?: string) => Promise<unknown>; pauseFollow: () => void; onAnswered: () => void;
 }) {
   const draftKey = ['answer', session.id, item.itemId];
@@ -38,7 +38,7 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
   const rows = (item.questions || []).map((q, i) => {
     const key = questionItemKey(item.itemId, i);
     const field = values[key] || {};
-    return { ...q, key, number: i + 1, field, previous: previous.get(key), answer: field.mode === 'option' ? field.option : field.text };
+    return { ...q, key, number: i + 1, field, previous: previous?.get(key), answer: field.mode === 'option' ? field.option : field.text };
   });
   const pending = item.questionsClosed ? [] : rows.filter(q => q.previous == null);
   const missing = pending.filter(q => !q.answer?.trim());

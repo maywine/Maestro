@@ -957,7 +957,7 @@ test('删除项目只清除该项目的本机数据，可重新打开开发机�
 });
 
 for (const agent of ['codex', 'agy'] as const) {
-  test(agent + ' 压缩保留原生上下文，clear 在同一会话内重置上下文', async t => {
+  test(agent + ' 压缩保留原生上下文，clear 只重置原生上下文并保留 Maestro 历史', async t => {
     const h = await setup(t);
     writeFileSync(join(h.project.cwd, '.compact-available'), '');
     const id = h.w.createSession({ projectId: h.id, agent });
@@ -985,24 +985,33 @@ for (const agent of ['codex', 'agy'] as const) {
     await h.w.send({ id, text: '取回' });
     await h.matches(id, (s, ms) => s.outcome === 'completed' && ms.some(m => m.kind === 'assistant' && m.body === '测试编号'));
     const original = h.w.store.session(id);
+    const before = h.w.store.history(id).messages;
     await h.w.send({ id, text: '/clear' });
     const [blank] = h.w.index().sessions;
     assert.deepEqual(h.w.index().sessions.map(s => s.id), [id]);
     assert.deepEqual([blank.title, blank.sidebarPosition, blank.nativeId, blank.model, blank.effort],
       [original.title, original.sidebarPosition, null, 'second-model', 'high']);
-    assert.deepEqual(h.w.store.history(id).messages, []);
+    const reset = h.w.store.history(id).messages;
+    assert.deepEqual(reset.slice(0, -1), before);
+    assert.match(reset.at(-1)!.body, /已重置上下文/);
+    assert.deepEqual(h.w.store.history(id, 0, 'current').messages, []);
     await h.detach();
     h.attach();
     await h.w.send({ id, text: '取回' });
     const freshNative = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
     assert.notEqual(freshNative, native);
     const messages = h.w.store.history(id).messages;
-    assert.deepEqual(messages.filter(m => m.kind === 'user').map(m => m.body), ['取回']);
-    assert.ok(!messages.some(m => m.body.includes('测试编号')));
+    assert.deepEqual(messages.slice(0, reset.length), reset);
+    const current = h.w.store.history(id, 0, 'current').messages;
+    assert.deepEqual(current.filter(m => m.kind === 'user').map(m => m.body), ['取回']);
+    assert.ok(!current.some(m => m.body.includes('测试编号')));
+    const fresh = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-' + agent + '-' + freshNative + '.json'), 'utf8'));
+    assert.equal(fresh.turns.length, 1);
+    assert.equal(fresh.turns[0].items[0].content[0].text, '取回');
     await h.w.send({ id, text: '/clear 新任务' });
     assert.equal(h.w.store.session(id).title, '新任务');
     assert.equal(h.w.store.session(id).nativeId, null);
-    assert.deepEqual(h.w.store.history(id).messages, []);
+    assert.deepEqual(h.w.store.history(id).messages.slice(0, -1), messages);
     const restored = await h.w.openHistory({projectId:h.id,agent,nativeId:native});
     assert.notEqual(restored.id,id);
     assert.ok(h.w.store.history(restored.id).messages.some(m => m.body.includes('测试编号')));
@@ -1038,11 +1047,12 @@ for (const agent of ['codex','agy'] as const) {
     assert.equal(h.w.index().inbox.length,0);
   });
 }
-test('重连后同步新的上下文，重复回执和旧轮次请求不会再次清空聊天', async t => {
+test('重连后保留旧消息和图片，重复回执和旧轮次请求不会重复重置上下文', async t => {
   const h = await setup(t);
   const id = h.w.createSession({projectId:h.id, agent:'codex'});
   await h.w.send({id, text:'记住 旧消息', images:[png]});
   const old = await h.matches(id, s => s.outcome === 'completed' && s);
+  const image = h.w.store.history(id).messages.find(m=>m.images.length)!.images[0];
   const rpc = h.connect();
   t.after(() => rpc.close());
   const clear = {id, agent:'codex', project:h.project, operation:randomUUID(), turn:old.turn, message:{text:'新上下文'}};
@@ -1056,8 +1066,38 @@ test('重连后同步新的上下文，重复回执和旧轮次请求不会再�
   const current = await h.matches(id, (s, ms) => s.outcome === 'completed' && ms.some(m=>m.body==='新消息') && s);
   assert.equal(current.title, '新上下文');
   assert.notEqual(current.nativeId, old.nativeId);
-  assert.deepEqual(h.w.store.history(id).messages.filter(m=>m.kind==='user').map(m=>m.body), ['新消息']);
+  const messages = h.w.store.history(id).messages;
+  assert.deepEqual(messages.filter(m=>m.kind==='user').map(m=>m.body), ['记住 旧消息','新消息']);
+  assert.equal(messages.filter(m=>m.body.includes('已重置上下文')).length, 1);
+  assert.equal(h.w.store.image(image.id), 'data:image/png;base64,' + png.data);
   assert.equal(h.w.index().sessions.length, 1);
+});
+
+test('另一台桌面首次同步长会话时逐页读取 clear 之前的全部消息', async t => {
+  const h = await setup(t);
+  const nativeId = randomUUID();
+  const turns = Array.from({ length: 120 }, (_, i) => ({
+    id: 'turn-' + i, status: 'completed', items: [
+      { type: 'userMessage', id: 'user', content: [{ type: 'text', text: '输入 ' + i }] },
+      { type: 'agentMessage', id: 'reply', text: '回复 ' + i },
+    ],
+  }));
+  writeFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json'), JSON.stringify({ id: nativeId, cwd: h.project.cwd, turns }));
+  const { id } = await h.w.openHistory({ projectId: h.id, agent: 'codex', nativeId });
+  await h.w.send({ id, text: '/clear', confirmed: true });
+  await h.w.send({ id, text: '新任务' });
+  await h.matches(id, s => s.outcome === 'completed');
+  const original = h.w.store.history(id).messages.map(m => m.body);
+  assert.ok(original.includes('输入 0') && original.includes('回复 119') && original.includes('新任务'));
+  const store = new Store(':memory:');
+  const other = new Workspace(store, h.connect);
+  t.after(async () => { await other.shutdown(); store.close(); });
+  const copy = store.createSession(store.addProject(h.project), 'codex');
+  const { remoteId, service } = h.w.store.replica(id)!;
+  store.bind(copy, remoteId, service);
+  await other.update(copy);
+  assert.deepEqual(store.history(copy).messages.map(m => m.body), original);
+  assert.deepEqual(store.history(copy, 0, 'current').messages.filter(m => m.kind === 'user').map(m => m.body), ['新任务']);
 });
 
 test('中止后队列保持暂停，服务重启后可手动继续', async t => {
@@ -1805,6 +1845,7 @@ test('状态查询重试只记录一次，重置上下文后丢弃旧查询结�
   await Promise.all([rpc.request('send',command),rpc.request('send',command)]);
   await h.w.update(id);
   assert.equal(h.w.store.history(id).messages.filter(m=>m.kind==='user' && m.body==='/goal status').length,1);
+  const before = h.w.store.history(id).messages;
   writeFileSync(join(h.project.cwd,'.delay-goal-status'),'');
   const pending = assert.rejects(rpc.request('send',{...command,operation:randomUUID()}), /轮次已变化/);
   await until(()=>existsSync(join(h.project.cwd,'.reading-goal-status')));
@@ -1815,7 +1856,8 @@ test('状态查询重试只记录一次，重置上下文后丢弃旧查询结�
   }
   await pending;
   await h.w.update(id);
-  assert.equal(h.w.store.history(id).messages.some(m=>m.body.includes('目标已完成')),false);
+  assert.deepEqual(h.w.store.history(id).messages.slice(0, -1),before);
+  assert.deepEqual(h.w.store.history(id,0,'current').messages,[]);
 });
 
 test('首次核对前已从其他客户端完成的目标只回放历史，恢复不启动原生轮次', async t => {

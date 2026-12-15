@@ -159,7 +159,7 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
   let text = ctx.message.text;
   if (command && command.name !== 'goal') {
     const commands = await available.read(sessionId, rpc) || [];
-    if (command.name === 'help') return ['/model  选择模型', '/clear  重置当前上下文', '/goal [目标|pause|resume|edit 新目标|clear]  查看或管理目标', '/skills  选择 agy 命令或技能',
+    if (command.name === 'help') return ['/model  选择模型', '/clear  重置上下文，保留聊天记录', '/goal [目标|pause|resume|edit 新目标|clear]  查看或管理目标', '/skills  选择 agy 命令或技能',
       ...commands.filter(c => !['clear','goal'].includes(c.name)).map(c => '/' + c.name)].join('\n');
     if (['skill', 'skills'].includes(command.name)) {
       const { name, task } = splitInvocation(command.args);

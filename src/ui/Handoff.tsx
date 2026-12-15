@@ -22,7 +22,7 @@ export function Handoff({
   useEffect(() => {
     let active = true;
     api
-      .history(session.id)
+      .history(session.id, 0, 'current')
       .then((page) => active && setText(handoffText(session, page.messages)))
       .catch((e) => active && setError(explain(e)))
       .finally(() => active && setLoading(false));

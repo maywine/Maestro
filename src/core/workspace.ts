@@ -26,6 +26,12 @@ interface MutationFields {
   previousText?: string;
 }
 
+function syncCursor(page: SyncPage, after: number) {
+  const cursor = page.events.at(-1)?.seq ?? after;
+  if (cursor <= after && after < page.session.seq) throw new Error('远端会话记录不完整。请检查服务数据卷。');
+  return cursor;
+}
+
 function deletionBlock(state: string | undefined, pending: boolean, queued = 0) {
   if (queued) return '请先等待队列完成或撤回消息。';
   if (pending) return '正在核对操作回执，请稍后再删除。';
@@ -566,7 +572,8 @@ export class Workspace extends EventEmitter {
     const project = this.store.effectiveProject(id);
     const { rpc } = await this.remote(project, replica.service);
     const items = await rpc.request('questionHistory', { project, nativeId: s.nativeId, agent: s.agent }, 100000);
-    if (!this.closed && this.store.restoreQuestions(id, items)) this.change(id);
+    if (this.closed || !this.store.hasSession(id) || this.store.session(id).nativeId !== s.nativeId) return;
+    if (this.store.restoreQuestions(id, items)) this.change(id);
   }
 
   agentSource(id: string) {
@@ -665,7 +672,7 @@ export class Workspace extends EventEmitter {
           const page = await rpc.request('sync', { id: remoteId, after });
           if (page.missing) throw new Error('远端会话记录缺失。请检查服务数据卷。');
           pages.push(page);
-          after = page.events.at(-1)?.seq || after;
+          after = syncCursor(page, after);
           if (after >= page.session.seq) break;
         } while (true);
       }
@@ -876,8 +883,8 @@ export class Workspace extends EventEmitter {
           break;
         }
         idle = ['idle', 'unknown'].includes(page.session.state);
+        after = syncCursor(page, after);
         if (this.store.apply(id, page)) this.change(id);
-        after = Math.max(page.events.at(-1)?.seq ?? after, page.session.contextStart || 0);
         if (after >= page.session.seq) break;
       }
       this.nextSync.set(id, Date.now() + (idle ? 3500 : 0));

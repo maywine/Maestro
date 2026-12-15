@@ -160,7 +160,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const { history, error: historyError, retryHistory, loading, nearBottom, pausedForQuestion, scroll, feedContent,
     track, jumpLatest, jumpTo, pauseQuestionFollow, load } = useChatHistory(session, focus, clearFocus);
   const messages = history?.messages ?? [];
-  const previousAnswers = useMemo(() => new Map(history?.answers), [history?.answers]);
+  const previousAnswers = useMemo(() => new Map(history?.answers.map(([id, replies]) => [id, new Map(replies)])), [history?.answers]);
   const latestQuestion = history?.question;
   const missingChoices = agent === 'codex' && history?.missingChoices;
   useEffect(() => {
@@ -243,7 +243,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   else if (session.offline) hint = '离线，可编辑草稿';
   else if (uploading) hint = preparing === 'files' ? '正在上传到开发机…' : '正在读取图片…';
   else if (session.pending || sending) hint = '正在等待操作回执';
-  else if (clearCommand) hint = canClear ? 'Enter 重置当前上下文' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
+  else if (clearCommand) hint = canClear ? 'Enter 重置上下文，保留聊天记录' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
   else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
   else if (canSteer) hint = 'Enter 追加到当前轮次';
   else if (active) hint = 'Enter 加入下一轮队列';
@@ -421,7 +421,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         </div>}
         {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
-          {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
+          {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
             onAnswered={onAnswered}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}

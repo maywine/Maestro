@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.5.14 · 2026-12-15 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.14)
+
+- 在空闲会话中发送 `/clear`，下一条消息会从新的 Codex 或 agy 上下文开始。Maestro 会保留聊天记录、图片和文件变更。向上滚动即可查看重置前的内容，旧消息不会自动发给 Agent。
+- 重置前未回答的提问会自动关闭，已提交的回答仍可查看。交接草稿和会话轮次报告只使用当前上下文的内容。
+- 重新连接或在另一台电脑上首次同步长会话时，Maestro 会逐页读取重置前后的消息。
+
 ## v0.5.13 · 2026-12-14 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.13)
 
 - 输入或粘贴多行文字时，消息框会随内容自动增高。点击聊天记录可暂时收起消息框，草稿会保留。发送成功或清空文字后，消息框恢复原来的高度。

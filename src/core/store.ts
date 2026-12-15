@@ -10,6 +10,10 @@ type Replica = { sessionId: string; remoteId: string; service: string; cursor: n
 type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null };
 const questionCalls = "kind='assistant' AND (msgKey GLOB '*/ai:call_*' OR msgKey GLOB 'ai:call_*')";
 const questionReplies = `kind='user' AND body GLOB '${replyStart}*'`;
+const resetMarker = "msgKey GLOB 'context/*'";
+const messageContext = `(SELECT MAX(b.id) FROM messages b WHERE b.sessionId=m.sessionId AND b.id<m.id AND b.${resetMarker})`;
+const currentContext = `m.id > COALESCE((SELECT MAX(b.id) FROM messages b WHERE b.sessionId=m.sessionId AND b.${resetMarker}), 0)
+  AND NOT EXISTS (SELECT 1 FROM replicas r WHERE r.sessionId=m.sessionId AND r.cursor<json_extract(r.meta,'$.contextStart'))`;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -52,6 +56,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_by_user ON messages(sessionId, id) WHERE kind='user';
       CREATE INDEX IF NOT EXISTS messages_answers ON messages(sessionId, id) WHERE ${questionReplies};
       CREATE INDEX IF NOT EXISTS messages_calls ON messages(sessionId, id) WHERE ${questionCalls};
+      CREATE INDEX IF NOT EXISTS messages_resets ON messages(sessionId, id) WHERE ${resetMarker};
       CREATE TABLE IF NOT EXISTS images (
         id TEXT PRIMARY KEY, messageId INTEGER NOT NULL REFERENCES messages(id),
         name TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL
@@ -138,29 +143,29 @@ export class Store {
     const inbox: InboxItem[] = [];
     const answers = new Map<number, [string, string][]>();
     const missingChoices = new Set(this.db.prepare(`SELECT DISTINCT sessionId FROM messages m
-      LEFT JOIN message_questions q ON q.messageId=m.id WHERE ${questionCalls} AND q.messageId IS NULL`).all().map(row => String(row.sessionId)));
-    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data,q.dismissed,q.nativeTurn
+      LEFT JOIN message_questions q ON q.messageId=m.id WHERE ${questionCalls} AND q.messageId IS NULL AND ${currentContext}`).all().map(row => String(row.sessionId)));
+    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data,q.dismissed,q.nativeTurn,${messageContext} AS contextId,${currentContext} AS active
       FROM message_questions q JOIN messages m ON m.id=q.messageId ORDER BY q.messageId`).all();
     if (rows.length) {
       const answered = new Map<string, string>();
-      for (const row of this.db.prepare(`SELECT sessionId,body FROM messages WHERE ${questionReplies} ORDER BY sessionId,id`).all()) {
-        for (const answer of readAnswers(String(row.body))) answered.set(JSON.stringify([row.sessionId,answer.questionItemId]), answer.answer);
+      for (const row of this.db.prepare(`SELECT sessionId,body,${messageContext} AS contextId FROM messages m WHERE ${questionReplies} ORDER BY sessionId,id`).all()) {
+        for (const answer of readAnswers(String(row.body))) answered.set(JSON.stringify([row.sessionId,row.contextId,answer.questionItemId]), answer.answer);
       }
       for (const row of rows) {
         const item = String(row.msgKey).match(/(?:^|\/)ai:([^/]+)$/u)?.[1];
         if (!item) continue;
-        if (!row.nativeTurn && !/^remote\/history\/[^/]+\/ai:/.test(String(row.msgKey))) missingChoices.add(String(row.sessionId));
+        if (row.active && !row.nativeTurn && !/^remote\/history\/[^/]+\/ai:/.test(String(row.msgKey))) missingChoices.add(String(row.sessionId));
         const qs: Question[] = JSON.parse(String(row.data));
         const replies: [string, string][] = [];
         let pending: Question | undefined;
         qs.forEach((question, i) => {
           const key = questionItemKey(item, i);
-          const reply = answered.get(JSON.stringify([row.sessionId, key]));
+          const reply = answered.get(JSON.stringify([row.sessionId, row.contextId, key]));
           if (reply !== undefined) replies.push([key, reply]);
           else pending ??= question;
         });
         if (replies.length) answers.set(Number(row.id), replies);
-        if (pending && !row.dismissed) inbox.push({sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title, questionKey: String(row.msgKey)});
+        if (row.active && pending && !row.dismissed) inbox.push({sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title, questionKey: String(row.msgKey)});
       }
     }
     return this.questionCache = { inbox, answers, missingChoices };
@@ -349,20 +354,25 @@ export class Store {
     const s = page.session;
     const directoryOwnsTitle = !!page.directoryRevision &&
       !!this.db.prepare("SELECT 1 FROM directory_sync WHERE sessionId=? AND (registered=1 OR rename<>'')").get(id);
-    if (s.contextStart && s.contextStart > cursor) {
-      this.clearMessages(id);
+    if (s.contextStart && s.contextStart > cursor && s.contextStart !== JSON.parse(replica.meta).contextStart) {
+      this.questionCache = undefined;
+      this.db.prepare(`UPDATE messages AS m SET revision=? WHERE sessionId=? AND ${currentContext}
+        AND id IN (SELECT messageId FROM message_questions WHERE dismissed=0)`).run(++this.revision, id);
       this.db.prepare("UPDATE sessions SET nativeId=NULL, title=COALESCE(NULLIF(?,''), title) WHERE id=?").run(directoryOwnsTitle ? '' : s.contextTitle || '', id);
       this.db.prepare('DELETE FROM session_handoffs WHERE sessionId=?').run(id);
       this.db.prepare('DELETE FROM commit_reviews WHERE reviewer=? AND result IS NULL').run(id);
       this.db.prepare("DELETE FROM command_catalogs WHERE json_array_length(scope)=2 AND json_extract(scope,'$[1]')=?").run(id);
-      cursor = s.contextStart;
     }
     const review = this.db.prepare('SELECT base,head FROM commit_reviews WHERE reviewer=? AND result IS NULL').get(id);
     for (const { seq, entry } of page.events) {
       if (seq <= cursor) continue;
       if (seq !== cursor + 1) throw new Error('事件序号不连续。');
       if (entry.kind === 'state') {
-        const state: Partial<TurnState> = review ? JSON.parse(entry.body || '{}') : {};
+        const state: Partial<TurnState> = review || seq < (s.contextStart ?? 0) ? JSON.parse(entry.body || '{}') : {};
+        if (seq === s.contextStart || seq === state.contextStart) {
+          this.questionCache = undefined;
+          this.entry(id, { key: 'context/' + seq, kind: 'notice', body: '已重置上下文。以上消息保留在聊天记录中，不会自动发给 Agent。', time: entry.time });
+        }
         if (review && state.state === 'idle' && state.outcome === 'completed' && state.turn) {
           this.db.prepare(`UPDATE commit_reviews SET result=(SELECT body FROM messages WHERE sessionId=?
             AND kind='assistant' AND instr(msgKey,?)=1 AND body!='' ORDER BY id DESC LIMIT 1)
@@ -433,7 +443,7 @@ export class Store {
     return this.transaction(() => {
       let changed = false;
       const messages = this.db.prepare(`SELECT m.id,m.msgKey,q.data FROM messages m LEFT JOIN message_questions q ON q.messageId=m.id
-        WHERE m.sessionId=? AND m.kind='assistant' AND q.nativeTurn IS NULL`).all(id) as {id: number; msgKey: string; data: string | null}[];
+        WHERE m.sessionId=? AND m.kind='assistant' AND q.nativeTurn IS NULL AND ${currentContext}`).all(id) as {id: number; msgKey: string; data: string | null}[];
       const questions = new Map(items.map(item => [item.itemId, item]));
       for (const row of messages) {
         const key = row.msgKey.match(/(?:^|\/)ai:([^/]+)$/)?.[1];
@@ -447,10 +457,11 @@ export class Store {
     });
   }
 
-  history(id: string, after = 0, scope: 'all' | 'reports' = 'all') {
+  history(id: string, after = 0, scope: 'all' | 'current' | 'reports' = 'all') {
     this.session(id);
     const reports = scope === 'reports' ? " AND (c.changes IS NOT NULL OR (m.kind='tool' AND m.label LIKE '修改文件%'))" : '';
-    return { messages: this.readMessages(id, 'revision>?' + reports, after), revision: this.revision };
+    const context = scope === 'all' ? '' : ' AND ' + currentContext;
+    return { messages: this.readMessages(id, 'revision>?' + context + reports, after), revision: this.revision };
   }
 
   historyPage(id: string, action: PageAction, current?: MessageWindow) {
@@ -465,7 +476,7 @@ export class Store {
     const messages = this.readMessages(id, 'm.id BETWEEN ? AND ? AND (m.id<? OR m.id>? OR revision>?)',
       first, last, current?.first ?? 0, current?.last ?? 0, current?.revision ?? 0);
     const questions = this.questionState();
-    const answers = ids.flatMap(key => questions.answers.get(key) ?? []);
+    const answers = ids.filter(key => questions.answers.has(key)).map(key => [key, questions.answers.get(key)!] as const);
     const question = questions.inbox.findLast(item => item.sessionId === id)?.anchor;
     return { window, messages, answers, question, missingChoices: questions.missingChoices.has(id) };
   }
@@ -485,7 +496,8 @@ export class Store {
   }
 
   private readMessages(id: string, condition: string, ...values: number[]) {
-    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,q.dismissed,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
+    const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,
+      CASE WHEN q.data IS NOT NULL THEN q.dismissed OR NOT (${currentContext}) END AS dismissed,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
       LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND ${condition} ORDER BY id`).all(id, ...values) as unknown as MessageRow[];
     const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
     return rows.map(({msgKey, data, nativeTurn, dismissed, changes, ...fields}): Message => {

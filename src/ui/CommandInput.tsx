@@ -10,7 +10,7 @@ const common: Suggestion[] = [
   { name: 'skills', description: '选择技能或命令', insert: '/skills' },
   { name: 'skill', description: '按名称调用技能或命令', insert: '/skill ' },
   { name: 'compact', description: '压缩当前会话的上下文', insert: '/compact' },
-  { name: 'clear', description: '清空聊天视图并重置当前上下文', insert: '/clear' },
+  { name: 'clear', description: '重置 Agent 上下文，保留聊天记录', insert: '/clear' },
   { name: 'help', description: '查看命令帮助', insert: '/help' },
 ];
 const controls: Suggestion[] = [
