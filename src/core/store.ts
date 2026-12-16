@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
 import { newerRelease, stableVersion } from './releaseVersion.ts';
+import { normalizeUpdateProxy, type UpdateProxy } from './updateProxy.ts';
 
 type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
 type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null };
@@ -41,6 +42,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS hosts(target TEXT PRIMARY KEY);
       INSERT OR IGNORE INTO hosts SELECT DISTINCT target FROM projects;
       CREATE TABLE IF NOT EXISTS desktop_release (id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS desktop_update_proxy (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, address TEXT);
       CREATE TABLE IF NOT EXISTS pending_service_updates (
         target TEXT PRIMARY KEY REFERENCES hosts(target) ON DELETE CASCADE, version TEXT NOT NULL
       );
@@ -128,6 +130,18 @@ export class Store {
   }
 
   hosts() { return this.db.prepare('SELECT target FROM hosts ORDER BY target').all().map(r => String(r.target)); }
+
+  desktopUpdateProxy(): UpdateProxy {
+    const row = this.db.prepare('SELECT mode, address FROM desktop_update_proxy WHERE id=1').get();
+    return row ? normalizeUpdateProxy(row as UpdateProxy) : { mode: 'system' };
+  }
+
+  saveDesktopUpdateProxy(input: UpdateProxy) {
+    const proxy = normalizeUpdateProxy(input);
+    this.db.prepare('INSERT OR REPLACE INTO desktop_update_proxy VALUES(1,?,?)')
+      .run(proxy.mode, proxy.mode === 'manual' ? proxy.address : null);
+    return proxy;
+  }
 
   pendingServiceUpdates(version: string) {
     if (!stableVersion.test(version)) return [];

@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.5.17 · 2026-12-16 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.17)
+
+- 在左侧栏底部点击「更新代理」，可选择跟随系统、直接连接或手动设置 HTTP、HTTPS、SOCKS5 代理。设置保存在本机，只用于检查和下载客户端更新。
+- 如果更新时连接被重置，可在错误窗口点击「设置代理」，填写代理地址和端口，再点击「保存并检查」。代理地址不能包含用户名或密码。
+- 如果旧版客户端无法下载更新，可用浏览器从 GitHub Release 下载对应平台的桌面 ZIP，解压并打开新版 Maestro，再设置更新代理。
+
 ## v0.5.16 · 2026-12-16 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.16)
 
 - 左侧栏底部的「本机工作台」现在显示客户端版本。点击旁边的「检查更新」即可查找新版。侧栏收起时，先点击左上角的「显示侧栏」。

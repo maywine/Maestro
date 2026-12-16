@@ -156,9 +156,10 @@ if (!app.requestSingleInstanceLock()) {
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
       { label: '帮助', submenu: [{ id: 'desktop-update', label: '检查客户端更新…', click: () => void updates?.check() }] },
     ]);
-    updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win);
+    updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win, store);
     handle('desktopUpdateAction', updates.action);
     handle('checkDesktopUpdate', updates.check);
+    handle('saveDesktopUpdateProxy', updates.saveProxy);
     Menu.setApplicationMenu(menu);
     openWindow();
     win?.once('ready-to-show', () => { void updates?.start().catch(console.error); });

@@ -7,8 +7,9 @@ import type { Session } from '../core/types.ts';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
-import { agents, api, Dialog, ErrorLine, explain, useIndex, useRead } from './shared.tsx';
+import { ChevronRight, Folder, FolderGit2, HardDrive, Layers2, PanelLeft, Plus, Server, X } from 'lucide-react';
+import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx';
+import { DesktopStatus } from './DesktopStatus.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
@@ -74,26 +75,6 @@ function Brand({ close }: {close: (() => void) | null}) {
     {close && <button type="button" className="icon drawer-close" aria-label="收起侧栏" onClick={close}><X size={18}/></button>}
   </div>;
 }
-function DesktopStatus({ running }: {running: number}) {
-  const [update, error] = useRead(api.onDesktopUpdate, api.desktopUpdateAction, []);
-  const [checkError, setCheckError] = useState('');
-  async function check() {
-    setCheckError('');
-    try { await api.checkDesktopUpdate(); }
-    catch (err) { setCheckError(explain(err)); }
-  }
-  return <footer className="side-foot">
-    <span className="device-icon"><Monitor size={18}/></span>
-    <div><strong>本机工作台</strong>
-      {update && <small>v{update.version}</small>}
-      {running > 0 && <small>{running} 个会话运行中</small>}
-    </div>
-    <button type="button" className="btn small" title={update?.title} disabled={!update?.enabled} onClick={check}>
-      {update?.label || '检查更新'}
-    </button>
-    <ErrorLine>{error || checkError}</ErrorLine>
-  </footer>;
-}
 function App() {
   const [index, indexError] = useIndex();
   const { projects, sessions, project, projectSessions, session, select: choose, waiting } = useWorkspaceSelection(index);
@@ -146,6 +127,7 @@ function App() {
     requestAnimationFrame(() => toggle.current?.focus());
   }
   function drawerKeys(e: React.KeyboardEvent<HTMLElement>) {
+    if (!e.currentTarget.contains(e.target as Node)) return;
     if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); }
     if (e.key !== 'Tab') return;
     const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');

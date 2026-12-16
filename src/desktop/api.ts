@@ -1,5 +1,6 @@
 import type { Workspace } from '../core/workspace.ts';
 import type { Store } from '../core/store.ts';
+import type { UpdateProxy } from '../core/updateProxy.ts';
 
 export const workspaceMethods = [
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
@@ -17,11 +18,14 @@ export interface DesktopUpdateAction {
   label: string;
   title: string;
   enabled: boolean;
+  proxy: UpdateProxy;
+  canCheck: boolean;
 }
 
 type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'historyPage' | 'promptBefore' | 'quoteSources' | 'image'> & {
   desktopUpdateAction(): DesktopUpdateAction;
   checkDesktopUpdate(): Promise<void>;
+  saveDesktopUpdateProxy(proxy: UpdateProxy): void;
   uploadFiles(id: string): ReturnType<Workspace['uploadFiles']>;
 };
 export type Requests = {
@@ -31,7 +35,7 @@ export interface RequestTarget { projectId: string; sessionId: string; anchor: s
 export interface DesktopApi extends Requests {
   supportsWsl: boolean;
   supportsLocalMac: boolean;
-  onDesktopUpdate(callback: () => void): () => void;
+  onDesktopUpdate(callback: (configure: boolean) => void): () => void;
   onOpenRequest(callback: (target: RequestTarget) => void): () => void;
   onChange(callback: (change: {index: boolean; sessions: string[]}) => void): () => void;
 }

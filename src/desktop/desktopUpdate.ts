@@ -1,17 +1,27 @@
-import { app, dialog, net } from 'electron';
-import type { BrowserWindow, MenuItem, MessageBoxOptions } from 'electron';
+import { app, dialog, session } from 'electron';
+import type { BrowserWindow, MenuItem, MessageBoxOptions, Session } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promises as files } from 'original-fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { DesktopUpdateAction } from './api.ts';
+import type { Store } from '../core/store.ts';
+import type { UpdateProxy } from '../core/updateProxy.ts';
 import { desktopTarget, latestRelease, saveDesktopArchive, selectDesktopRelease } from './desktopRelease.ts';
 
 const execute = promisify(execFile);
 type Release = NonNullable<ReturnType<typeof selectDesktopRelease>>;
 
-export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | null) {
+async function updateSession(proxy: UpdateProxy) {
+  if (proxy.mode === 'system') return session.defaultSession;
+  const client = session.fromPartition('desktop-update', { cache: false });
+  await client.setProxy(proxy.mode === 'manual' ? { mode: 'fixed_servers', proxyRules: proxy.address } : { mode: 'direct' });
+  await client.closeAllConnections();
+  return client;
+}
+
+export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | null, store: Store) {
   const target = desktopTarget(process.platform, process.arch);
   const mac = process.platform === 'darwin';
   const destination = mac ? resolve(dirname(process.execPath), '../..') : dirname(process.execPath);
@@ -23,17 +33,27 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
   let preparation: Promise<string> | undefined;
   const supported = app.isPackaged && !!target;
   menu.enabled = supported;
-  let action: DesktopUpdateAction = {
+  let proxy = store.desktopUpdateProxy();
+  let action = {
     version: app.getVersion(), enabled: supported, label: '检查更新',
     title: supported ? menu.label : '请使用 Windows x64 或 Apple 芯片 Mac 正式版检查更新。',
   };
+
+  function notify(configure = false) {
+    const contents = window()?.webContents;
+    if (contents && !contents.isDestroyed()) contents.send('maestro:desktop-update', configure);
+  }
+
+  function saveProxy(input: UpdateProxy) {
+    proxy = store.saveDesktopUpdateProxy(input);
+    notify();
+  }
 
   function setAction(label: string, title: string, enabled = false) {
     menu.label = title;
     menu.enabled = enabled;
     action = { version: app.getVersion(), label, title, enabled };
-    const contents = window()?.webContents;
-    if (contents && !contents.isDestroyed()) contents.send('maestro:desktop-update');
+    notify();
   }
 
   function ask(options: MessageBoxOptions) {
@@ -42,7 +62,7 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
     return parent ? dialog.showMessageBox(parent, box) : dialog.showMessageBox(box);
   }
 
-  async function prepare(release: Release) {
+  async function prepare(release: Release, client: Session) {
     const parent = mac ? dirname(destination) : destination;
     const stage = await files.mkdtemp(join(parent, '.maestro-update-')).catch(() => {
       throw new Error('无法写入安装目录。请将 Maestro 移到有写入权限的目录后重试。');
@@ -51,7 +71,7 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
       const archive = join(stage, 'desktop.zip');
       const unpacked = join(stage, 'unpacked');
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15 * 60_000)]);
-      const response = await net.fetch(release.url, { signal, credentials: 'omit' });
+      const response = await client.fetch(release.url, { signal, credentials: 'omit' });
       let lastPercent = -1;
       await saveDesktopArchive(response, release, archive, value => {
         const percent = Math.floor(value * 100);
@@ -93,7 +113,8 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
     try {
       if (!prepared) {
         setAction('检查中…', '正在检查客户端更新…');
-        const response = await net.fetch(latestRelease, {
+        const client = await updateSession(proxy);
+        const response = await client.fetch(latestRelease, {
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
           credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/vnd.github+json' },
         });
@@ -110,7 +131,7 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
         });
         if (download.response !== 0 || lifetime.signal.aborted) return;
         setAction('下载中…', '正在下载客户端更新…');
-        preparation = prepare(release);
+        preparation = prepare(release, client);
         prepared = { release, stage: await preparation };
       }
       if (lifetime.signal.aborted || (!manual && !window())) return;
@@ -145,7 +166,17 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
       app.quit();
     } catch (error) {
       if (!lifetime.signal.aborted && (manual || preparation || prepared)) {
-        await ask({ type: 'error', message: '客户端更新失败', detail: error instanceof Error ? error.message : String(error) });
+        const detail = error instanceof Error ? error.message : String(error);
+        if (!prepared && /net::ERR_|timeout|timed out|fetch failed|network|HTTP \d{3}/i.test(detail)) {
+          const response = await ask({
+            type: 'error', message: preparation ? '下载客户端更新失败' : '检查客户端更新失败',
+            detail: '无法从 GitHub 获取更新。请检查网络连接或设置更新代理。\n' + detail,
+            buttons: ['设置代理…', '关闭'], cancelId: 1,
+          });
+          if (response.response === 0 && !lifetime.signal.aborted) notify(true);
+        } else {
+          await ask({ type: 'error', message: '客户端更新失败', detail });
+        }
       }
     } finally {
       preparation = undefined;
@@ -174,5 +205,8 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
     if (stage) await files.rm(stage, { recursive: true, force: true });
   }
 
-  return { action: () => action, check: () => check(true), start, close };
+  return {
+    action: (): DesktopUpdateAction => ({ ...action, proxy, canCheck: action.enabled && !prepared }),
+    check: () => check(true), saveProxy, start, close,
+  };
 }

@@ -6,8 +6,9 @@ contextBridge.exposeInMainWorld('maestro', {
   supportsLocalMac: process.platform === 'darwin',
   desktopUpdateAction: call('desktopUpdateAction'),
   checkDesktopUpdate: call('checkDesktopUpdate'),
+  saveDesktopUpdateProxy: call('saveDesktopUpdateProxy'),
   onDesktopUpdate(callback) {
-    const listener = () => callback();
+    const listener = (_event: Electron.IpcRendererEvent, configure: boolean) => callback(configure);
     ipcRenderer.on('maestro:desktop-update', listener);
     return () => { ipcRenderer.off('maestro:desktop-update', listener); };
   },
