@@ -65,10 +65,13 @@ async function readHostService(rpc: Connection, project: ProjectInput) {
   };
 }
 
+const retrySeconds = [1, 2, 4, 8, 16, 30, 60];
+
 export class Workspace extends EventEmitter {
   readonly store: Store;
   private connect: (project: {target: string}) => Connection;
   connections = new Map<string, { rpc: Connection; hello: Promise<string> }>();
+  private retries = new Map<string, {failures: number; retryAt: number; error: Error}>();
   private modelReads = new Map<string, Promise<Model[]>>();
   private commandReads = new Map<string, Promise<Command[]>>();
   offline = new Map<string, string>();
@@ -121,6 +124,7 @@ export class Workspace extends EventEmitter {
     }));
     return {
       hosts: this.store.hosts(), worktrees: this.store.worktrees(),
+      reconnects: Array.from(this.retries, ([target, {retryAt}]) => ({target, retryAt})),
       inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
       projects: this.store.projects(),
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
@@ -136,12 +140,12 @@ export class Workspace extends EventEmitter {
     this.change();
     return host;
   }
-  async hostStatus(target: string) {
+  async hostStatus(target: string, reconnect = false) {
     const host = sshTarget(target);
     const project = projectInput({ name: '开发机', target: host, cwd: '/' });
     const [login, maintenance, service] = await Promise.allSettled([
       hostExec(host,'id -un'), maintenanceStatus(host,this.release),
-      this.remote(project).then(({rpc}) => readHostService(rpc, project))
+      this.remote(project, undefined, reconnect).then(({rpc}) => readHostService(rpc, project))
     ]);
     const sessions = maintenance.status === 'fulfilled' ? maintenance.value.sessions.map(item => {
       const local = this.store.sessions().find(s => this.store.project(s.projectId).target === host && this.store.replica(s.id)?.remoteId === item.id);
@@ -215,15 +219,72 @@ export class Workspace extends EventEmitter {
     return id;
   }
 
-  async remote(project: {target: string}, expected?: string) {
-    if (this.closed) throw new Error('工作区已关闭。');
-    let channel = this.connections.get(project.target);
-    if (!channel || channel.rpc.error) {
-      const rpc = this.connect(project);
-      channel = { rpc, hello: rpc.request('hello', {}, 15000) };
-      this.connections.set(project.target, channel);
+  private hostReplicas(target: string) {
+    return this.store.db.prepare(`SELECT r.sessionId FROM replicas r JOIN sessions s ON r.sessionId=s.id
+      JOIN projects p ON p.id=s.projectId WHERE p.target=?`).all(target).map(row => String(row.sessionId));
+  }
+
+  private disconnected(target: string, cause: unknown, wasConnected = false) {
+    if (this.closed) return;
+    this.connections.delete(target);
+    const failures = this.retries.get(target)?.failures ?? 0;
+    const base = retrySeconds[Math.min(failures, retrySeconds.length - 1)] * 1000;
+    const minimum = base * 0.8;
+    const maximum = Math.min(60000, base * 1.2);
+    const delay = Math.round(minimum + Math.random() * (maximum - minimum));
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    this.retries.set(target, {failures: wasConnected ? 0 : failures + 1, retryAt: Date.now() + delay, error});
+    for (const id of this.hostReplicas(target)) this.offline.set(id, error.message);
+    this.change();
+  }
+
+  private openChannel(project: {target: string}, reconnect: boolean) {
+    const {target} = project;
+    const retry = this.retries.get(target);
+    if (retry && retry.failures > 0 && !reconnect && Date.now() < retry.retryAt) throw retry.error;
+    let rpc: Connection | undefined;
+    try {
+      rpc = this.connect(project);
+      const channel = {rpc, hello: rpc.request('hello', {}, 15000)};
+      this.connections.set(target, channel);
+      if (retry && retry.retryAt > Date.now()) {
+        retry.retryAt = 0;
+        this.change();
+      }
+      return channel;
+    } catch (cause) {
+      this.disconnected(target, cause);
+      rpc?.close();
+      throw cause;
     }
-    const identity = await channel.hello;
+  }
+
+  async remote(project: {target: string}, expected?: string, reconnect = false) {
+    if (this.closed) throw new Error('工作区已关闭。');
+    const {target} = project;
+    const existing = this.connections.get(target);
+    const channel = existing ?? this.openChannel(project, reconnect);
+    let identity: string;
+    try {
+      identity = await channel.hello;
+      if (channel.rpc.error) throw channel.rpc.error;
+    } catch (cause) {
+      if (this.connections.get(target) === channel) {
+        this.disconnected(target, cause);
+        channel.rpc.close();
+      }
+      throw cause;
+    }
+    if (!existing) {
+      channel.rpc.closed?.then(error => {
+        if (this.connections.get(target) === channel) this.disconnected(target, error, true);
+      });
+      if (this.retries.delete(target)) {
+        this.directory.resume(target);
+        for (const id of this.hostReplicas(target)) this.nextSync.delete(id);
+        this.change();
+      }
+    }
     if (expected && identity !== expected)
       throw new Error('服务数据卷或 SSH 账号已改变。请恢复原连接，或添加项目并新建会话。');
     this.serviceUpdates?.connected(project.target, identity, channel.rpc);
@@ -807,11 +868,14 @@ export class Workspace extends EventEmitter {
   }
 
   refresh() {
-    this.directory.refresh();
+    if (this.closed) return;
+    this.directory.refresh(this.retries);
     const capacity = 8 - this.updates.size;
     if (capacity <= 0) return;
     const now = Date.now();
-    const due = this.store.db.prepare('SELECT sessionId FROM replicas').all()
+    const due = this.store.db.prepare(`SELECT r.sessionId,p.target FROM replicas r JOIN sessions s ON r.sessionId=s.id
+      JOIN projects p ON p.id=s.projectId`).all()
+      .filter(row => !this.retries.has(String(row.target)))
       .map(row => String(row.sessionId))
       .filter(id => !this.sending.has(id) && !this.updates.has(id) && (this.nextSync.get(id) || 0) <= now)
       .sort((a,b) => (this.nextSync.get(a) || 0) - (this.nextSync.get(b) || 0));

@@ -75,7 +75,8 @@ fieldset { margin:0; padding:0; border:0; min-width:0; }
 .session-link small,.side-foot small { font:13px/1.45 var(--sans); color:var(--nav-muted); }
 .session-link [data-state="waiting"] { color:var(--warn); }
 .session-link :is([data-state="running"],[data-state="connecting"]) { color:var(--good); }
-.side-foot { display:grid; grid-template-columns:auto 1fr; align-items:center; column-gap:10px; min-height:68px; padding:8px 0; border-top:1px solid var(--nav-border); }
+.side-foot { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:11px; min-height:75px; border-top:1px solid var(--nav-border); }
+.side-foot>svg { color:var(--nav-muted); }
 .side-foot strong,.side-foot small { display:block; font-size:13px; }
 .side-foot strong { font-weight:550; }
 .side-foot .error-line { grid-column:1/-1; }
@@ -374,6 +375,8 @@ form input.mono,form select.mono { font-size:13px; }
 .host-picker { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; }
 .host-picker label { flex:1 1 14rem; min-width:0; }
 .host-link { color:var(--nav-muted); font-size:13px; line-height:1.5; max-width:100%; overflow-wrap:anywhere; text-align:left; padding:4px 8px; border-radius:5px; }
+.reconnect-status { display:block; color:var(--warn); font-size:13px; line-height:1.6; font-variant-numeric:tabular-nums; }
+.host-detail .reconnect-status { margin-top:12px; }
 .host-detail dl {display:grid;grid-template-columns:minmax(8rem,auto) 1fr;gap:8px 14px}
 .host-detail dd {margin:0;overflow-wrap:anywhere}
 .host-detail h3 { font-size:14px; margin:16px 0 4px; }

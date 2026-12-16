@@ -14,6 +14,7 @@ interface Envelope {
 export interface Connection {
   request<M extends keyof RpcResults>(method: M, params: object, timeout?: number, onTimeout?: 'close' | 'reject'): Promise<RpcResults[M]>;
   error?: Error | null;
+  readonly closed?: Promise<Error>;
   close(): void;
 }
 

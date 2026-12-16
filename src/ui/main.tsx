@@ -12,7 +12,7 @@ import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx'
 import { DesktopStatus } from './DesktopStatus.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
-import { Hosts } from './Hosts.tsx';
+import { Hosts, ReconnectStatus } from './Hosts.tsx';
 import { CloseQuestion } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
 import { Chat } from './Chat.tsx';
@@ -195,7 +195,7 @@ function App() {
         <button className="btn small" onClick={()=>setModal('hosts')}>开发机管理</button></div>
         <section className="nav-group"><header><span>项目</span><button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button></header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
-          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/>{hostLabel(host)}</button>
+          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/><span>{hostLabel(host)}<ReconnectStatus retryAt={index?.reconnects.find(r => r.target === host)?.retryAt}/></span></button>
           {projects.filter(p=>p.target===host).map(p => <button key={p.id} title={p.name} className={'project-link ' + (project?.id === p.id ? 'selected' : '')} onClick={() => select(p.id, null)} aria-current={project?.id === p.id ? 'true' : undefined}>
             <FolderGit2 size={17}/><span>{p.name}</span>{sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting') ? <small className="nav-wait">等待确认</small> : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
           </button>)}</div>)}
@@ -224,7 +224,7 @@ function App() {
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
-    {modal==='hosts' && <Hosts hosts={index?.hosts || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
+    {modal==='hosts' && <Hosts hosts={index?.hosts || []} reconnects={index?.reconnects || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<div className="inbox-row" key={s.id+item.anchor}>

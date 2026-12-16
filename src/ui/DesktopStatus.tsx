@@ -1,4 +1,4 @@
-import { Download, Monitor, PackageOpen } from 'lucide-react';
+import { Activity, Download, Monitor, PackageOpen } from 'lucide-react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { normalizeUpdateProxy, type UpdateProxy } from '../core/updateProxy.ts';
@@ -85,11 +85,12 @@ export function DesktopStatus({ running }: {running: number}) {
     catch (err) { setCheckError(explain(err)); }
   }
   return <footer className="side-foot">
-    <span className="device-icon"><Monitor size={18}/></span>
-    <div><strong>本机工作台</strong>
-      {update && <small>v{update.version}</small>}
-      {running > 0 && <small>{running} 个会话运行中</small>}
+    <span className="device-icon"><Monitor size={18} aria-hidden="true"/></span>
+    <div>
+      <strong title={update ? `Maestro v${update.version}` : undefined}>本机工作台</strong>
+      <small>{running ? `${running} 个会话运行中` : '本地会话存储'}</small>
     </div>
+    <Activity size={16} aria-hidden="true"/>
     <ErrorLine>{error || checkError}</ErrorLine>
     {update?.download && createPortal(<DownloadProgress download={update.download}/>, document.body)}
     {configuring && update && createPortal(<UpdateProxyDialog initial={update.proxy} canCheck={update.canCheck}

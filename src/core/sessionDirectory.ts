@@ -24,9 +24,14 @@ export class SessionDirectory {
     this.openLegacy = openLegacy;
   }
 
-  refresh() {
+  resume(target: string) {
+    if (!this.reads.has(target)) this.next.delete(target);
+  }
+
+  refresh(retries?: ReadonlyMap<string, {retryAt: number}>) {
     for (const target of this.store.hosts()) {
-      if (this.closed || this.reads.has(target) || Date.now() < (this.next.get(target) || 0)) continue;
+      const due = retries?.get(target)?.retryAt ?? this.next.get(target) ?? 0;
+      if (this.closed || this.reads.has(target) || Date.now() < due) continue;
       this.next.set(target, Date.now() + 3500);
       const work = this.sync(target).catch(() => {
         this.next.set(target, Date.now() + 5000);

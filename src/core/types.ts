@@ -167,6 +167,7 @@ export interface Session extends StoredSession, TurnState {
 }
 export interface WorkspaceIndex {
   hosts: string[];
+  reconnects: {target: string; retryAt: number}[];
   inbox: InboxItem[];
   worktrees: Worktree[];
   projects: Project[];

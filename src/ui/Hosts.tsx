@@ -1,11 +1,32 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { CheckCircle2, Clock3, FolderOpen, Info, LoaderCircle, Plus } from 'lucide-react';
 import { hostLabel, localMac } from '../core/types.ts';
-import type { SessionState } from '../core/types.ts';
+import type { SessionState, WorkspaceIndex } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
 import { hostUpdateView } from './hostUpdate.ts';
 
 type Status = Awaited<ReturnType<typeof api.hostStatus>>;
+
+export function ReconnectStatus({retryAt}: {retryAt?: number}) {
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    if (retryAt === undefined) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      const remaining = retryAt - current;
+      if (remaining > 0) timer = setTimeout(tick, remaining % 1000 || 1000);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [retryAt]);
+  if (retryAt === undefined) return null;
+  const seconds = Math.ceil((retryAt - Date.now()) / 1000);
+  return <span className="reconnect-status" role="timer">
+    {seconds > 0 ? `连接已断开，${seconds} 秒后重试` : '正在重新连接…'}
+  </span>;
+}
 
 function ServiceProgress({ title, step, version, detail }: { title: string; step?: number; version?: string; detail?: string }) {
   return <div className="service-progress" role="status">
@@ -28,10 +49,12 @@ function ServiceProgress({ title, step, version, detail }: { title: string; step
 
 function HostDetails({
   target,
+  retryAt,
   open,
   addProject,
 }: {
   target: string;
+  retryAt?: number;
   open: (id: string, projectId?: string) => void;
   addProject: () => void;
 }) {
@@ -39,29 +62,44 @@ function HostDetails({
   const [status, setStatus] = useState<Status>(),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
-  const [refresh, setRefresh] = useState<number | null>(0);
-  const reload = () => setRefresh(n => (n ?? 0) + 1);
+  const [refresh, setRefresh] = useState<{reconnect: boolean} | null>({reconnect: false});
+  const reload = () => setRefresh({reconnect: true});
+  const disconnected = retryAt !== undefined;
+  const wasDisconnected = useRef(disconnected);
+  const [reconnecting, setReconnecting] = useState(false);
+  const onRecovery = useEffectEvent(() => {
+    if (!reconnecting && !busy) setRefresh({reconnect: false});
+  });
+  useEffect(() => {
+    if (wasDisconnected.current && !disconnected) onRecovery();
+    wasDisconnected.current = disconnected;
+  }, [disconnected]);
   const view = status && hostUpdateView(status, local);
   useEffect(() => {
     if (refresh === null) return;
     let live = true,
       timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
+    const load = async (reconnect = false) => {
       try {
-        const s = await api.hostStatus(target);
+        setReconnecting(reconnect);
+        const s = await api.hostStatus(target, reconnect);
         if (live) {
+          if (reconnect && s.service) wasDisconnected.current = false;
           setStatus(s);
           setError('');
           const next = hostUpdateView(s, local);
+          if (!s.login && !s.service) return;
           if (next.state === 'active') timer = setTimeout(load, 4000);
           else if (next.state === 'failed' && s.update?.retryAt)
             timer = setTimeout(load, Math.max(4000, s.update.retryAt - Date.now()));
         }
       } catch (e) {
         if (live) setError(explain(e));
+      } finally {
+        if (live) setReconnecting(false);
       }
     };
-    load();
+    load(refresh.reconnect);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -72,6 +110,7 @@ function HostDetails({
     setBusy(true);
     setError('');
     setRefresh(null);
+    setReconnecting(false);
     setStatus({ ...status, update: { phase: 'preparing', version: status.desktop } });
     try {
       await api.installHost(target);
@@ -86,6 +125,7 @@ function HostDetails({
   const probe = status?.service?.probe;
   return (
     <section className="host-detail">
+      <ReconnectStatus retryAt={retryAt}/>
       {status ? (
         <>
           <dl>
@@ -167,8 +207,8 @@ function HostDetails({
       )}
       <ErrorLine>{error}</ErrorLine>
       <footer className="form-actions">
-        <button className="btn" disabled={busy} onClick={reload}>
-          刷新
+        <button className="btn" disabled={busy || reconnecting} onClick={reload}>
+          {disconnected ? '立即重连' : '刷新'}
         </button>
         {!local && status?.login && !status.service && view?.state !== 'active' && (
           <button
@@ -202,12 +242,14 @@ function HostDetails({
 
 export function Hosts({
   hosts,
+  reconnects,
   initial,
   close,
   open,
   addProject,
 }: {
   hosts: string[];
+  reconnects: WorkspaceIndex['reconnects'];
   initial?: string;
   close: () => void;
   open: (id: string, projectId?: string) => void;
@@ -245,7 +287,7 @@ export function Hosts({
               <Plus aria-hidden="true"/>添加开发机
             </button>
           </div>
-          <HostDetails key={selected} target={selected} open={open} addProject={() => addProject(selected)}/>
+          <HostDetails key={selected} target={selected} retryAt={reconnects.find(r => r.target === selected)?.retryAt} open={open} addProject={() => addProject(selected)}/>
         </>
       )}
     </Dialog>
