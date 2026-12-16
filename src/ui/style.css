@@ -236,7 +236,7 @@ form input.mono,form select.mono { font-size:13px; }
 .send:disabled { background:var(--soft); color:var(--muted); opacity:1; }
 .send.stop { background:var(--ink); color:var(--page); }
 .native-id,.selected-model { display:flex; justify-content:center; align-items:center; gap:5px; color:var(--muted); margin-top:6px; }
-.selected-model { font-size:10px; }
+.selected-model { font-size:12px; }
 .selected-model code { max-width:26ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .native-id { font-size:12px; }
 .native-id>span { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }

@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, s
 import { fileURLToPath } from 'node:url';
 import { hostLabel, localMac } from '../core/types.ts';
 import { connectService } from '../core/transport.ts';
+import { desktopUpdates } from './desktopUpdate.ts';
 import { macService } from './macService.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ app.setName('Maestro');
 const page = new URL('../index.html', import.meta.url);
 const appIcon = fileURLToPath(new URL('./assets/maestro.png', page));
 let workspace: Workspace | undefined, store: Store, win: BrowserWindow | null, quitting = false;
+let updates: ReturnType<typeof desktopUpdates> | undefined;
 let notifyTimer: NodeJS.Timeout | null;
 let indexChanged = false;
 const changedSessions = new Set<string>();
@@ -95,7 +97,7 @@ if (!app.requestSingleInstanceLock()) {
     workspace = new Workspace(store, project => project.target === localMac && local
       ? local.connect()
       : connectService(project), {
-      local, version: app.getVersion(),
+      local, version: app.getVersion(), packaged: app.isPackaged,
       archive: fileURLToPath(new URL('./maestro-service.tar.gz', page)),
       inspector: fileURLToPath(new URL('./maintenance.py', page)),
     });
@@ -150,10 +152,14 @@ if (!app.requestSingleInstanceLock()) {
       respond(permission === 'clipboard-sanitized-write' && contents === win?.webContents &&
         details.isMainFrame && details.requestingUrl === page.href);
     });
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
+    const menu = Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-    ]));
+      { label: '帮助', submenu: [{ id: 'desktop-update', label: '检查客户端更新…', click: () => void updates?.check() }] },
+    ]);
+    updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win);
+    Menu.setApplicationMenu(menu);
     openWindow();
+    win?.once('ready-to-show', () => { void updates?.start().catch(console.error); });
     app.on('activate', () => { if (!win) openWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
@@ -162,7 +168,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (workspace.shuttingDown) return;
     workspace.shuttingDown = true;
-    workspace.shutdown().finally(() => {
+    Promise.allSettled([workspace.shutdown(), updates?.close()]).then(() => {
       quitting = true;
       if (notifyTimer) clearTimeout(notifyTimer);
       store.close();

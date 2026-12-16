@@ -12,7 +12,7 @@ await copyFile('src/ui/index.html', 'dist/index.html');
 await cp('assets', 'dist/assets', { recursive: true });
 await build({
   entryPoints: ['src/desktop/main.ts'], outfile: 'dist/desktop/main.mjs', bundle: true,
-  platform: 'node', format: 'esm', target: 'node22', external: ['electron'],
+  platform: 'node', format: 'esm', target: 'node22', external: ['electron', 'original-fs'],
 });
 await build({
   entryPoints: ['src/desktop/preload.cts'], outfile: 'dist/desktop/preload.cjs', bundle: true,

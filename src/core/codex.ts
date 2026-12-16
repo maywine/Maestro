@@ -235,8 +235,9 @@ export async function runCodex(ctx: AgentContext) {
   if (goalPlan && 'goalStatus' in goalPlan) return goalPlan;
   const invocation = goalRun ? {} : await codexInput(ctx, rpc);
   if (invocation.note) return invocation.note;
-  const settings = { cwd: ctx.project.cwd, model: ctx.session.model || undefined, serviceTier: ctx.session.serviceTier,
-    config: ctx.session.effort ? { model_reasoning_effort: ctx.session.effort } : undefined };
+  const turnSettings = { model: ctx.session.model || undefined, effort: ctx.session.effort || undefined };
+  const settings = { cwd: ctx.project.cwd, model: turnSettings.model, serviceTier: ctx.session.serviceTier,
+    config: turnSettings.effort ? { model_reasoning_effort: turnSettings.effort } : undefined };
   let thread: ThreadResponse;
   const busy = '原终端仍在执行任务。请在终端结束本轮后继续。';
   if (ctx.session.nativeId) {
@@ -288,6 +289,12 @@ export async function runCodex(ctx: AgentContext) {
     listening.resolve();
   }
   if (!goalRun) listen();
+  const startsImplicitTurn = invocation.compact || goalPlan?.action === 'create' || goalPlan?.action === 'resume';
+  const settingsDiffer = (turnSettings.model && turnSettings.model !== initial.model) ||
+    (turnSettings.effort && turnSettings.effort !== initial.effort);
+  if (startsImplicitTurn && settingsDiffer) {
+    await rpc.request('thread/settings/update', { threadId, ...turnSettings });
+  }
   if (!initial.branch && initial.cwd === ctx.project.cwd) {
     readGitBranch(ctx.project).then(branch => {
       if (accepting && branch && status.cwd === initial.cwd) updateStatus({ branch });
@@ -343,7 +350,7 @@ export async function runCodex(ctx: AgentContext) {
   } else {
     const input = userInput(invocation.text, ctx.message.images);
     for (const { name, path } of invocation.skills || []) input.push({ type: 'skill', name, path });
-    const response = await rpc.request('turn/start', { threadId, input, effort: ctx.session.effort || undefined });
+    const response = await rpc.request('turn/start', { threadId, input, ...turnSettings });
     turnId = response.turn.id;
   }
   if (earlyUsage.has(turnId)) updateUsage(earlyUsage.get(turnId)!);

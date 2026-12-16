@@ -63,9 +63,9 @@ jobs:
           cache: npm
       - run: npm ci
       - uses: actions/setup-go@v5
-        if: matrix.target == 'mac'
         with:
           go-version-file: go.mod
+      - run: go test ./cmd/desktop-updater
       - name: Package the desktop download
         shell: bash
         env:

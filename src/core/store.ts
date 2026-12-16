@@ -5,6 +5,7 @@ import { readAnswers, questionItemKey, start as replyStart } from './questions.t
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
+import { newerRelease, stableVersion } from './releaseVersion.ts';
 
 type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
 type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null };
@@ -39,6 +40,10 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS hosts(target TEXT PRIMARY KEY);
       INSERT OR IGNORE INTO hosts SELECT DISTINCT target FROM projects;
+      CREATE TABLE IF NOT EXISTS desktop_release (id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS pending_service_updates (
+        target TEXT PRIMARY KEY REFERENCES hosts(target) ON DELETE CASCADE, version TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS worktrees(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), cwd TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tree_lifecycle(tree TEXT PRIMARY KEY REFERENCES worktrees(id), base TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open');
       CREATE TABLE IF NOT EXISTS commit_reviews(reviewer TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -123,6 +128,24 @@ export class Store {
   }
 
   hosts() { return this.db.prepare('SELECT target FROM hosts ORDER BY target').all().map(r => String(r.target)); }
+
+  pendingServiceUpdates(version: string) {
+    if (!stableVersion.test(version)) return [];
+    return this.transaction(() => {
+      const previous = this.db.prepare('SELECT version FROM desktop_release WHERE id=1').get()?.version;
+      if (previous !== version) {
+        if (previous && !newerRelease(version, String(previous))) return [];
+        this.db.prepare('INSERT OR REPLACE INTO desktop_release VALUES(1,?)').run(version);
+        this.db.prepare('INSERT OR REPLACE INTO pending_service_updates SELECT target,? FROM hosts').run(version);
+      }
+      return this.db.prepare('SELECT target FROM pending_service_updates WHERE version=?').all(version).map(row => String(row.target));
+    });
+  }
+
+  finishServiceUpdateCheck(target: string, version: string) {
+    this.db.prepare('DELETE FROM pending_service_updates WHERE target=? AND version=?').run(target, version);
+  }
+
   worktrees() { return this.db.prepare("SELECT w.*, l.base, COALESCE(l.status,'open') status FROM worktrees w LEFT JOIN tree_lifecycle l ON l.tree=w.id ORDER BY w.rowid").all() as unknown as Worktree[]; }
   tree(id: string) { return this.db.prepare("SELECT w.*, l.base, COALESCE(l.status,'open') status FROM worktrees w JOIN session_trees t ON t.tree=w.id LEFT JOIN tree_lifecycle l ON l.tree=w.id WHERE t.sessionId=?").get(id) as unknown as Worktree | undefined; }
   projectAt(projectId: string, treeId?: string) {

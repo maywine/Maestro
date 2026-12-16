@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, normalize, resolve } from 'node:path';
@@ -24,6 +24,10 @@ try {
   const resources = mac ? join(contents, 'Resources') : join(destination, 'resources');
   const executable = mac ? join(contents, 'MacOS', 'Maestro') : join(destination, 'Maestro.exe');
   assert.equal(existsSync(join(resources, 'service-images')), false);
+  const helper = join(resources, mac ? 'desktop-updater' : 'desktop-updater.exe');
+  const checkHelper = spawnSync(helper, [], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(checkHelper.status, 1);
+  assert.match(checkHelper.stderr, /缺少桌面更新路径/u);
   const asar = join(resources, 'app.asar');
   const application = JSON.parse(extractFile(asar, 'package.json').toString());
   assert.equal(application.version, version);

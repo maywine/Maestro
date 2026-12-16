@@ -38,11 +38,11 @@ def lock():
         file.close()
         return None
 
-def identity():
+def service_value(method):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(3)
         client.connect(str(data / "service.sock"))
-        client.sendall(b'{"id":1,"method":"hello","params":{}}\n')
+        client.sendall((json.dumps(dict(id=1, method=method, params={})) + "\n").encode())
         return json.loads(client.makefile("rb").readline())["result"]
 
 def activity(db):
@@ -79,7 +79,7 @@ def install(root, image):
 def wait_ready(expected):
     for _ in range(60):
         try:
-            result = identity()
+            result = service_value("hello")
             if expected and expected != result:
                 raise RuntimeError("服务数据卷身份已更改。")
             return
@@ -119,7 +119,7 @@ def upgrade(root, digest, version, image_id, guard):
                                 if prior:
                                     if output("docker","inspect","-f","{{.Id}}",container) != prior:
                                         raise RuntimeError("服务容器已更换，请重新检查。")
-                                    if output("docker","inspect","-f","{{.State.Running}}",prior) == "true" and identity() != expected:
+                                    if output("docker","inspect","-f","{{.State.Running}}",prior) == "true" and service_value("hello") != expected:
                                         raise RuntimeError("服务身份校验失败。")
                                     subprocess.run(["docker","stop",prior], check=True, timeout=40)
                                 break
@@ -155,6 +155,16 @@ def schedule():
         if current.get("digest") == digest:
             return
         raise RuntimeError("开发机已有升级在进行。")
+    if len(sys.argv) > 5:
+        sys.stderr.reconfigure(encoding="utf-8")
+        expected_identity, expected_version = sys.argv[5:]
+        if service_value("hello") != expected_identity:
+            raise SystemExit("开发机服务身份已变化，请重新连接。")
+        current_version = service_value("version")
+        if current_version == version:
+            return
+        if current_version != expected_version:
+            raise SystemExit("准备镜像期间服务版本已变化，请重新检查。")
     save(phase="preparing", digest=digest, version=version)
     with (jobs / "latest.log").open("wb") as log:
         subprocess.Popen([sys.executable,__file__,"run",digest,version,image_id,str(guard.fileno())],

@@ -26,12 +26,22 @@ const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id 
 const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
 let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
 let timer: NodeJS.Timeout | undefined;
-let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; serviceTier?: string; goal?: ThreadGoal};
+let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; serviceTier?: string; goal?: ThreadGoal;
+  model?: string; reasoningEffort?: string};
 type InputBlock = {type: string; text?: string; url?: string; data?: string; mimeType?: string; name?: string; path?: string};
 let model = 'fixture-model';
 let effort = 'medium';
 let serviceTier: string | null = null;
-const configOptions = () => [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
+const combinedModels = existsSync(join(cwd, '.agy-combined-models'));
+const legacyModels = existsSync(join(cwd, '.agy-legacy-models'));
+const variants = [
+  { modelId: 'fixture-model', name: 'Fixture' },
+  { modelId: 'second-model-low', name: 'Second (Low)' },
+  { modelId: 'second-model-high', name: 'Second (High)' },
+];
+const configOptions = () => combinedModels ? [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
+  options: [{ group: 'models', options: variants.map(({modelId, name}) => ({ value: modelId, name })) }] }] :
+  [{ id: 'agent-model', category: 'model', type: 'select', currentValue: model,
   options: ['fixture-model', 'second-model'].map(value => ({ value, name: value })) },
   { id: 'thinking', type: 'select', category: 'thought_level', currentValue: effort,
     options: ['low', 'high'].map(value => ({ value, name: value })) }];
@@ -40,6 +50,16 @@ const update = (u: object) => event('session/update', { sessionId: nativeId, upd
 const codex = (method: string, fields: object) => event(method, { threadId: nativeId, turnId: turn, ...fields });
 function persist() {
   writeFileSync(record(nativeId), JSON.stringify(history));
+}
+function applyCodexSettings(settings: { model?: string; effort?: string }) {
+  const previousModel = model, previousEffort = effort;
+  model = settings.model ?? model;
+  effort = settings.effort ?? effort;
+  history.model = model;
+  history.reasoningEffort = effort;
+  if (model !== previousModel || effort !== previousEffort) {
+    event('thread/settings/updated', { threadId: nativeId, threadSettings: { model, effort, cwd, serviceTier } });
+  }
 }
 function finish(stopped = false) {
   clearTimeout(timer);
@@ -174,7 +194,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             agentCapabilities: {
               promptCapabilities: { image: true },
               loadSession: true,
-              sessionCapabilities: { list: {}, ...(args.includes('load') ? {} : { resume: {} }) },
+              sessionCapabilities: { list: {}, ...(args.includes('load') && !combinedModels ? {} : { resume: {} }) },
             },
           }
         : { userAgent: 'maestro/1.2.3 (fixture)' },
@@ -221,14 +241,23 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({config: {model: 'fixture-model'}});
   } else if (method === 'thread/settings/update') {
     if (p.threadId !== nativeId) { error('wrong thread settings'); continue; }
-    serviceTier = p.serviceTier;
+    if (p.serviceTier !== undefined) serviceTier = p.serviceTier;
+    applyCodexSettings(p);
     reply({});
   } else if (method === 'skills/list') {
     reply({ data: [{ cwd, skills: [{ name: 'demo', enabled: true, path: join(cwd, 'SKILL.md') }, { name: 'hidden', enabled: false, path: '/disabled' }] }] });
+  } else if (method === 'session/set_model') {
+    if (!legacyModels || p.sessionId !== nativeId || !variants.some(o => o.modelId === p.modelId)) {
+      error('invalid model ID'); continue;
+    }
+    model = p.modelId;
+    reply({});
   } else if (method === 'session/set_config_option') {
     if (p.sessionId !== nativeId || !['agent-model', 'thinking'].includes(p.configId)) { error('invalid model settings'); continue; }
+    if (combinedModels && !variants.some(o => o.modelId === p.value)) { error('expected full model ID'); continue; }
     if (p.configId === 'thinking') effort = p.value;
     else model = p.value;
+    if (p.configId === 'thinking' && existsSync(join(cwd, '.agy-reset-model'))) model = 'fixture-model';
     reply({ configOptions: configOptions() });
   } else if (method === 'account/rateLimits/read') {
     reply({ rateLimits: { limitId: 'codex', secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 1900000000 } } });
@@ -314,9 +343,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       goalTurn(1);
     }
     serviceTier = p.serviceTier ?? history.serviceTier ?? null;
-    model = p.model ?? model;
-    effort = p.config?.model_reasoning_effort ?? effort;
-    const opened = agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: 'medium',
+    if (agent === 'codex') {
+      model = history.model ?? p.model ?? model;
+      effort = history.reasoningEffort ?? p.config?.model_reasoning_effort ?? effort;
+    }
+    if (agent === 'agy' && legacyModels) {
+      reply({ sessionId: nativeId, models: { currentModelId: model, availableModels: variants } });
+      continue;
+    }
+    const opened = agent === 'agy' ? { sessionId: nativeId, configOptions: configOptions() } : { model, serviceTier, reasoningEffort: effort,
       thread: { id: nativeId, cwd, gitInfo: existsSync(join(cwd, '.git')) ? null : { branch: 'test-branch' } } };
     if (method === 'thread/resume' && existsSync(join(cwd, '.hold-resume-response'))) {
       writeFileSync(join(cwd, '.awaiting-resume-response'), '');
@@ -413,6 +448,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if ((p.sessionId || p.threadId) !== nativeId) {
       error('wrong prompt session');
       continue;
+    }
+    if (method === 'turn/start') applyCodexSettings(p);
+    if (method === 'session/prompt' && (combinedModels || legacyModels)) {
+      appendFileSync(join(cwd, '.agy-prompt-models'), model + '\n');
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';

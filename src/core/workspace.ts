@@ -2,17 +2,18 @@ import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, Proje
 import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
-import { maintenanceStatus, scheduleUpdate, type Release } from './maintenance.ts';
+import { maintenanceStatus, serviceUpdates, type Release } from './maintenance.ts';
 import { SessionDirectory } from './sessionDirectory.ts';
 import { uploadFile } from './upload.ts';
 import { basename } from 'node:path';
 import type { Store } from './store.ts';
-import type { Connection } from './rpc.ts';
+import { optionalHostRequest, type Connection } from './rpc.ts';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
 import { liveSessionCommand, sessionCommand } from './commands.ts';
+import { agyVariant } from './models.ts';
 
 type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
@@ -37,16 +38,6 @@ function deletionBlock(state: string | undefined, pending: boolean, queued = 0) 
   if (pending) return '正在核对操作回执，请稍后再删除。';
   if (['connecting', 'running', 'waiting', 'stopping', 'recovering'].includes(state || '')) return '请先结束当前轮次。';
   return '';
-}
-
-async function optionalHostRequest<T>(request: Promise<T>): Promise<T | undefined> {
-  try {
-    return await request;
-  } catch (error) {
-    if (error instanceof Error && 'remote' in error && error.remote === true && 'code' in error &&
-        (error.code === -32601 || (error.code === -32000 && error.message === '未知的服务请求'))) return undefined;
-    throw error;
-  }
 }
 
 async function readHostService(rpc: Connection, project: ProjectInput) {
@@ -93,9 +84,11 @@ export class Workspace extends EventEmitter {
 
   private directory: SessionDirectory;
   private release?: Release;
+  private serviceUpdates?: ReturnType<typeof serviceUpdates>;
   constructor(store: Store, connect: (project: {target: string}) => Connection = connectService, release?: Release) {
     super();
     this.release = release;
+    if (release) this.serviceUpdates = serviceUpdates(store, release);
     this.store = store;
     this.connect = connect;
     this.directory = new SessionDirectory(store, project => this.remote(project), removed => {
@@ -118,7 +111,10 @@ export class Workspace extends EventEmitter {
       const replica = this.store.replica(s.id);
       const meta: Partial<TurnState> = JSON.parse(replica?.meta || '{}');
       const pending = !!this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(s.id);
-      return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...this.store.modelPreference(s.id), offline: this.offline.get(s.id) || '', pending, handoff:handoffs.get(s.id), worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
+      const preference = this.store.modelPreference(s.id);
+      return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...preference,
+        modelPending: !!preference, offline: this.offline.get(s.id) || '', pending, handoff:handoffs.get(s.id),
+        worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
     });
     const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
       sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
@@ -154,7 +150,7 @@ export class Workspace extends EventEmitter {
     return {login: login.status === 'fulfilled' ? login.value.trim() : '', desktop:this.release?.version || 'dev',
       error:[login,maintenance,service].flatMap(r => r.status === 'rejected' ? [String(r.reason)] : []).join(' · '),
       service:service.status === 'fulfilled' ? service.value : undefined, sessions,
-      update:maintenance.status === 'fulfilled' ? maintenance.value.update : undefined};
+      update:this.serviceUpdates?.status(host, maintenance.status === 'fulfilled' ? maintenance.value.update : undefined)};
   }
   async viewHostSession(target: string, remoteId: string) {
     const host = sshTarget(target);
@@ -188,8 +184,8 @@ export class Workspace extends EventEmitter {
 
   async installHost(target: string) {
     const host = sshTarget(target);
-    if (!this.release) throw new Error('桌面端缺少服务安装包。');
-    await scheduleUpdate(host,this.release);
+    if (!this.serviceUpdates) throw new Error('桌面端缺少服务安装包。');
+    await this.serviceUpdates.install(host);
   }
 
   addProject(input: ProjectInput) {
@@ -229,6 +225,7 @@ export class Workspace extends EventEmitter {
     const identity = await channel.hello;
     if (expected && identity !== expected)
       throw new Error('服务数据卷或 SSH 账号已改变。请恢复原连接，或添加项目并新建会话。');
+    this.serviceUpdates?.connected(project.target, identity, channel.rpc);
     return { rpc: channel.rpc, identity };
   }
 
@@ -638,10 +635,19 @@ export class Workspace extends EventEmitter {
   }
 
   selectModel({ id, model, effort = '' }: {id: string; model: string; effort?: string}) {
-    const option = this.cachedModels(id).find(m => m.id === model);
+    const models = this.cachedModels(id);
+    let option = models.find(m => m.id === model);
+    if (!option && this.store.session(id).agent === 'agy') {
+      const variant = agyVariant(model);
+      if (variant && (!effort || effort === variant.effort)) {
+        ({ model, effort } = variant);
+        option = models.find(m => m.id === model);
+      }
+    }
     if (!option || (effort && !option.efforts.includes(effort))) throw new Error('请选择列表中的模型和推理等级。');
     this.store.db.prepare('INSERT OR REPLACE INTO model_preferences(sessionId,model,effort) VALUES(?,?,?)').run(id, model, effort);
     this.change(id);
+    return { model, effort };
   }
 
   async openHistory({ projectId, agent, nativeId, title, treeId }: {projectId: string; agent: Agent; nativeId: string; title?: string; treeId?: string}, expectedLocal?: string) {
@@ -903,6 +909,7 @@ export class Workspace extends EventEmitter {
 
   async shutdown() {
     clearInterval(this.timer);
+    this.serviceUpdates?.close();
     await this.directory.flushWrites();
     this.closed = true;
     for (const { rpc } of this.connections.values()) rpc.close();

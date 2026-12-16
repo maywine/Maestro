@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 GOFMT="$(go env GOROOT)/bin/gofmt"
-test -z "$("$GOFMT" -l service)"
+test -z "$("$GOFMT" -l service cmd/desktop-updater)"
 go vet ./...
 go test ./...
 npm run typecheck

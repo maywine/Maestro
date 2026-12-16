@@ -761,6 +761,121 @@ for (const agent of ['codex', 'agy'] as const) {
   });
 }
 
+test('agy 可用完整模型 ID 切换同一会话的模型和推理等级', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
+  await h.w.refreshModels(id);
+  await h.w.send({ id, text: '记住 会话编号' });
+  const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+  const preference = h.w.selectModel({ id, model: 'second-model-high' });
+  assert.deepEqual(preference, { model: 'second-model', effort: 'high' });
+  assert.throws(() => h.w.selectModel({ id, model: 'second-model-high', effort: 'low' }), /列表/);
+  await h.w.send({ id, text: 'check parameters' });
+  const switched = await h.matches(id, s => s.state === 'idle' && s);
+  assert.equal(switched.outcome, 'completed');
+  assert.equal(switched.agyStatus?.model, 'second-model');
+  assert.equal(switched.agyStatus?.effort, 'high');
+  await h.detach();
+  h.attach();
+  h.w.selectModel({ id, model: 'second-model', effort: 'low' });
+  await h.w.send({ id, text: '取回' });
+  const resumed = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '会话编号' && s);
+  assert.equal(resumed.nativeId, native);
+  assert.equal(resumed.agyStatus?.effort, 'low');
+});
+
+for (const mode of ['combined', 'legacy']) {
+  test('agy 排队消息和目标使用完整模型 ID 并保留上下文 · ' + mode, async t => {
+    const h = await setup(t);
+    writeFileSync(join(h.project.cwd, '.agy-' + mode + '-models'), '');
+    writeFileSync(join(h.project.cwd, '.goal-available'), '');
+    const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
+    await h.w.refreshModels(id);
+    await h.w.send({ id, text: '记住 同一会话' });
+    const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+    await h.w.send({ id, text: '审批' });
+    const waiting = await h.matches(id, s => s.state === 'waiting' && s);
+    h.w.selectModel({ id, model: 'second-model', effort: 'high' });
+    await h.w.enqueue({ id, expectedTurn: waiting.turn, text: '取回' });
+    const pending = h.w.index().sessions.find(s => s.id === id)!;
+    assert.equal(pending.modelPending, true);
+    assert.equal(pending.agyStatus?.model, 'fixture-model');
+    await h.w.answer({ id, key: waiting.requests[0].key, answer: 'allow' });
+    const queued = await h.matches(id, s => s.state === 'idle' && s.turn !== waiting.turn && s);
+    assert.equal(queued.outcome, 'completed');
+    assert.equal(h.w.store.history(id).messages.at(-1)?.body, '同一会话');
+    assert.equal(queued.modelPending, false);
+    assert.equal(queued.agyStatus?.model, 'second-model');
+    assert.equal(queued.agyStatus?.effort, 'high');
+    h.w.selectModel({ id, model: 'second-model', effort: 'low' });
+    await h.w.send({ id, text: '/goal 检查项目' });
+    const goal = await h.matches(id, s => s.state === 'idle' && s);
+    assert.equal(goal.nativeId, native);
+    assert.equal(goal.agyStatus?.effort, 'low');
+    assert.deepEqual(readFileSync(join(h.project.cwd, '.agy-prompt-models'), 'utf8').trim().split('\n'),
+      ['fixture-model', 'fixture-model', 'second-model-high', 'second-model-low']);
+  });
+}
+
+test('agy 更改推理等级时如果模型被重置，停止发送并报告失败', async t => {
+  const h = await setup(t);
+  writeFileSync(join(h.project.cwd, '.agy-reset-model'), '');
+  const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
+  await h.w.refreshModels(id);
+  h.w.selectModel({ id, model: 'second-model', effort: 'high' });
+  await h.w.send({ id, text: '检查模型' });
+  const finished = await h.matches(id, s => s.state === 'idle' && s);
+  assert.equal(finished.outcome, 'failed');
+  assert.match(h.w.store.history(id).messages.at(-1)?.body ?? '', /未确认模型/);
+  assert.ok(!existsSync(join(h.project.cwd, '.maestro-fixture-starts')));
+});
+
+test('Codex 恢复已加载的会话后，普通消息和排队消息使用新模型并保留上下文', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.refreshModels(id);
+  await h.w.send({ id, text: '记住 会话编号' });
+  const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+  h.w.selectModel({ id, model: 'second-model', effort: 'high' });
+  await h.w.send({ id, text: 'check parameters' });
+  const switched = await h.matches(id, s => s.state === 'idle' && s);
+  assert.equal(switched.outcome, 'completed');
+  assert.equal(switched.codexStatus?.model, 'second-model');
+  assert.equal(switched.codexStatus?.effort, 'high');
+  assert.equal(switched.nativeId, native);
+
+  await h.w.send({ id, text: '审批' });
+  const waiting = await h.matches(id, s => s.state === 'waiting' && s);
+  h.w.selectModel({ id, model: 'fixture-model' });
+  await h.w.enqueue({ id, expectedTurn: waiting.turn, text: '取回' });
+  const pending = h.w.index().sessions.find(s => s.id === id)!;
+  assert.equal(pending.modelPending, true);
+  assert.equal(pending.model, 'fixture-model');
+  assert.equal(pending.codexStatus?.model, 'second-model');
+  await h.w.answer({ id, key: waiting.requests[0].key, answer: 'yes' });
+  const queued = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '会话编号' && s);
+  assert.equal(queued.nativeId, native);
+  assert.equal(queued.codexStatus?.model, 'fixture-model');
+  assert.equal(queued.modelPending, false);
+});
+
+for (const text of ['/compact', '/goal 检查项目']) {
+  test('Codex 在已加载的会话中应用新模型后执行 ' + text, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+    await h.w.refreshModels(id);
+    await h.w.send({ id, text: '开始' });
+    const native = await h.matches(id, s => s.outcome === 'completed' && s.nativeId);
+    h.w.selectModel({ id, model: 'second-model', effort: 'low' });
+    await h.w.send({ id, text });
+    const finished = await h.matches(id, s => s.state === 'idle' && s);
+    assert.equal(finished.outcome, 'completed');
+    assert.equal(finished.nativeId, native);
+    assert.equal(finished.codexStatus?.model, 'second-model');
+    assert.equal(finished.codexStatus?.effort, 'low');
+  });
+}
+
 test('追加使用原生轮次和回执；异步提问保留原生选项并可补读', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });

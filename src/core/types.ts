@@ -161,6 +161,7 @@ export interface Session extends StoredSession, TurnState {
   handoff?: { sourceId: string | null };
   worktree?: Worktree;
   pending: boolean;
+  modelPending: boolean;
   offline: string;
   deletionBlock: string;
 }

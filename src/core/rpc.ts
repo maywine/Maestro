@@ -133,6 +133,16 @@ export class Rpc implements Connection {
   }
 }
 
+export async function optionalHostRequest<T>(request: Promise<T>): Promise<T | undefined> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof Error && 'remote' in error && error.remote === true && 'code' in error &&
+        (error.code === -32601 || (error.code === -32000 && error.message === '未知的服务请求'))) return undefined;
+    throw error;
+  }
+}
+
 export function unsupported(method: string) {
   return Object.assign(new Error(`客户端尚不支持 ${method}。`), { code: -32601 });
 }

@@ -8,7 +8,7 @@ import { localMac, usesDefaultMacCodex } from './types.ts';
 import { agyQuotaBuckets } from './agyStatus.ts';
 
 const execute = promisify(execFile);
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const setup = 'PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; export PATH; cd "$1" || { echo "项目目录无法访问: $1" >&2; exit 72; }; shift; ';
 const agentProxy = [
   'proxy_file="$HOME/.config/maestro/agent-proxy.env";',

@@ -223,6 +223,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const canSend = !unavailable && (!needsCheck || confirmed);
   const [localSelection, setLocalSelection] = useState<ModelPreference | null>(null);
   const selectedSession = localSelection ? { ...session, ...localSelection } : session;
+  const reported = agent === 'agy' ? session.agyStatus : session.codexStatus;
+  const modelChanged = !!selectedSession.model && (selectedSession.model !== reported?.model ||
+    !!selectedSession.effort && selectedSession.effort !== reported?.effort);
+  const pendingSwitch = (!!localSelection || session.modelPending) && modelChanged;
   useEffect(() => {
     if (localSelection && localSelection.model === session.model && localSelection.effort === (session.effort ?? ''))
       setLocalSelection(null);
@@ -235,6 +239,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
   const modeCommand = isModeCommand(agent, draft.text);
   const liveCommand = modeCommand && liveSessionCommand(draft.text) && !session.compacting && ['running','waiting'].includes(state);
+  const queueOnEnter = active && (!canSteer || pendingSwitch) && !clearCommand && !modeCommand;
   const canDeliver = !unavailable && (canSteer || (canSend && !active));
   const canClear = canSend && state === 'idle' && !session.queue?.length;
   const readyToSend = !!savedDraft && (clearCommand ? canClear : modeCommand && active ? liveCommand && !unavailable : canDeliver) && !sending && !uploading;
@@ -245,8 +250,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   else if (session.pending || sending) hint = '正在等待操作回执';
   else if (clearCommand) hint = canClear ? 'Enter 重置上下文，保留聊天记录' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
   else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
+  else if (queueOnEnter) hint = 'Enter 加入下一轮队列';
   else if (canSteer) hint = 'Enter 追加到当前轮次';
-  else if (active) hint = 'Enter 加入下一轮队列';
   else if (!canSend) hint = '请先确认远端任务状态';
   useEffect(() => {
     mounted.current = true;
@@ -298,9 +303,9 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   async function selectModel(model: string, effort: string) {
     const sent = draft;
     try {
-      await api.selectModel({ id, model, effort });
+      const preference = await api.selectModel({ id, model, effort });
       if (mounted.current) {
-        setLocalSelection({ model, effort });
+        setLocalSelection(preference);
         setError('');
         change(old => old === sent ? { ...old, text: '' } : old);
         requestAnimationFrame(() => input.current?.focus());
@@ -378,11 +383,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     if (!turn || !canStop || turn !== session.turn) return;
     try { await api.stop(id, turn); } catch (e) { if (mounted.current) setError(explain(e)); }
   }
-  const reported = agent === 'agy' ? session.agyStatus : session.codexStatus;
+  const modelLabel = [selectedSession.model, selectedSession.effort].filter(Boolean).join(' · ');
   const details = <>
     <SessionFooter session={session} project={project}/>
-    {session.model && (session.model !== reported?.model || (session.effort && session.effort !== reported?.effort)) &&
-      <div className="selected-model">已选模型 <code>{[session.model, session.effort].filter(Boolean).join(' · ')}</code></div>}
+    {modelChanged && !pendingSwitch && <div className="selected-model">已选模型 <code>{modelLabel}</code></div>}
     {session.nativeId && <div className="native-id">
       <span><MessageSquareText size={13} aria-hidden="true"/> 原生会话 ID</span>
       <code>{session.nativeId}</code>
@@ -464,7 +468,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
           recalling={recalling} onRecall={recallPrompt}
           readOnly={!savedDraft} hasAttachments={hasAttachments} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
-          onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(active && !canSteer && !clearCommand && !modeCommand)}/>
+          onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(queueOnEnter)}/>
         <div className="composer-tools">
           <input className="sr-only" type="file" accept={IMAGE_TYPES.join(',')} multiple ref={files} tabIndex={-1} onChange={e => {
             const selected = Array.from(e.target.files ?? []);
@@ -477,11 +481,12 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           <button type="button" className="attach" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
             title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{preparing === 'files' ? '上传中…' : '上传文件'}</span></button>
           <span id="send-hint" className="send-hint" role="status">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
-          {active && !clearCommand && !modeCommand && <button className="btn small" disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
+          {active && !clearCommand && !modeCommand && <button className={pendingSwitch ? 'btn primary small' : 'btn small'} disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
-          {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? "btn primary small" : "send"} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !hasAttachments)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
+          {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? (queueOnEnter ? 'btn small' : 'btn primary small') : 'send'} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !hasAttachments)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
+      {pendingSwitch && <div className="selected-model" role="status">下一轮模型 <code title={modelLabel}>{modelLabel}</code></div>}
       {compact
         ? <details className="session-details"><summary>会话详情</summary>{details}</details>
         : details}

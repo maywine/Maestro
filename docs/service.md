@@ -44,7 +44,11 @@ Maestro 通过非交互 SSH 启动宿主机上的 Codex 和 agy。安装或升�
 
 要核对某个项目实际使用的 CLI，打开「项目设置」，点击「检测连接」。如已填写自定义 CLI 路径，检测会使用表单中的路径。旧版服务只支持显示 CLI 是否可用。
 
-点击「全部空闲后升级」。开发机会准备已验证的服务镜像，等待运行中、排队或待核对的会话处理完毕，然后切换镜像并检查原服务身份。可以关闭桌面后再回来查看结果。已暂停的队列可以继续或撤回。切换失败时维护进程尝试恢复旧镜像。开发机重启中断维护时，请重新安排升级。维护日志位于 `~/.local/state/maestro-updates/latest.log`。
+新版正式客户端首次启动时，会检查已保存的开发机，包括 SSH 主机、WSL 发行版和「这台 Mac」。连接到版本较低的 Maestro 服务后，客户端会自动安排升级。离线时会保留待检查记录，重新连接后继续。首次安装服务仍需点击「安装服务」。
+
+在「开发机管理」中看到「正在等待会话和队列空闲」后，可以退出客户端。开发机会等运行中、排队或待核对的会话处理完毕，再切换版本并检查服务身份。已暂停的队列可以继续或撤回。
+
+如果自动升级失败，或旧服务无法报告版本，请核对版本后点击「全部空闲后升级」。Linux 开发机切换失败时，维护进程会尝试恢复旧镜像。开发机重启中断维护时，请重新安排升级。维护日志位于 `~/.local/state/maestro-updates/latest.log`。
 
 手动安装脚本会直接切换容器，请先确认该账号的会话和队列已空闲。会话事件、原生 ID、操作回执和审批状态保存在 `~/.local/state/maestro`。备份时先停止该用户的服务容器，再复制整个目录。恢复后挂载原目录。本机 SQLite 缓存位于 Electron 用户数据目录的 maestro.sqlite 中。
 
@@ -65,6 +69,6 @@ agy 的 ACP 可能把缺少工作区信息的终端会话标记为当前查询�
 
 ## 构建与发布服务镜像
 
-在源码仓库运行 `npm run dist:service -- amd64` 或 `npm run dist:service -- arm64`，生成可供 `docker load` 导入的镜像、镜像清单和安装包。发布机需要 Docker Buildx。可以分别使用两种架构的原生构建机，也可以使用已配置目标平台模拟器的构建机。镜像和清单位于 `release/service-images/<版本>/`。桌面包独立构建，运行 `npm run dist:win` 或 `npm run dist:mac` 即可。从源码直接部署仅用于开发，在仓库中执行 `./scripts/install-service.sh --build`。
+在源码仓库运行 `npm run dist:service -- amd64` 或 `npm run dist:service -- arm64`，生成可供 `docker load` 导入的镜像、镜像清单和安装包。发布机需要 Docker Buildx。可以分别使用两种架构的原生构建机，也可以使用已配置目标平台模拟器的构建机。镜像和清单位于 `release/service-images/<版本>/`。构建桌面包需要 go.mod 指定的 Go 工具链。运行 `npm run dist:win` 或 `npm run dist:mac` 即可。从源码直接部署仅用于开发，在仓库中执行 `./scripts/install-service.sh --build`。
 
 推送与 `package.json` 版本一致的 `v<版本>` 标签会触发 GitHub Actions。流程先运行 CI，在两个架构的 Linux 运行器上分别构建并启动服务，并在 Windows x64 和 Apple 芯片 Mac 上分别打包和验证桌面 ZIP。全部通过后发布 GHCR 多架构镜像和 GitHub Release。Release 中的 `SHA256SUMS` 涵盖桌面 ZIP、服务镜像、镜像清单和离线安装包。[发布流程](../.github/workflows/service-images.yaml)

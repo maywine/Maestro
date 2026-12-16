@@ -1,5 +1,11 @@
 # Maestro 更新日志
 
+## v0.5.15 · 2026-12-16 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.15)
+
+- Windows 和 Apple 芯片 Mac 客户端可在启动时检查更新，也可以从「帮助 → 检查客户端更新」手动检查。下载并校验成功后，点击「重启并安装」。从旧版升级到本版，请先手动下载并解压桌面包。
+- 新版客户端会为已保存的开发机自动安排 Maestro 服务升级。离线主机会在重连后检查，运行中的会话和队列全部空闲后再切换版本。可在「开发机管理」查看进度或重试。
+- 修复 Codex 和 Antigravity 在同一会话中切换模型或推理等级后继续使用旧设置的问题。切换后，输入框下方会显示下一轮模型。生成期间按 Enter 会将新消息排到下一轮。要继续当前 Codex 任务，点击「追加本轮」。
+
 ## v0.5.14 · 2026-12-15 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.14)
 
 - 在空闲会话中发送 `/clear`，下一条消息会从新的 Codex 或 agy 上下文开始。Maestro 会保留聊天记录、图片和文件变更。向上滚动即可查看重置前的内容，旧消息不会自动发给 Agent。

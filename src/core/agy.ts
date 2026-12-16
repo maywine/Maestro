@@ -4,7 +4,8 @@ import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
 import type { Command } from './types.ts';
 import { unsupported } from './rpc.ts';
 import { chooseInvocation, chooseModel, sessionCommand, splitInvocation } from './commands.ts';
-import { agySessionStatus } from './agyStatus.ts';
+import { agyModelOptions, agyOption, agySessionStatus } from './agyStatus.ts';
+import { agyModelTarget } from './models.ts';
 import { readGitBranch } from './ssh.ts';
 
 export function toolBody(tool: AgyTool) {
@@ -114,42 +115,42 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
   });
   await ctx.ready(sessionId);
   status.open(sessionId, opened, {cwd: ctx.project.cwd, branch: await branch, version});
-  const modelConfig = opened?.configOptions?.find(o => o.type === 'select' && (o.category === 'model' || o.id === 'model'));
+  const modelConfig = agyOption(opened, 'model');
+  const choices = agyModelOptions(opened);
   const current = modelConfig?.currentValue ?? opened?.models?.currentModelId;
   let model: string | null | undefined = ctx.session.model;
   if (command?.name === 'model') {
-    const models = modelConfig
-      ? modelConfig.options.flatMap(o => o.options || [o]).map(o => ({ id: o.value, label: o.name, description: o.value }))
-      : (opened?.models?.availableModels || []).map(o => ({ id: o.modelId, label: o.name, description: o.modelId }));
+    const models = choices.map(o => ({ id: o.modelId, label: o.name, description: o.modelId }));
     model = await chooseModel(ctx, models, command.args, current);
     if (model == null) return '已停止。';
   }
-  const effort = command?.name === 'model' ? '' : ctx.session.effort;
-  let options = opened?.configOptions || [];
-  if (modelConfig) {
-    if (model && model !== current) {
-      const result = await rpc.request('session/set_config_option', { sessionId, configId: modelConfig.id, value: model });
-      options = result.configOptions || [];
-      if (options.find(o => o.id === modelConfig.id)?.currentValue !== model)
-        throw new Error('agy 未确认模型切换。请使用 /model 重新选择。');
-      status.settings(result);
-    }
-    if (effort) {
-      const setting = options.find(o => o.type === 'select' && [o.id, o.category].includes('thought_level'));
-      if (!setting && !model?.endsWith('-' + effort)) throw new Error('此模型未提供该推理等级。请使用 /model 重新选择。');
-      if (setting && setting.currentValue !== effort) {
-        const result = await rpc.request('session/set_config_option', { sessionId, configId: setting.id, value: effort });
-        if (result.configOptions?.find(o => o.id === setting.id)?.currentValue !== effort)
-          throw new Error('agy 未确认推理等级。请使用 /model 重新选择。');
+  if (model) {
+    const target = agyModelTarget(choices, current, model, command?.name === 'model' ? undefined : ctx.session.effort);
+    const resume = !!ctx.session.nativeId;
+    if (modelConfig) {
+      const setOption = async (configId: string, value: string) => {
+        const result = await rpc.request('session/set_config_option', { sessionId, configId, value });
         status.settings(result);
+        if (agyOption(result, 'model')?.currentValue !== target.model)
+          throw new Error('agy 未确认模型切换。请使用 /model 重新选择。');
+        return result;
+      };
+      const settings = resume || current !== target.model ? await setOption(modelConfig.id, target.model) : opened;
+      if (target.effort) {
+        const level = agyOption(settings, 'thought_level');
+        if (!level) throw new Error('此模型未提供该推理等级。请使用 /model 重新选择。');
+        if (resume || level.currentValue !== target.effort) {
+          const result = await setOption(level.id, target.effort);
+          if (agyOption(result, 'thought_level')?.currentValue !== target.effort)
+            throw new Error('agy 未确认推理等级。请使用 /model 重新选择。');
+        }
       }
-    }
-  } else if (model) {
-    const modelId = effort && !model.endsWith('-' + effort) ? model + '-' + effort : model;
-    if (modelId !== current) {
-      if (!opened?.models) throw new Error('此版本的 agy 未提供会话模型设置。');
-      await rpc.request('session/set_model', { sessionId, modelId });
-      status.model(modelId);
+    } else if (opened?.models) {
+      if (target.effort) throw new Error('此模型未提供该推理等级。请使用 /model 重新选择。');
+      if (resume || current !== target.model) {
+        await rpc.request('session/set_model', { sessionId, modelId: target.model });
+        status.settings({ models: { ...opened.models, currentModelId: target.model } });
+      }
     }
   }
   if (command?.name === 'model' && model != null) {

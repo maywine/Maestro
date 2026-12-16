@@ -1,0 +1,167 @@
+import { app, dialog, net } from 'electron';
+import type { BrowserWindow, MenuItem, MessageBoxOptions } from 'electron';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { promises as files } from 'original-fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { desktopTarget, latestRelease, saveDesktopArchive, selectDesktopRelease } from './desktopRelease.ts';
+
+const execute = promisify(execFile);
+type Release = NonNullable<ReturnType<typeof selectDesktopRelease>>;
+
+export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | null) {
+  const target = desktopTarget(process.platform, process.arch);
+  const mac = process.platform === 'darwin';
+  const destination = mac ? resolve(dirname(process.execPath), '../..') : dirname(process.execPath);
+  const data = join(app.getPath('userData'), 'desktop-update');
+  const report = join(data, 'error.txt');
+  const lifetime = new AbortController();
+  let prepared: { stage: string; release: Release } | undefined;
+  let installing = false;
+  let busy = false;
+  let preparation: Promise<string> | undefined;
+
+  function ask(options: MessageBoxOptions) {
+    const parent = window();
+    const box = { ...options, title: 'Maestro 客户端更新', signal: lifetime.signal };
+    return parent ? dialog.showMessageBox(parent, box) : dialog.showMessageBox(box);
+  }
+
+  async function prepare(release: Release) {
+    const parent = mac ? dirname(destination) : destination;
+    const stage = await files.mkdtemp(join(parent, '.maestro-update-')).catch(() => {
+      throw new Error('无法写入安装目录。请将 Maestro 移到有写入权限的目录后重试。');
+    });
+    try {
+      const archive = join(stage, 'desktop.zip');
+      const unpacked = join(stage, 'unpacked');
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15 * 60_000)]);
+      const response = await net.fetch(release.url, { signal, credentials: 'omit' });
+      let lastPercent = -1;
+      await saveDesktopArchive(response, release, archive, value => {
+        const percent = Math.floor(value * 100);
+        if (lastPercent === percent) return;
+        lastPercent = percent;
+        menu.label = '正在下载客户端更新 ' + percent + '%';
+        window()?.setProgressBar(value);
+      });
+      menu.label = '正在准备安装…';
+      window()?.setProgressBar(2);
+      await files.mkdir(unpacked);
+      const command = mac ? '/usr/bin/ditto' : join(process.env.SystemRoot!, 'System32', 'tar.exe');
+      const args = mac ? ['-x', '-k', archive, unpacked] : ['-xf', archive, '-C', unpacked];
+      await execute(command, args, { signal, windowsHide: true });
+      const bundle = join(unpacked, 'Maestro.app');
+      const resources = mac ? join(bundle, 'Contents', 'Resources') : join(unpacked, 'resources');
+      const executable = mac ? join(bundle, 'Contents', 'MacOS', 'Maestro') : join(unpacked, 'Maestro.exe');
+      const manifest = join(resources, 'app.asar', 'package.json');
+      const { stdout } = await execute(process.execPath, ['-p', 'require("node:fs").readFileSync(process.argv[1], "utf8")', manifest], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, signal, windowsHide: true,
+      });
+      const meta = JSON.parse(stdout);
+      if (meta.name !== 'maestro-workspace' || meta.version !== release.version || !(await files.stat(executable)).isFile()) {
+        throw new Error('解压后的客户端与所选版本不符。');
+      }
+      if (mac) await execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { signal });
+      await files.rm(archive);
+      return stage;
+    } catch (error) {
+      await files.rm(stage, { recursive: true, force: true });
+      throw error;
+    } finally {
+      window()?.setProgressBar(-1);
+    }
+  }
+
+  async function check(manual: boolean) {
+    if (busy || lifetime.signal.aborted || !app.isPackaged || !target) return;
+    busy = true;
+    menu.enabled = false;
+    try {
+      if (!prepared) {
+        menu.label = '正在检查客户端更新…';
+        const response = await net.fetch(latestRelease, {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
+          credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!response.ok) throw new Error('读取 GitHub 发布信息失败（HTTP ' + response.status + '）。');
+        const release = selectDesktopRelease(await response.json(), app.getVersion(), target);
+        if (!release) {
+          if (manual) await ask({ message: '当前已是最新稳定版或更高版本。', detail: '当前版本 ' + app.getVersion() });
+          return;
+        }
+        if (lifetime.signal.aborted || (!manual && !window())) return;
+        const download = await ask({
+          message: '发现 Maestro ' + release.version, detail: '当前版本 ' + app.getVersion() + '。下载大小约 ' + Math.ceil(release.size / 1048576) + ' MiB。',
+          buttons: ['下载更新', '稍后'], cancelId: 1,
+        });
+        if (download.response !== 0 || lifetime.signal.aborted) return;
+        menu.label = '正在下载客户端更新…';
+        preparation = prepare(release);
+        prepared = { release, stage: await preparation };
+      }
+      if (lifetime.signal.aborted || (!manual && !window())) return;
+      const restart = await ask({
+        message: 'Maestro ' + prepared.release.version + ' 已准备好安装。',
+        detail: '安装完成后，Maestro 会重新打开，并为已连接的旧版服务安排升级。服务将在会话和队列全部空闲后切换版本。',
+        buttons: ['重启并安装', '稍后'], cancelId: 1, defaultId: 1,
+      });
+      if (restart.response !== 0 || lifetime.signal.aborted) return;
+      const source = join(process.resourcesPath, mac ? 'desktop-updater' : 'desktop-updater.exe');
+      const helper = join(data, basename(source));
+      await files.mkdir(data, { recursive: true, mode: 0o700 });
+      await files.copyFile(source, helper);
+      await files.chmod(helper, 0o700);
+      lifetime.signal.throwIfAborted();
+      const child = spawn(helper, [prepared.stage, destination, report], {
+        cwd: data, detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
+      });
+      await once(child, 'spawn');
+      child.unref();
+      if (lifetime.signal.aborted) {
+        child.stdin.end();
+        return;
+      }
+      child.stdin.write('install');
+      app.once('will-quit', () => {
+        app.releaseSingleInstanceLock();
+        child.stdin.end();
+      });
+      installing = true;
+      app.quit();
+    } catch (error) {
+      if (!lifetime.signal.aborted && (manual || preparation || prepared)) {
+        await ask({ type: 'error', message: '客户端更新失败', detail: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      preparation = undefined;
+      busy = false;
+      menu.label = prepared ? '重启并安装 Maestro ' + prepared.release.version + '…' : '检查客户端更新…';
+      menu.enabled = !installing && !lifetime.signal.aborted;
+    }
+  }
+
+  async function start() {
+    if (!app.isPackaged || !target) {
+      menu.enabled = false;
+      return;
+    }
+    const previous = await files.readFile(report, 'utf8').catch(() => '');
+    if (previous && !lifetime.signal.aborted) {
+      await ask({ type: 'error', message: '上次客户端安装失败。', detail: previous });
+      await files.rm(report, { force: true });
+      return;
+    }
+    await check(false);
+  }
+
+  async function close() {
+    lifetime.abort();
+    if (installing) return;
+    const stage = prepared?.stage ?? await preparation?.catch(() => undefined);
+    if (stage) await files.rm(stage, { recursive: true, force: true });
+  }
+
+  return { check: () => check(true), start, close };
+}

@@ -1,13 +1,29 @@
-import type { AgySession, Notification } from './protocol.ts';
+import type { AgyModel, AgySession, Notification } from './protocol.ts';
 import type { AgentStatus, QuotaBucket } from './types.ts';
+import { agyVariant } from './models.ts';
 
 type Settings = Pick<AgySession, 'configOptions' | 'models'>;
 
-function currentSettings(settings?: Settings | null): Partial<AgentStatus> {
-  const { configOptions, models } = settings || {};
-  const selected = (key: string) => configOptions?.find(option =>
-    option.type === 'select' && (option.category === key || option.id === key))?.currentValue;
-  return { model: selected('model') || models?.currentModelId, effort: selected('thought_level') };
+export function agyOption(settings: Settings, key: string) {
+  return settings?.configOptions?.find(option =>
+    option.type === 'select' && (option.category === key || option.id === key));
+}
+
+export function agyModelOptions(settings: Settings): AgyModel[] {
+  const config = agyOption(settings, 'model');
+  if (!config) return settings?.models?.availableModels ?? [];
+  return config.options.flatMap(o => o.options ?? [o]).map(o => ({ modelId: o.value, name: o.name }));
+}
+
+function currentSettings(settings: Settings): Partial<AgentStatus> {
+  const model = agyOption(settings, 'model')?.currentValue ?? settings?.models?.currentModelId;
+  const effort = agyOption(settings, 'thought_level')?.currentValue;
+  if (model && !effort) {
+    const selected = agyModelOptions(settings).find(o => o.modelId === model);
+    const variant = selected && agyVariant(model, selected.name);
+    if (variant) return variant;
+  }
+  return { model, effort };
 }
 
 export function agySessionStatus(previous?: AgentStatus, publish?: (value: AgentStatus) => void) {
@@ -45,7 +61,6 @@ export function agySessionStatus(previous?: AgentStatus, publish?: (value: Agent
       return update({...environment, ...currentSettings(settings), ...early});
     },
     settings(settings: Settings) { update(currentSettings(settings)); },
-    model(model: string) { update({model, effort: undefined}); },
   };
 }
 

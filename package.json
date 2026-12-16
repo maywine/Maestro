@@ -1,7 +1,7 @@
 {
   "name": "maestro-workspace",
   "productName": "Maestro",
-  "version": "0.5.14",
+  "version": "0.5.15",
   "description": "A local workspace for remote Codex and Antigravity sessions",
   "private": true,
   "type": "module",
@@ -14,8 +14,8 @@
     "start": "npm run build && electron .",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "dist:service": "node --experimental-strip-types scripts/package-service-image.ts",
-    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never",
-    "dist:mac": "npm run build && electron-builder --mac zip --arm64 --publish never",
+    "dist:win": "npm run build && node --experimental-strip-types scripts/build-desktop-updater.ts win && electron-builder --win zip --x64 --publish never",
+    "dist:mac": "npm run build && node --experimental-strip-types scripts/build-desktop-updater.ts mac && electron-builder --mac zip --arm64 --publish never",
     "postinstall": "install-electron",
     "typecheck": "tsc --noEmit"
   },
@@ -46,15 +46,17 @@
     },
     "files": [
       "dist/**",
-      "!dist/mac-service/**"
+      "!dist/mac-service/**",
+      "!dist/desktop-updater*"
     ],
     "win": {
+      "extraResources": [{ "from": "dist/desktop-updater.exe", "to": "desktop-updater.exe" }],
       "target": "zip"
     },
     "mac": {
       "target": "zip",
       "category": "public.app-category.developer-tools",
-      "extraResources": [{ "from": "dist/mac-service", "to": "mac-service" }]
+      "extraResources": [{ "from": "dist/mac-service", "to": "mac-service" }, { "from": "dist/desktop-updater", "to": "desktop-updater" }]
     },
     "artifactName": "Maestro-${version}-${os}-${arch}.${ext}"
   }
