@@ -9,7 +9,7 @@ import type { HostActivity } from './types.ts';
 import { optionalHostRequest, type Connection } from './rpc.ts';
 import type { Store } from './store.ts';
 
-export interface ServiceUpdate { phase?: string; version?: string; detail?: string }
+export interface ServiceUpdate { phase?: string; version?: string; detail?: string; retryAt?: number }
 export interface Release {
   local?: { status(): Promise<ServiceUpdate>; schedule(): Promise<void> };
   packaged?: boolean;
@@ -165,8 +165,9 @@ export function serviceUpdates(store: Store, release: Release) {
     status(target: string, remote?: ServiceUpdate): ServiceUpdate | undefined {
       if (updating(remote)) return remote;
       if (scheduling.has(target)) return { phase: 'preparing', version: release.version };
-      const detail = pending.get(target)?.error;
-      if (detail) return { phase: 'failed', version: release.version, detail };
+      const task = pending.get(target);
+      if (task?.retryAt === Infinity) return { phase: 'checking', version: release.version };
+      if (task?.error) return { phase: 'failed', version: release.version, detail: task.error, retryAt: task.retryAt };
       return remote;
     },
     close() { pending.clear(); },

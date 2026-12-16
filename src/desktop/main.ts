@@ -42,10 +42,7 @@ function refreshNotifications() {
     attention.set(key,note);
     note.on('click', () => {
       openRequest = {projectId:session.projectId,sessionId:session.id,anchor:item.anchor};
-      if (!win) openWindow();
-      if (win?.isMinimized()) win.restore();
-      win?.show();
-      win?.focus();
+      showWindow();
       win?.webContents.send('maestro:request-ready');
     });
     note.show();
@@ -54,6 +51,13 @@ function refreshNotifications() {
     note?.close();
     attention.delete(key);
   }
+}
+
+function showWindow() {
+  if (!win) return openWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
 }
 
 function openWindow() {
@@ -154,9 +158,12 @@ if (!app.requestSingleInstanceLock()) {
     });
     const menu = Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-      { label: '帮助', submenu: [{ id: 'desktop-update', label: '检查客户端更新…', click: () => void updates?.check() }] },
+      { label: '帮助', submenu: [
+        { id: 'desktop-update', label: '检查更新…', click: () => void updates?.check() },
+        { id: 'desktop-update-proxy', label: '更新代理…', click: () => updates?.configureProxy() },
+      ] },
     ]);
-    updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win, store);
+    updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win, store, showWindow);
     handle('desktopUpdateAction', updates.action);
     handle('checkDesktopUpdate', updates.check);
     handle('saveDesktopUpdateProxy', updates.saveProxy);

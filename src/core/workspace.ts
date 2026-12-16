@@ -147,10 +147,11 @@ export class Workspace extends EventEmitter {
       const local = this.store.sessions().find(s => this.store.project(s.projectId).target === host && this.store.replica(s.id)?.remoteId === item.id);
       return {...item, localId: local?.id, title: local?.title};
     }) : [];
+    const update = this.serviceUpdates?.status(host, maintenance.status === 'fulfilled' ? maintenance.value.update : undefined);
+    const checks = update?.phase === 'installing' ? [login, maintenance] : [login, maintenance, service];
     return {login: login.status === 'fulfilled' ? login.value.trim() : '', desktop:this.release?.version || 'dev',
-      error:[login,maintenance,service].flatMap(r => r.status === 'rejected' ? [String(r.reason)] : []).join(' · '),
-      service:service.status === 'fulfilled' ? service.value : undefined, sessions,
-      update:this.serviceUpdates?.status(host, maintenance.status === 'fulfilled' ? maintenance.value.update : undefined)};
+      error:checks.flatMap(r => r.status === 'rejected' ? [String(r.reason)] : []).join(' · '),
+      service:service.status === 'fulfilled' ? service.value : undefined, sessions, update};
   }
   async viewHostSession(target: string, remoteId: string) {
     const host = sshTarget(target);

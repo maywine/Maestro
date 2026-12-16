@@ -45,8 +45,28 @@ test('分块下载桌面包，校验失败或下载中断时清理文件', async
   const response = new Response(new ReadableStream({
     start(controller) { controller.enqueue(data.subarray(0, 3)); controller.enqueue(data.subarray(3)); controller.close(); },
   }));
-  const progress: number[] = [];
-  await saveDesktopArchive(response, integrity, file, value => progress.push(value));
-  assert.deepEqual(progress, [3 / data.length, 1]);
+  const progress: [number, number][] = [];
+  await saveDesktopArchive(response, integrity, file, (fraction, received) => progress.push([fraction, received]));
+  assert.deepEqual(progress, [[3 / data.length, 3], [1, data.length]]);
   assert.deepEqual(await readFile(file), data);
+});
+
+test('下载进度按写入字节数更新，完整性校验失败时不报告完成', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'maestro-progress-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'desktop.zip');
+  const content = Buffer.alloc(1024);
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(content.subarray(0, 1));
+      controller.enqueue(content.subarray(1, 3));
+      controller.enqueue(content.subarray(3));
+      controller.close();
+    },
+  }));
+  const progress: number[] = [];
+  await assert.rejects(saveDesktopArchive(response, { size: content.length, digest: integrity.digest }, file,
+    (_, received) => progress.push(received)), /校验失败/);
+  assert.deepEqual(progress, [1, 3]);
+  assert.deepEqual(await readdir(dir), []);
 });

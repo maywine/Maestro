@@ -13,6 +13,31 @@ import { Store } from '../src/core/store.ts';
 import { localMac } from '../src/core/types.ts';
 import { Workspace } from '../src/core/workspace.ts';
 
+test('仅在开发机报告切换中时忽略服务连接中断，失败后保留诊断', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-switch-'));
+  const originalPath = process.env.PATH;
+  const inspector = join(root, 'inspect.py');
+  const store = new Store(':memory:');
+  writeFileSync(join(root, 'ssh'), '#!/bin/sh\nfor arg do command=$arg; done\nexec sh -c "$command"\n', { mode: 0o700 });
+  process.env.PATH = root + ':' + originalPath;
+  const workspace = new Workspace(store, () => {
+    throw new Error('服务连接中断');
+  }, { version: '1.1.0', inspector, archive: '' });
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    await workspace.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const phase of ['installing', 'failed']) {
+    writeFileSync(inspector, `print('{"update":{"phase":"${phase}","version":"1.1.0"},"sessions":[]}')`);
+    const status = await workspace.hostStatus('fixture');
+    assert.equal(status.update?.phase, phase);
+    assert.equal(status.service, undefined);
+    assert.equal(status.error.includes('服务连接中断'), phase === 'failed');
+  }
+});
+
 test('正式版更新后按已保存的开发机安排升级，重连和重启后补交，跳过开发版与回退版本', async t => {
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -76,15 +101,21 @@ test('服务升级复用进行中的任务，自动提交失败后可以手动�
 
   const next = serviceUpdates(store, { ...release, version: '1.2.0', local: { ...local, status: async () => ({}) } });
   next.connected(localMac, 'local-id', rpc);
+  assert.deepEqual(next.status(localMac), { phase: 'checking', version: '1.2.0' });
   await started.promise;
   assert.equal(next.status(localMac)?.phase, 'preparing');
+  assert.equal(next.status(localMac, { phase: 'waiting' })?.phase, 'waiting');
   const manual = next.install(localMac);
   result.reject(new Error('提交失败'));
   await assert.rejects(manual, /提交失败/);
   await delay(0);
-  assert.equal(next.status(localMac)?.phase, 'failed');
+  const failed = next.status(localMac);
+  assert.equal(failed?.phase, 'failed');
+  assert.equal(failed?.detail, '提交失败');
+  assert.ok(failed?.retryAt && failed.retryAt > Date.now());
   assert.equal(submissions, 1);
   await next.install(localMac);
+  assert.equal(next.status(localMac), undefined);
   assert.equal(submissions, 2);
   assert.deepEqual(store.pendingServiceUpdates('1.2.0'), []);
   next.close();

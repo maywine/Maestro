@@ -32,7 +32,7 @@ export function selectDesktopRelease(release: GithubRelease, installed: string, 
   return { version, size: asset.size, digest: asset.digest, url: 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name };
 }
 
-export async function saveDesktopArchive(response: Response, release: { size: number; digest: string }, file: string, progress: (value: number) => void) {
+export async function saveDesktopArchive(response: Response, release: { size: number; digest: string }, file: string, progress: (fraction: number, received: number) => void) {
   if (!response.ok || !response.body) throw new Error('下载桌面包失败（HTTP ' + response.status + '）。');
   const output = await open(file, 'wx', 0o600);
   const reader = response.body.getReader();
@@ -47,11 +47,12 @@ export async function saveDesktopArchive(response: Response, release: { size: nu
         if (received > release.size) throw new Error('桌面包大小与发布记录不符。');
         await output.writeFile(value);
         hash.update(value);
-        progress(received / release.size);
+        if (received < release.size) progress(received / release.size, received);
       }
       if (received !== release.size || 'sha256:' + hash.digest('hex') !== release.digest) {
         throw new Error('桌面包校验失败，请重新下载。');
       }
+      progress(1, received);
     } finally {
       await output.close();
       await reader.cancel().catch(() => {});

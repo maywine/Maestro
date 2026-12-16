@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('maestro', {
   checkDesktopUpdate: call('checkDesktopUpdate'),
   saveDesktopUpdateProxy: call('saveDesktopUpdateProxy'),
   onDesktopUpdate(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, configure: boolean) => callback(configure);
+    const listener = () => callback();
     ipcRenderer.on('maestro:desktop-update', listener);
     return () => { ipcRenderer.off('maestro:desktop-update', listener); };
   },

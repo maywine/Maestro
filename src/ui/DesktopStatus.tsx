@@ -1,8 +1,26 @@
-import { Monitor } from 'lucide-react';
+import { Download, Monitor, PackageOpen } from 'lucide-react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { normalizeUpdateProxy, type UpdateProxy } from '../core/updateProxy.ts';
+import type { DesktopDownload } from '../desktop/api.ts';
 import { api, Dialog, ErrorLine, explain, useRead } from './shared.tsx';
+
+function DownloadProgress({ download }: { download: DesktopDownload }) {
+  const { version, received, total } = download;
+  const complete = received === total;
+  const percent = Math.floor(received * 100 / total);
+  const size = (received / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MiB';
+  const status = complete ? '正在准备安装 Maestro ' + version : received ? '正在下载 Maestro ' + version : '正在连接下载服务器…';
+  const Icon = complete ? PackageOpen : Download;
+  return <div className="desktop-download">
+    <div className="download-content">
+      <span role="status"><Icon size={16} aria-hidden="true"/>{status}</span>
+      <progress aria-label="客户端更新下载进度" value={received} max={total} aria-valuetext={percent + '%，' + size}/>
+      <strong>{percent}%</strong>
+      <span className="download-size">{size}</span>
+    </div>
+  </div>;
+}
 
 function UpdateProxyDialog({ initial, canCheck, close, check }: {
   initial: UpdateProxy; canCheck: boolean; close: () => void; check: () => void;
@@ -55,10 +73,11 @@ function UpdateProxyDialog({ initial, canCheck, close, check }: {
 
 export function DesktopStatus({ running }: {running: number}) {
   const [configuring, setConfiguring] = useState(false);
-  const [update, error] = useRead(refresh => api.onDesktopUpdate(open => {
-    if (open) setConfiguring(true);
-    refresh();
-  }), api.desktopUpdateAction, []);
+  const [update, error] = useRead(api.onDesktopUpdate, async () => {
+    const state = await api.desktopUpdateAction();
+    if (state.openProxy) setConfiguring(true);
+    return state;
+  }, []);
   const [checkError, setCheckError] = useState('');
   async function check() {
     setCheckError('');
@@ -71,14 +90,8 @@ export function DesktopStatus({ running }: {running: number}) {
       {update && <small>v{update.version}</small>}
       {running > 0 && <small>{running} 个会话运行中</small>}
     </div>
-    <div className="update-actions">
-      <button type="button" className="btn small" title={update?.title} disabled={!update?.enabled} onClick={check}>
-        {update?.label || '检查更新'}
-      </button>
-      <button type="button" className="update-proxy" disabled={!update} onClick={() => setConfiguring(true)}
-        aria-haspopup="dialog">更新代理</button>
-    </div>
     <ErrorLine>{error || checkError}</ErrorLine>
+    {update?.download && createPortal(<DownloadProgress download={update.download}/>, document.body)}
     {configuring && update && createPortal(<UpdateProxyDialog initial={update.proxy} canCheck={update.canCheck}
       close={() => setConfiguring(false)} check={check}/>, document.body)}
   </footer>;

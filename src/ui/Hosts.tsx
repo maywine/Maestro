@@ -1,18 +1,31 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { FolderOpen, Plus } from 'lucide-react';
+import { CheckCircle2, Clock3, FolderOpen, Info, LoaderCircle, Plus } from 'lucide-react';
 import { hostLabel, localMac } from '../core/types.ts';
 import type { SessionState } from '../core/types.ts';
 import { api, Dialog, ErrorLine, explain, states } from './shared.tsx';
+import { hostUpdateView } from './hostUpdate.ts';
 
 type Status = Awaited<ReturnType<typeof api.hostStatus>>;
-const phases: Record<string, string> = {
-  building: '正在构建服务',
-  preparing: '正在准备服务镜像',
-  waiting: '正在等待会话和队列空闲',
-  installing: '正在切换服务',
-  done: '安装完成',
-  failed: '安装失败',
-};
+
+function ServiceProgress({ title, step, version, detail }: { title: string; step?: number; version?: string; detail?: string }) {
+  return <div className="service-progress" role="status">
+    <div>
+      {step === 2 ? <Clock3 size={16} aria-hidden="true"/> : <LoaderCircle className="spin" size={16} aria-hidden="true"/>}
+      <strong>{title}{version && ' · ' + version}</strong>
+      {step && <span>步骤 {step} / 3</span>}
+    </div>
+    {step && <>
+      <div className="service-steps" aria-hidden="true">
+        {[1, 2, 3].map(n => <i key={n} className={n <= step ? 'reached' : ''}/>)}
+      </div>
+      <p>{step === 1 ? '会话和队列全部空闲后，服务会自动切换到新版本。'
+        : step === 2 ? '会话和队列全部空闲后会自动升级，可以关闭此窗口。'
+        : '切换期间连接可能短暂中断。'}</p>
+    </>}
+    {detail && <p>{detail}</p>}
+  </div>;
+}
+
 function HostDetails({
   target,
   open,
@@ -22,11 +35,15 @@ function HostDetails({
   open: (id: string, projectId?: string) => void;
   addProject: () => void;
 }) {
+  const local = target === localMac;
   const [status, setStatus] = useState<Status>(),
     [error, setError] = useState(''),
-    [refresh, setRefresh] = useState(0),
     [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState<number | null>(0);
+  const reload = () => setRefresh(n => (n ?? 0) + 1);
+  const view = status && hostUpdateView(status, local);
   useEffect(() => {
+    if (refresh === null) return;
     let live = true,
       timer: ReturnType<typeof setTimeout>;
     const load = async () => {
@@ -35,8 +52,10 @@ function HostDetails({
         if (live) {
           setStatus(s);
           setError('');
-          if (['building', 'preparing', 'waiting', 'installing'].includes(s.update?.phase || ''))
-            timer = setTimeout(load, 4000);
+          const next = hostUpdateView(s, local);
+          if (next.state === 'active') timer = setTimeout(load, 4000);
+          else if (next.state === 'failed' && s.update?.retryAt)
+            timer = setTimeout(load, Math.max(4000, s.update.retryAt - Date.now()));
         }
       } catch (e) {
         if (live) setError(explain(e));
@@ -47,23 +66,24 @@ function HostDetails({
       live = false;
       clearTimeout(timer);
     };
-  }, [target, refresh]);
+  }, [target, refresh, local]);
   async function install() {
+    if (!status || !view?.action || busy) return;
     setBusy(true);
     setError('');
+    setRefresh(null);
+    setStatus({ ...status, update: { phase: 'preparing', version: status.desktop } });
     try {
       await api.installHost(target);
-      setRefresh((n) => n + 1);
+      reload();
     } catch (e) {
-      setError(explain(e));
+      setStatus({ ...status, update: { phase: 'failed', version: status.desktop, detail: explain(e) } });
     } finally {
       setBusy(false);
     }
   }
   const agent = status?.service?.agent;
   const probe = status?.service?.probe;
-  const local = target === localMac;
-  const current = local && !!status?.service && status.desktop === status.service.version;
   return (
     <section className="host-detail">
       {status ? (
@@ -72,8 +92,10 @@ function HostDetails({
             <dt>开发机登录账号</dt>
             <dd>{status.login || '连接失败'}</dd>
             <dt>Maestro 桌面端 / 服务端</dt>
-            <dd>
-              {status.desktop} / {status.service?.version || '服务不可用'}
+            <dd className="host-version">
+              {status.desktop} / {status.service?.version || (status.update?.phase === 'installing' ? '切换中' : '服务不可用')}
+              {view?.state === 'current' && <span className="current"><CheckCircle2 size={14} aria-hidden="true"/>{view.title}</span>}
+              {view?.state === 'ahead' && <span><Info size={14} aria-hidden="true"/>{view.title}</span>}
             </dd>
             {agent && (
               <>
@@ -97,15 +119,15 @@ function HostDetails({
             )}
           </dl>
           {status.service?.basicDiagnostics && (
-            <p className="field-note">已连接旧版服务。选择「全部空闲后升级」后，可查看 Codex 和 agy 的路径与版本。</p>
+            <p className="field-note">旧版服务仅支持检测 CLI 是否可用。升级后可查看路径和版本。</p>
           )}
-          {local && <p className="field-note">{current ? '本机服务已是当前版本。' : '本机服务随桌面端提供。升级会等待本机会话和队列空闲，可以关闭此窗口。'}</p>}
           <ErrorLine>{status.error}</ErrorLine>
           <ErrorLine>{status.service?.diagnosticError}</ErrorLine>
-          {target !== localMac && <><h3>受升级影响的会话</h3>
-          {!status.sessions.length && (
-            <p>{status.update ? '当前没有运行中、待核对或排队的会话。' : '未能核对开发机上的会话。'}</p>
-          )}
+          {view?.state === 'active' && <ServiceProgress title={view.title} step={view.step} version={status.update?.version} detail={status.update?.detail}/>}
+          {view?.state === 'failed' && <ErrorLine>{view.title}{status.update?.detail && ' · ' + status.update.detail}</ErrorLine>}
+          {view?.state === 'manual' && view.action && <p className="field-note">点击「手动升级」后，服务会在会话和队列全部空闲时切换版本。</p>}
+          {!local && status.sessions.length > 0 && <>
+          <h3>{view?.state === 'current' || view?.state === 'ahead' ? '活动会话' : '受升级影响的会话'}</h3>
           {status.sessions.map((s) => (
             <div className="activity-row" key={s.id}>
               <span>
@@ -139,21 +161,16 @@ function HostDetails({
             </div>
           ))}
           </>}
-          {status.update?.phase && (
-            <p role="status">
-              {phases[status.update.phase]} · {status.update.version} {status.update.detail}
-            </p>
-          )}
         </>
       ) : (
         <p role="status">正在读取开发机状态…</p>
       )}
       <ErrorLine>{error}</ErrorLine>
       <footer className="form-actions">
-        <button className="btn" onClick={() => setRefresh((n) => n + 1)}>
+        <button className="btn" disabled={busy} onClick={reload}>
           刷新
         </button>
-        {target !== localMac && status?.login && !status.service && (
+        {!local && status?.login && !status.service && view?.state !== 'active' && (
           <button
             className="btn"
             disabled={busy}
@@ -161,7 +178,7 @@ function HostDetails({
               setBusy(true);
               try {
                 await api.startHost(target);
-                setRefresh((n) => n + 1);
+                reload();
               } catch (err) {
                 setError(explain(err));
               } finally {
@@ -172,17 +189,9 @@ function HostDetails({
             启动已有服务
           </button>
         )}
-        <button
-          className={status?.login && !status.service ? 'btn primary' : 'btn'}
-          disabled={
-            !status?.login || current ||
-            busy ||
-            ['building', 'preparing', 'waiting', 'installing'].includes(status.update?.phase || '')
-          }
-          onClick={install}
-        >
-          {busy ? (local ? '正在安排升级…' : '正在准备镜像…') : status?.service ? '全部空闲后升级' : local ? '启动本机服务' : '安装服务'}
-        </button>
+        {view?.action && <button className={status?.service ? 'btn' : 'btn primary'} disabled={busy} onClick={install}>
+          {view.action}
+        </button>}
         <button className={status?.service ? 'btn primary' : 'btn'} onClick={addProject}>
           选择项目目录
         </button>
