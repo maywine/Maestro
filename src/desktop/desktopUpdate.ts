@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { promises as files } from 'original-fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import type { DesktopUpdateAction } from './api.ts';
 import { desktopTarget, latestRelease, saveDesktopArchive, selectDesktopRelease } from './desktopRelease.ts';
 
 const execute = promisify(execFile);
@@ -19,8 +20,21 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
   const lifetime = new AbortController();
   let prepared: { stage: string; release: Release } | undefined;
   let installing = false;
-  let busy = false;
   let preparation: Promise<string> | undefined;
+  const supported = app.isPackaged && !!target;
+  menu.enabled = supported;
+  let action: DesktopUpdateAction = {
+    version: app.getVersion(), enabled: supported, label: '检查更新',
+    title: supported ? menu.label : '请使用 Windows x64 或 Apple 芯片 Mac 正式版检查更新。',
+  };
+
+  function setAction(label: string, title: string, enabled = false) {
+    menu.label = title;
+    menu.enabled = enabled;
+    action = { version: app.getVersion(), label, title, enabled };
+    const contents = window()?.webContents;
+    if (contents && !contents.isDestroyed()) contents.send('maestro:desktop-update');
+  }
 
   function ask(options: MessageBoxOptions) {
     const parent = window();
@@ -43,10 +57,10 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
         const percent = Math.floor(value * 100);
         if (lastPercent === percent) return;
         lastPercent = percent;
-        menu.label = '正在下载客户端更新 ' + percent + '%';
+        setAction('下载 ' + percent + '%', '正在下载客户端更新 ' + percent + '%');
         window()?.setProgressBar(value);
       });
-      menu.label = '正在准备安装…';
+      setAction('准备中…', '正在准备安装…');
       window()?.setProgressBar(2);
       await files.mkdir(unpacked);
       const command = mac ? '/usr/bin/ditto' : join(process.env.SystemRoot!, 'System32', 'tar.exe');
@@ -75,12 +89,10 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
   }
 
   async function check(manual: boolean) {
-    if (busy || lifetime.signal.aborted || !app.isPackaged || !target) return;
-    busy = true;
-    menu.enabled = false;
+    if (!action.enabled || lifetime.signal.aborted || !target) return;
     try {
       if (!prepared) {
-        menu.label = '正在检查客户端更新…';
+        setAction('检查中…', '正在检查客户端更新…');
         const response = await net.fetch(latestRelease, {
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
           credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/vnd.github+json' },
@@ -97,11 +109,12 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
           buttons: ['下载更新', '稍后'], cancelId: 1,
         });
         if (download.response !== 0 || lifetime.signal.aborted) return;
-        menu.label = '正在下载客户端更新…';
+        setAction('下载中…', '正在下载客户端更新…');
         preparation = prepare(release);
         prepared = { release, stage: await preparation };
       }
       if (lifetime.signal.aborted || (!manual && !window())) return;
+      setAction('重启安装', '重启并安装 Maestro ' + prepared.release.version + '…');
       const restart = await ask({
         message: 'Maestro ' + prepared.release.version + ' 已准备好安装。',
         detail: '安装完成后，Maestro 会重新打开，并为已连接的旧版服务安排升级。服务将在会话和队列全部空闲后切换版本。',
@@ -136,17 +149,15 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
       }
     } finally {
       preparation = undefined;
-      busy = false;
-      menu.label = prepared ? '重启并安装 Maestro ' + prepared.release.version + '…' : '检查客户端更新…';
-      menu.enabled = !installing && !lifetime.signal.aborted;
+      if (!installing && !lifetime.signal.aborted) {
+        if (prepared) setAction('重启安装', '重启并安装 Maestro ' + prepared.release.version + '…', true);
+        else setAction('检查更新', '检查客户端更新…', true);
+      }
     }
   }
 
   async function start() {
-    if (!app.isPackaged || !target) {
-      menu.enabled = false;
-      return;
-    }
+    if (!supported) return;
     const previous = await files.readFile(report, 'utf8').catch(() => '');
     if (previous && !lifetime.signal.aborted) {
       await ask({ type: 'error', message: '上次客户端安装失败。', detail: previous });
@@ -163,5 +174,5 @@ export function desktopUpdates(menu: MenuItem, window: () => BrowserWindow | nul
     if (stage) await files.rm(stage, { recursive: true, force: true });
   }
 
-  return { check: () => check(true), start, close };
+  return { action: () => action, check: () => check(true), start, close };
 }

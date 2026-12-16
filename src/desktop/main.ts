@@ -157,6 +157,8 @@ if (!app.requestSingleInstanceLock()) {
       { label: '帮助', submenu: [{ id: 'desktop-update', label: '检查客户端更新…', click: () => void updates?.check() }] },
     ]);
     updates = desktopUpdates(menu.getMenuItemById('desktop-update')!, () => win);
+    handle('desktopUpdateAction', updates.action);
+    handle('checkDesktopUpdate', updates.check);
     Menu.setApplicationMenu(menu);
     openWindow();
     win?.once('ready-to-show', () => { void updates?.start().catch(console.error); });

@@ -7,8 +7,8 @@ import type { Session } from '../core/types.ts';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
-import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx';
+import { ChevronRight, Folder, FolderGit2, HardDrive, Layers2, Monitor, PanelLeft, Plus, Server, X } from 'lucide-react';
+import { agents, api, Dialog, ErrorLine, explain, useIndex, useRead } from './shared.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
@@ -73,6 +73,26 @@ function Brand({ close }: {close: (() => void) | null}) {
   return <div className="brand"><img src="./assets/maestro.svg" width="36" height="36" alt=""/><strong>Maestro</strong>
     {close && <button type="button" className="icon drawer-close" aria-label="收起侧栏" onClick={close}><X size={18}/></button>}
   </div>;
+}
+function DesktopStatus({ running }: {running: number}) {
+  const [update, error] = useRead(api.onDesktopUpdate, api.desktopUpdateAction, []);
+  const [checkError, setCheckError] = useState('');
+  async function check() {
+    setCheckError('');
+    try { await api.checkDesktopUpdate(); }
+    catch (err) { setCheckError(explain(err)); }
+  }
+  return <footer className="side-foot">
+    <span className="device-icon"><Monitor size={18}/></span>
+    <div><strong>本机工作台</strong>
+      {update && <small>v{update.version}</small>}
+      {running > 0 && <small>{running} 个会话运行中</small>}
+    </div>
+    <button type="button" className="btn small" title={update?.title} disabled={!update?.enabled} onClick={check}>
+      {update?.label || '检查更新'}
+    </button>
+    <ErrorLine>{error || checkError}</ErrorLine>
+  </footer>;
 }
 function App() {
   const [index, indexError] = useIndex();
@@ -202,7 +222,7 @@ function App() {
           add={project ? addSession : undefined} history={() => setModal('history')}
           select={s => select(s.projectId, s.id)} remove={setDeleteId}/>
       </div>
-      <footer className="side-foot"><span className="device-icon"><Monitor size={18}/></span><div><strong>本机工作台</strong><small>{running ? `${running} 个会话运行中` : '本地会话存储'}</small></div><Activity size={16}/></footer>
+      <DesktopStatus running={running}/>
     </aside>
     <main ref={setupRef} inert={drawer}>
       <header className="topbar"><button ref={toggle} className="icon" aria-label={sidebar ? '隐藏侧栏' : '显示侧栏'} aria-controls="project-navigation" aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}><PanelLeft size={18}/></button>

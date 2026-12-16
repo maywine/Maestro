@@ -33,7 +33,6 @@ fieldset { margin:0; padding:0; border:0; min-width:0; }
 .nav-closed .sidebar { visibility:hidden; }
 .brand { display:flex; align-items:center; gap:11px; height:76px; padding:0 9px; }
 .brand strong { font-family:"Inter","Segoe UI",sans-serif; font-size:24px; line-height:1; letter-spacing:-1.1px; font-weight:650; }
-.side-foot>svg { margin-left:auto; color:var(--nav-muted); }
 .project-link:hover,.session-row:hover,.host-link:hover { background:var(--nav-hover); }
 .side-scroll { flex:1; overflow:auto; margin:4px -5px 0; padding:0 5px; }
 .nav-group { margin:6px 0 23px; }
@@ -75,8 +74,10 @@ fieldset { margin:0; padding:0; border:0; min-width:0; }
 .session-link small,.side-foot small { font:13px/1.45 var(--sans); color:var(--nav-muted); }
 .session-link [data-state="waiting"] { color:var(--warn); }
 .session-link :is([data-state="running"],[data-state="connecting"]) { color:var(--good); }
-.side-foot { display:flex; align-items:center; gap:11px; min-height:75px; border-top:1px solid var(--nav-border); }
-.side-foot div { display:grid; } .side-foot strong { font-size:13px; font-weight:550; }
+.side-foot { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:8px; min-height:75px; padding:8px 0; border-top:1px solid var(--nav-border); }
+.side-foot strong,.side-foot small { display:block; font-size:13px; }
+.side-foot strong { font-weight:550; }
+.side-foot .error-line { grid-column:1/-1; }
 .device-icon { display:grid; place-items:center; background:var(--nav-hover); border:1px solid var(--nav-border); width:36px; height:36px; border-radius:9px; }
 .nav-scrim { display:none; }
 .topbar { height:59px; flex:none; display:flex; gap:12px; align-items:center; padding:0 25px; background:var(--card); border-bottom:1px solid var(--line); }
@@ -348,8 +349,8 @@ form input.mono,form select.mono { font-size:13px; }
 
 .workspace-actions,.host-link,.activity-row {display:flex;align-items:center;gap:.5rem}
 .workspace-actions {padding:0 8px 12px;flex-wrap:wrap}
-.workspace-actions .btn { background:transparent; border-color:var(--nav-border); color:var(--nav-text); font-size:13px; }
-.workspace-actions .btn:hover { background:var(--nav-hover); }
+.workspace-actions .btn,.side-foot .btn { background:transparent; border-color:var(--nav-border); color:var(--nav-text); font-size:13px; }
+.workspace-actions .btn:hover,.side-foot .btn:enabled:hover { background:var(--nav-hover); }
 .inbox-count { font-variant-numeric:tabular-nums; }
 .inbox-count.pending { background:var(--warn-bg); color:var(--warn); border-radius:4px; min-width:1.4em; padding:1px 4px; }
 .host-group {margin-bottom:10px}

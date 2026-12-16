@@ -4,6 +4,13 @@ const call = <K extends keyof Requests>(method: K) => (...args: Parameters<Reque
   ipcRenderer.invoke('maestro:' + method, ...args) as ReturnType<Requests[K]>;
 contextBridge.exposeInMainWorld('maestro', {
   supportsLocalMac: process.platform === 'darwin',
+  desktopUpdateAction: call('desktopUpdateAction'),
+  checkDesktopUpdate: call('checkDesktopUpdate'),
+  onDesktopUpdate(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('maestro:desktop-update', listener);
+    return () => { ipcRenderer.off('maestro:desktop-update', listener); };
+  },
   uploadFiles: call('uploadFiles'),
   supportsWsl: process.platform === 'win32',
   inspectTree: call('inspectTree'),

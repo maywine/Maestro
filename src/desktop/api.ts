@@ -12,7 +12,16 @@ export const workspaceMethods = [
   'clearedDrafts', 'send', 'stop', 'answer',
 ] as const satisfies readonly (keyof Workspace)[];
 
+export interface DesktopUpdateAction {
+  version: string;
+  label: string;
+  title: string;
+  enabled: boolean;
+}
+
 type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'historyPage' | 'promptBefore' | 'quoteSources' | 'image'> & {
+  desktopUpdateAction(): DesktopUpdateAction;
+  checkDesktopUpdate(): Promise<void>;
   uploadFiles(id: string): ReturnType<Workspace['uploadFiles']>;
 };
 export type Requests = {
@@ -22,6 +31,7 @@ export interface RequestTarget { projectId: string; sessionId: string; anchor: s
 export interface DesktopApi extends Requests {
   supportsWsl: boolean;
   supportsLocalMac: boolean;
+  onDesktopUpdate(callback: () => void): () => void;
   onOpenRequest(callback: (target: RequestTarget) => void): () => void;
   onChange(callback: (change: {index: boolean; sessions: string[]}) => void): () => void;
 }
