@@ -1,5 +1,5 @@
 import type { CodexTurn, ThreadGoal } from '../src/core/protocol.ts';
-import { createInterface } from 'node:readline';
+import { jsonLines } from '../src/core/jsonLines.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -181,7 +181,7 @@ function ask() {
       params: { threadId: nativeId, turnId: turn, command: 'pwd' },
     });
 }
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of jsonLines(process.stdin)) {
   const { id, method, params: p, result: answer } = JSON.parse(line);
   const reply = (result: unknown) => send({ id, result });
   const error = (message: string) => send({ id, error: { code: -32602, message } });

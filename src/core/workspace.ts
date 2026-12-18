@@ -126,7 +126,7 @@ export class Workspace extends EventEmitter {
       hosts: this.store.hosts(), worktrees: this.store.worktrees(),
       reconnects: Array.from(this.retries, ([target, {retryAt}]) => ({target, retryAt})),
       inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
-      projects: this.store.projects(),
+      projects: this.store.sidebarProjects(),
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
       sessions: sessions.toSorted((a, b) => a.sidebarPosition - b.sidebarPosition),
     };
@@ -200,6 +200,11 @@ export class Workspace extends EventEmitter {
     this.directory.invalidate(project.target);
     this.change();
     return id;
+  }
+
+  moveProject(id: string, targetId: string, placement: 'before' | 'after') {
+    this.store.moveProject(id, targetId, placement);
+    this.change();
   }
 
   editProject({ id, ...input }: ProjectInput & {id: string}) {

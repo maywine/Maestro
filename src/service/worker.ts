@@ -1,9 +1,9 @@
 import type { AgentContext, Job, Steer } from '../core/protocol.ts';
-import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
+import { jsonLines } from '../core/jsonLines.ts';
 import { probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
 import type { Rpc } from '../core/rpc.ts';
 import { connectAgent } from './agent.ts';
@@ -11,7 +11,6 @@ import { UnconfirmedGoalError } from '../core/codexCommands.ts';
 import { history, MissingGoalAnchor, replayGoalHistory } from './history.ts';
 
 delete process.env.ELECTRON_RUN_AS_NODE;
-const lines = createInterface({ input: process.stdin });
 process.stdout.on('error', (err) => {
   if ((err as NodeJS.ErrnoException).code !== 'EPIPE') throw err;
   rpc?.close();
@@ -164,7 +163,7 @@ async function run(job: Job) {
   return typeof note === 'object' ? note : { note };
 }
 let started = false;
-lines.on('line', (line) => {
+jsonLines(process.stdin).on('data', (line: string) => {
   const packet = JSON.parse(line);
   if (started) {
     control(packet);
@@ -181,7 +180,6 @@ lines.on('line', (line) => {
     .finally(() => {
       clearTimeout(stopTimer);
       rpc?.close();
-      lines.close();
       process.stdin.destroy();
     });
 });

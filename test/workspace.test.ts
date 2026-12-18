@@ -458,6 +458,18 @@ test('输入检查', () => {
   assert.throws(() => messageInput({ images: [{ ...png, data: 'not a base64 image' }] }), /图片/);
 });
 
+test('Codex 和 agy 发送和接收含 Unicode 分隔符的文本后可继续对话', async t => {
+  const h = await setup(t);
+  const content = '首行\u2028第二行\u2029下一段\n末行';
+  for (const agent of ['codex', 'agy'] as const) {
+    const id = h.w.createSession({ projectId: h.id, agent });
+    await h.w.send({ id, text: '记住 ' + content });
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === content);
+    await h.w.send({ id, text: '取回' });
+    await h.matches(id, (s, ms) => s.state === 'idle' && ms.filter(m => m.body === content).length === 2);
+  }
+});
+
 test('CLI 异常退出后保留原因，核对后才允许重试', async (t) => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'agy' });
@@ -502,11 +514,15 @@ for (const [status, completedAt, expected] of [
     const record = JSON.parse(readFileSync(file, 'utf8'));
     record.turns[0].status = status;
     record.turns[0].completedAt = completedAt;
+    if (status === 'interrupted') writeFileSync(join(h.project.cwd, '.paginated-goals'), '');
+    const output = '第一条\u2028第二条\u2029第三条';
+    record.turns[0].items.push({ type: 'commandExecution', id: 'tool', command: 'query', aggregatedOutput: output });
     record.turns[0].items.push({ type: 'agentMessage', id: 'result', text: '已保存的原生输出' });
     writeFileSync(file, JSON.stringify(record));
     await h.start();
     await h.matches(id, (s, ms) => s.outcome === expected && ms.some((m) => m.body === '已保存的原生输出'));
     const ms = h.w.store.history(id).messages;
+    assert.deepEqual(ms.filter(m => m.kind === 'tool').map(m => m.body), ['query\n' + output]);
     assert.equal(ms.filter((m) => m.kind === 'user').length, 1);
     assert.equal(ms.filter((m) => m.kind === 'assistant').length, 1);
     assert.equal(

@@ -1,8 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type WebSocket from 'ws';
 import type { Notification, ServerRequest, RpcResults } from './protocol.ts';
-// Both agent protocols use newline-delimited JSON on the SSH channel.
-import { createInterface } from 'node:readline';
+import { jsonLines } from './jsonLines.ts';
 
 export type NotificationHandler = (...event: Notification) => void;
 export type RequestHandler = (...request: ServerRequest) => unknown;
@@ -44,7 +43,8 @@ export class Rpc implements Connection {
       return;
     }
     const child = transport;
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', receive);
+    child.stdout.on('error', err => this.close(err));
+    jsonLines(child.stdout).on('data', receive);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-1600); });
     child.on('error', err => this.close(err));

@@ -1,4 +1,4 @@
-import type { ReactNode, ClipboardEvent } from 'react';
+import type { ReactNode, ClipboardEvent, RefObject } from 'react';
 import type { RequestTarget } from '../desktop/api.ts';
 import type { Components } from 'react-markdown';
 import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Project, Session } from '../core/types.ts';
@@ -12,6 +12,7 @@ import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
+import { watchMessageSelection } from './selectionCopy.ts';
 import { PreviewImage, SavedImage } from './SavedImage.tsx';
 import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
@@ -33,22 +34,57 @@ const markdownParts: Components = {
   a: ({ children, href }) => /^https?:\/\//i.test(href || '') ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
   img: ({ alt }) => <span>{alt || '图片'}</span>,
 };
-function CopyText({ text, label, iconOnly = false }: {text: string; label: string; iconOnly?: boolean}) {
+function useCopyText() {
   const [status, setStatus] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  async function copy() {
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; clearTimeout(timer.current); }, []);
+  const copy = useCallback(async (text: string) => {
+    const current = ++request.current;
+    let result = '已复制';
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('已复制');
-    } catch { setStatus('复制失败，请重试'); }
+    } catch { result = '复制失败，请重试'; }
+    if (current !== request.current) return;
     clearTimeout(timer.current);
+    setStatus(result);
     timer.current = setTimeout(() => setStatus(''), 1800);
-  }
-  return <button type="button" className={iconOnly ? 'icon copy' : 'btn small'} aria-label={status || label} title={status || label} onClick={copy}>
+  }, []);
+  return { status, copy };
+}
+
+function CopyText({ text, label, iconOnly = false }: {text: string; label: string; iconOnly?: boolean}) {
+  const { status, copy } = useCopyText();
+  return <button type="button" className={iconOnly ? 'icon copy' : 'btn small'} aria-label={status || label} title={status || label} onClick={() => copy(text)}>
     {status === '已复制' ? <Check/> : <Copy/>}
     {!iconOnly && <span aria-live="polite">{status || '复制'}</span>}
   </button>;
+}
+
+const autoCopyKey = 'maestro.copySelection';
+
+function ChatActions({ id, feed, children }: { id: string; feed: RefObject<HTMLDivElement | null>; children: ReactNode }) {
+  const [enabled, setEnabled] = useState(() => {
+    try { return localStorage.getItem(autoCopyKey) !== 'off'; } catch { return true; }
+  });
+  const { status, copy } = useCopyText();
+  useEffect(() => {
+    if (enabled && feed.current) return watchMessageSelection(feed.current, copy);
+  }, [enabled, feed, copy]);
+  return <>
+    <div id={id} className="chat-actions" popover="auto" role="group" aria-label="会话操作">
+      {children}
+      <label title="适用于本机所有会话">
+        <input type="checkbox" checked={enabled} onChange={event => {
+          const checked = event.target.checked;
+          setEnabled(checked);
+          try { localStorage.setItem(autoCopyKey, checked ? 'on' : 'off'); } catch {}
+        }}/>
+        选中文字自动复制
+      </label>
+    </div>
+    <span className="copy-status" role="status">{status}</span>
+  </>;
 }
 function QuoteLinks({ text, sources, jump }: {
   text: string; sources: Map<string, QuoteSource>; jump: (anchor: string, messageId: number) => void;
@@ -402,11 +438,11 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
       <button className="btn small chat-secondary" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
       <button className="icon chat-secondary" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
-      <button ref={moreActions} className="icon chat-more" popoverTarget={actionsId} aria-label="更多会话操作" title="更多会话操作"><Ellipsis size={18}/></button>
-      <div id={actionsId} className="chat-actions" popover="auto" role="group" aria-label="会话操作">
+      <button ref={moreActions} className="icon" popoverTarget={actionsId} aria-label="更多会话操作" title="更多会话操作"><Ellipsis size={18}/></button>
+      <ChatActions id={actionsId} feed={feedContent}>
         <button disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
         <button onClick={() => runChatAction(rename)}>重命名会话</button>
-      </div>
+      </ChatActions>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
     <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}

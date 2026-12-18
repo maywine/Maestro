@@ -30,6 +30,13 @@ export class Store {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
         codexBin TEXT NOT NULL, agyBin TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS project_order (
+        projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS reset_project_order AFTER UPDATE OF target ON projects
+      WHEN OLD.target <> NEW.target BEGIN
+        DELETE FROM project_order WHERE projectId=NEW.id;
+      END;
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), agent TEXT NOT NULL,
         title TEXT NOT NULL, nativeId TEXT, updatedAt INTEGER NOT NULL, busy INTEGER NOT NULL DEFAULT 0
@@ -209,6 +216,10 @@ export class Store {
   }
 
   projects() { return this.db.prepare('SELECT * FROM projects ORDER BY rowid').all() as unknown as Project[]; }
+  sidebarProjects() {
+    return this.db.prepare(`SELECT p.* FROM projects p LEFT JOIN project_order o ON o.projectId=p.id
+      ORDER BY o.position NULLS LAST, p.rowid`).all() as unknown as Project[];
+  }
   sessions() { return this.db.prepare('SELECT * FROM sessions ORDER BY updatedAt DESC, rowid DESC').all() as unknown as StoredSession[]; }
 
   project(id: string): Project {
@@ -229,6 +240,21 @@ export class Store {
     this.db.prepare('INSERT OR IGNORE INTO hosts VALUES(?)').run(p.target);
     this.db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)').run(id, p.name, p.target, p.cwd, p.codexBin, p.agyBin);
     return id;
+  }
+
+  moveProject(id: string, targetId: string, placement: 'before' | 'after') {
+    if (placement !== 'before' && placement !== 'after') throw new Error('无效的项目位置。');
+    this.transaction(() => {
+      const { target } = this.project(id);
+      if (id === targetId) return;
+      const ids = this.sidebarProjects().filter(p => p.target === target && p.id !== id).map(p => p.id);
+      const index = ids.indexOf(targetId);
+      if (index === -1) throw new Error('请在同一台开发机上选择目标项目。');
+      ids.splice(placement === 'before' ? index : index + 1, 0, id);
+      const update = this.db.prepare(`INSERT INTO project_order(projectId,position) VALUES (?,?)
+        ON CONFLICT(projectId) DO UPDATE SET position=excluded.position WHERE position<>excluded.position`);
+      ids.forEach((projectId, i) => update.run(projectId, i + 1));
+    });
   }
 
   createSession(projectId: string, provider: Agent, name?: string) {

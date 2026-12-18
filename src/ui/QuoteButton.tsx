@@ -1,12 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Dialog } from './shared.tsx';
-
-function selectedText(source: HTMLElement | null) {
-  const selection = window.getSelection();
-  if (!source || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return '';
-  const range = selection.getRangeAt(0);
-  return source.contains(range.commonAncestorContainer) ? selection.toString() : '';
-}
+import { selectedText } from './selectionCopy.ts';
 
 export function QuoteButton({ source, label, disabled, attach }: {
   source: RefObject<HTMLElement | null>;

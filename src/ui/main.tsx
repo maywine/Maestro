@@ -15,6 +15,7 @@ import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts, ReconnectStatus } from './Hosts.tsx';
 import { CloseQuestion } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
+import { OrderToggle, SidebarRows } from './SidebarRows.tsx';
 import { Chat } from './Chat.tsx';
 import { useWorkspaceSelection } from './useWorkspaceSelection.ts';
 import { clearSessionDrafts } from './sessionDraft.ts';
@@ -78,6 +79,8 @@ function Brand({ close }: {close: (() => void) | null}) {
 function App() {
   const [index, indexError] = useIndex();
   const { projects, sessions, project, projectSessions, session, select: choose, waiting } = useWorkspaceSelection(index);
+  const [arrangingProjects, setArrangingProjects] = useState(false);
+  const projectsByHost = Map.groupBy(projects, p => p.target);
   const [modal, setModal] = useState('');
   const [target,setTarget] = useState('');
   const [focus, setFocus] = useState<RequestTarget>();
@@ -193,12 +196,25 @@ function App() {
       <div className="side-scroll">
         <div className="workspace-actions"><button className="btn small" onClick={()=>setModal('inbox')}>待处理 <span className={'inbox-count' + (pendingCount ? ' pending' : '')}>{pendingCount}</span></button>
         <button className="btn small" onClick={()=>setModal('hosts')}>开发机管理</button></div>
-        <section className="nav-group"><header><span>项目</span><button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button></header>
+        <section className="nav-group">
+          <header><span>项目</span>
+            <div className="nav-list-actions">
+              {projects.length > projectsByHost.size && <OrderToggle kind="project" active={arrangingProjects} toggle={() => setArrangingProjects(!arrangingProjects)}/>}
+              <button aria-label="添加项目" title="添加项目" onClick={addProject}><Plus size={16}/></button>
+            </div>
+          </header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
           {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/><span>{hostLabel(host)}<ReconnectStatus retryAt={index?.reconnects.find(r => r.target === host)?.retryAt}/></span></button>
-          {projects.filter(p=>p.target===host).map(p => <button key={p.id} title={p.name} className={'project-link ' + (project?.id === p.id ? 'selected' : '')} onClick={() => select(p.id, null)} aria-current={project?.id === p.id ? 'true' : undefined}>
-            <FolderGit2 size={17}/><span>{p.name}</span>{sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting') ? <small className="nav-wait">等待确认</small> : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
-          </button>)}</div>)}
+            <SidebarRows kind="project" items={projectsByHost.get(host) || []} currentId={project?.id}
+              arranging={arrangingProjects} title={p => p.name} select={p => select(p.id, null)}>
+              {p => <>
+                <FolderGit2 size={17}/><span>{p.name}</span>
+                {sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting')
+                  ? <small className="nav-wait">等待确认</small>
+                  : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
+              </>}
+            </SidebarRows>
+          </div>)}
         </section>
         <ProjectSessions key={project?.id} sessions={projectSessions} currentId={session?.id}
           add={project ? addSession : undefined} history={() => setModal('history')}

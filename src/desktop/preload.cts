@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('maestro', {
   index: call('index'),
   editProject: call('editProject'),
   deleteProject: call('deleteProject'),
+  moveProject: call('moveProject'),
   openHistory: call('openHistory'),
   listHistory: call('listHistory'),
   readCodexStatus: call('readCodexStatus'),
