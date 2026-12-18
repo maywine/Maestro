@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.21 · 2026-12-18 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.21)
+
+- 开发机断线后，侧栏只显示开发机名称，项目列表不会随重连状态上下移动。
+- 客户端仍会在后台自动重连。点击侧栏中的开发机名称，即可在「开发机管理」中查看重试倒计时或点击「立即重连」。
+
 ## v0.5.20 · 2026-12-18 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.20)
 
 - 修复了命令输出或聊天记录中包含 Unicode 行分隔符或段落分隔符时，会话可能中断、历史消息无法恢复的问题。使用远程开发机时，请在「开发机管理」中确认服务也已更新。

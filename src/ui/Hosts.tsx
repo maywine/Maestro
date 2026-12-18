@@ -7,7 +7,7 @@ import { hostUpdateView } from './hostUpdate.ts';
 
 type Status = Awaited<ReturnType<typeof api.hostStatus>>;
 
-export function ReconnectStatus({retryAt}: {retryAt?: number}) {
+function ReconnectStatus({retryAt}: {retryAt?: number}) {
   const [, setNow] = useState(0);
   useEffect(() => {
     if (retryAt === undefined) return;
