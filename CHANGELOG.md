@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.22 · 2026-12-20 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.22)
+
+- 添加项目时，可以在 SSH 开发机、WSL 或这台 Mac 的目录选择器中点击「新建文件夹」。输入名称后点击「创建并选择」，Maestro 会自动填入新目录，并保留你已填写的项目名称。
+- 如果名称已被占用或没有写入权限，窗口会显示原因并保留输入，方便修改后重试。
+
 ## v0.5.21 · 2026-12-18 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.21)
 
 - 开发机断线后，侧栏只显示开发机名称，项目列表不会随重连状态上下移动。

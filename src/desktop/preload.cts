@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('maestro', {
   refreshModels: call('refreshModels'),
   selectModel: call('selectModel'),
   listDirectories: call('listDirectories'),
+  createDirectory: call('createDirectory'),
   addProject: call('addProject'),
   probe: call('probe'),
   createSession: call('createSession'),
