@@ -122,9 +122,15 @@ def fix_inspection(request, cwd, root, branch):
     if stage == "preparing":
         if root.exists():
             raise ValueError("任务工作树已存在，请核对原任务。")
-        head = value(cwd, "rev-parse", "--verify", "HEAD")
-        if not head:
-            raise ValueError("无法读取项目的基准提交。")
+        origin = request["tree"].get("gitlab")
+        if origin:
+            head = origin["head"]
+            if value(cwd, "cat-file", "-t", head) != "commit":
+                raise ValueError("开发机没有此 MR 的提交，请取回对应的 Git 对象后重新创建任务。")
+        else:
+            head = value(cwd, "rev-parse", "--verify", "HEAD")
+            if not head:
+                raise ValueError("无法读取项目的基准提交。")
         root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         git(cwd, "worktree", "add", "-q", "-b", branch[len("refs/heads/"):], str(root), head)
     lock = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY)

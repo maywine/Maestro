@@ -504,3 +504,27 @@ form input.mono,form select.mono { font-size:13px; }
 .fix-steps summary small { float:right; }
 .fix-steps [data-failed="true"] { color:var(--bad); }
 .topbar .btn { white-space:nowrap; }
+
+.ci-panel { font-size:14px; }
+.ci-panel form,.ci-title,.ci-check,.ci-panel .ci-choice { display:flex; align-items:center; gap:10px; }
+.ci-panel form { align-items:flex-end; margin-bottom:16px; flex-wrap:wrap; }
+.ci-panel form label { flex:1 1 135px; min-width:0; margin:0; }
+.ci-panel form label+label { flex-grow:2; }
+.ci-panel form button { min-height:40px; }
+.ci-panel h3 { font-size:15px; margin:16px 0 6px; }
+.ci-title { font-size:16px; margin:14px 0 8px; }
+.ci-title strong,.ci-check span { min-width:0; flex:1; }
+.ci-note,.ci-warning,.ci-check strong,.ci-title span { font-size:13px; color:var(--muted); }
+.ci-note,.ci-warning { padding-block:4px; }
+.ci-warning { color:var(--warn); }
+.ci-check,.ci-thread { padding:10px 0; border-bottom:1px solid var(--line); }
+.ci-check [data-state="SUCCESS"] { color:var(--good); }
+.ci-check :is([data-state="FAILURE"],[data-state="ERROR"]) { color:var(--bad); }
+.ci-panel input[type=checkbox] { width:18px; height:18px; margin:0; flex:none; cursor:pointer; accent-color:var(--accent); }
+.ci-jenkins { margin:12px 0; padding:12px; background:var(--soft); border-radius:8px; }
+.ci-jenkins form { margin:12px 0 0; }
+.ci-build { margin-top:10px; }
+.ci-thread p { white-space:pre-wrap; margin:6px 0 0 28px; max-height:12rem; overflow:auto; }
+.ci-selection { position:sticky; bottom:-23px; padding:12px 0; background:var(--card); border-top:1px solid var(--line); }
+.ci-selection .tool-buttons { margin:0; }
+.ci-selection b { font-size:13px; margin-right:auto; }

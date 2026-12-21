@@ -20,6 +20,7 @@ import { turnReports } from '../src/ui/reviewNotes.ts';
 import { Workspace } from '../src/core/workspace.ts';
 import { messageInput, projectInput } from '../src/core/input.ts';
 import { Rpc } from '../src/core/rpc.ts';
+import {defaultBase,endpoint,glabFixture,mrData,mrUrl,repoPath,saveResponses} from './gitlabFixture.ts';
 
 const png = {
   name: '截图.png',
@@ -33,6 +34,7 @@ const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
 const script = (name: string, body: string) => writeFileSync(join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
 before(() => {
   execFileSync('go', ['build', '-o', service, './service']);
+  glabFixture(dir);
   script('gh', 'touch .unexpected-gh-call; exit 1');
   script('ssh', 'test "$MAESTRO_HOST" != "local:mac" || exit 1\nfor arg do last=$arg; done\nexec sh -c "$last"');
   for (const agent of ['codex', 'agy'] as const)
@@ -2749,4 +2751,45 @@ test('修复和审阅保留各自的审批，报告统计人工介入次数', as
   });
   assert.equal(passed.interventions,2);
   assert.equal(passed.firstPass,true);
+});
+
+test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变化的版本', async t => {
+  const {h, action, fix} = await fixProject(t,'test ! -e local-only');
+  const cwd = h.project.cwd;
+  const git = (...args: string[]) => execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const head = git('rev-parse','HEAD');
+  writeFileSync(join(cwd,'local-only'),'present');
+  git('add','local-only');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','local change');
+  const input = {...fix,gitlab:{head,base:defaultBase,url:mrUrl}};
+  const valid = mrData(head), updated = mrData(git('rev-parse','HEAD'));
+  const client = h.connect();
+  try {
+    await assert.rejects(client.request('fixStart',{project:h.project,id:randomUUID(),fix:input,confirmed:true}),/刷新/);
+    await assert.rejects(client.request('fixStartFromMR',{project:h.project,id:randomUUID(),fix:{...input,gitlab:{...input.gitlab,head:'--help'}},confirmed:true}),/刷新/);
+  } finally {client.close();}
+  async function attempt(versions: ReturnType<typeof mrData>[]) {
+    saveResponses(cwd,{[endpoint]:{versions}});
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,input,action.id);
+    return until(async()=>{
+      const run=await h.w.fixReport(h.id,id);
+      return (run.phase==='passed' || run.phase==='blocked') && run;
+    });
+  }
+  const stale = await attempt([updated]);
+  assert.equal(stale.phase,'blocked');
+  assert.match(stale.steps.at(-1)?.detail || '',/提交已改变/);
+  assert.equal(stale.main,undefined);
+  const changed = await attempt([valid,valid,updated]);
+  assert.equal(changed.phase,'blocked');
+  assert.equal(changed.steps.at(-2)?.phase,'verifying');
+  assert.match(changed.steps.at(-1)?.detail || '',/提交已改变/);
+  const run = await attempt([valid,valid,valid]);
+  assert.equal(run.phase,'passed',JSON.stringify(run.steps));
+  assert.equal(run.baseHead,head);
+  assert.deepEqual(run.gitlab,input.gitlab);
+  assert.equal(git('-C',run.tree!.cwd,'rev-parse','HEAD'),head);
+  assert.ok(existsSync(join(cwd,'local-only')));
 });

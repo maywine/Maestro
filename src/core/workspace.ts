@@ -1,6 +1,6 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
-import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
+import { projectAction, pullRequest, jenkinsBuild, type ReviewQuery, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, serviceUpdates, type Release } from './maintenance.ts';
 import { SessionDirectory } from './sessionDirectory.ts';
@@ -360,19 +360,24 @@ export class Workspace extends EventEmitter {
   reviewFiles(id: string, base = '') { return reviewFiles(this.store.effectiveProject(id),base); }
   reviewDiff(id: string, base: string, path: string) { return reviewDiff(this.store.effectiveProject(id),base,path); }
 
-  async pullRequest(id: string) {
-    const pr = await pullRequest(this.store.effectiveProject(id));
+  jenkinsBuild(id: string, url: string) {
+    return jenkinsBuild(this.store.effectiveProject(id),url);
+  }
+
+  async pullRequest(id: string, query?: ReviewQuery) {
+    const pr = await pullRequest(this.store.effectiveProject(id),query);
     if (!pr) return null;
     const reviews = this.store.db.prepare('SELECT reviewer,base,head,result FROM commit_reviews WHERE source=? AND url=? ORDER BY rowid DESC')
       .all(id,pr.url) as {reviewer: string; base: string; head: string; result: string | null}[];
     return {...pr, reviews};
   }
 
-  async createCommitReview(id: string, url: string, base: string, head: string) {
-    const pr = await pullRequest(this.store.effectiveProject(id));
+  async createCommitReview(id: string, url: string, base: string, head: string, query?: ReviewQuery) {
+    const pr = await pullRequest(this.store.effectiveProject(id),query);
     if (!pr || pr.url !== url || pr.base !== base || pr.head !== head ||
         ![base,head].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha)))
-      throw new Error('PR 提交已改变，请刷新后重新选择。');
+      throw new Error('待审提交已改变，请刷新后重新选择。');
+    const label = (pr.provider === 'gitlab' ? 'MR !' : 'PR #') + pr.number;
     const files: string[] = [];
     let length = 0;
     for (const path of pr.paths) {
@@ -382,7 +387,7 @@ export class Workspace extends EventEmitter {
       files.push(file);
     }
     const text = [
-      '请审阅 PR #' + pr.number + ' ' + url,
+      '请审阅 ' + label + ' ' + url,
       '基准提交 ' + base, '待审提交 ' + head,
       '仅检查 git diff ' + base + '...' + head + ' 对应的改动。请核对提交对象，无法读取时说明原因。',
       '请保持工作区原样。逐项给出文件、行号、问题和影响。如果没有发现问题，请说明已检查的范围。',
@@ -391,7 +396,7 @@ export class Workspace extends EventEmitter {
     const reviewer = this.store.transaction(() => {
       const existing = this.store.db.prepare('SELECT reviewer FROM commit_reviews WHERE source=? AND url=? AND base=? AND head=?').get(id,url,base,head);
       if (existing) return String(existing.reviewer);
-      const target = this.insertHandoff(id,messageInput({text}).text,'审阅 PR #' + pr.number + ' · ' + head.slice(0,8));
+      const target = this.insertHandoff(id,messageInput({text}).text,'审阅 ' + label + ' · ' + head.slice(0,8));
       this.store.db.prepare('INSERT INTO commit_reviews(source,reviewer,url,base,head) VALUES(?,?,?,?,?)').run(id,target,url,base,head);
       return target;
     });
@@ -404,7 +409,7 @@ export class Workspace extends EventEmitter {
     const action = this.projectActions(projectId).find(item => item.id === actionId);
     if (!action || action.command !== fix.command) throw new Error('验收命令已变更，请重新选择。');
     const {rpc} = await this.remote(project);
-    return rpc.request('fixStart', {project, id, fix, confirmed:true});
+    return rpc.request(fix.gitlab ? 'fixStartFromMR' : 'fixStart', {project, id, fix, confirmed:true});
   }
   async fixList(projectId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);

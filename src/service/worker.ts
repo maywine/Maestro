@@ -4,7 +4,7 @@ import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
 import { jsonLines } from '../core/jsonLines.ts';
-import { probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
+import { probeProject, hostDiagnostics, inspectHost, inspectWorktree } from '../core/ssh.ts';
 import type { Rpc } from '../core/rpc.ts';
 import { connectAgent } from './agent.ts';
 import { UnconfirmedGoalError } from '../core/codexCommands.ts';
@@ -65,7 +65,11 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
-  if (job.mode === 'fixInspect') return inspectWorktree(job.project,job,31 * 60 * 1000);
+  if (job.mode === 'fixInspect') {
+    const expected = job.tree?.gitlab;
+    if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);
+    return inspectWorktree(job.project,job,31 * 60 * 1000);
+  }
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);

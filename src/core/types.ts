@@ -96,7 +96,13 @@ export interface TreeInspection {
   changes: string[];
   missing: boolean;
 }
+export interface GitLabVersion {
+  url: string;
+  base: string;
+  head: string;
+}
 export interface FixInput {
+  gitlab?: GitLabVersion;
   issue: string;
   acceptance: string;
   scope: string;

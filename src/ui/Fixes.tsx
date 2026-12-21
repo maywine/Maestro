@@ -18,7 +18,10 @@ const elapsed = (start: number, end = Date.now()) => {
 const duration = (run: FixRun) => elapsed(run.steps[0].started, terminal(run) ? run.steps.at(-1)?.ended : undefined);
 const status = (run: Pick<FixRun,'phase' | 'stopping'>) => run.stopping ? '本阶段结束后暂停' : phases[run.phase];
 
-function FixForm({ actions, busy, start, cancel }: {
+export type MergeFix = Required<Pick<FixInput, 'gitlab' | 'issue' | 'acceptance'>>;
+
+function FixForm({ actions, busy, start, cancel, merge }: {
+  merge?: MergeFix;
   actions: ProjectAction[]; busy: boolean; start: (id: string, input: FixInput, actionId: string) => void; cancel: () => void;
 }) {
   const [id, setId] = useState(() => crypto.randomUUID());
@@ -29,12 +32,15 @@ function FixForm({ actions, busy, start, cancel }: {
     if (!action || busy) return;
     const data = new FormData(event.currentTarget);
     const field = (key: string) => String(data.get(key) || '').trim();
-    start(id, {issue: field('issue'), acceptance: field('acceptance'), scope: field('scope'),
+    start(id, {gitlab: merge?.gitlab, issue: field('issue'), acceptance: field('acceptance'), scope: field('scope'),
       agent: field('agent') as FixInput['agent'], limit: Number(field('limit')), command: action.command}, action.id);
   }}>
-    <p className="fix-note">从项目 HEAD 创建独立工作树。请在开发机上登录两个 Agent。关闭桌面后任务仍会继续。</p>
-    <label>缺陷描述或 Jira 链接<input required autoFocus name="issue" maxLength={500} placeholder="例如，分页查询遗漏最后一条记录"/></label>
-    <label>验收条件<textarea required name="acceptance" maxLength={8000} placeholder="说明如何复现、预期结果和必须通过的检查"/></label>
+    {merge ? <div className="fix-decision">
+      <p>从指定的 MR 提交创建独立工作树。请核对外部代码和讨论内容，再授权运行测试。</p>
+      <p>{merge.gitlab.url}</p><code>{merge.gitlab.head}</code>
+    </div> : <p className="fix-note">从项目 HEAD 创建独立工作树。请在开发机上登录两个 Agent。关闭桌面后任务仍会继续。</p>}
+    <label>缺陷描述或 Jira 链接<input required autoFocus name="issue" defaultValue={merge?.issue} maxLength={500} placeholder="例如，分页查询遗漏最后一条记录"/></label>
+    <label>验收条件<textarea required name="acceptance" defaultValue={merge?.acceptance} maxLength={8000} placeholder="说明如何复现、预期结果和必须通过的检查"/></label>
     <label>允许修改的路径<textarea required className="mono" name="scope" maxLength={2000} rows={2} placeholder={'src/api\ntest/api'}/>
       <small>每行一个项目相对路径。填 . 允许整个项目。验收时会检查变更范围。</small>
     </label>
@@ -66,6 +72,7 @@ function FixReport({ run, busy, visit, decide }: {
   const last = run.steps.at(-1)!;
   return <section className="project-tools fix-report">
     <h3>{run.issue}</h3>
+    {run.gitlab && <p className="fix-note">来源 MR · {run.gitlab.url} · {run.gitlab.head.slice(0,12)}</p>}
     <div className="fix-summary">
       <strong role="status" data-phase={run.phase}>{status(run)}</strong>
       <span>用时 {duration(run)}</span><span>返修 {run.reworks} / {run.limit}</span><span>人工介入 {run.interventions} 次</span>
@@ -142,14 +149,16 @@ function FixOverview({ runs, select }: {runs: FixSummary[]; select: (id: string)
   </>;
 }
 
-export function Fixes({ project, initial, open, settings, close }: {
+export function Fixes({ project, initial, open, settings, close, seed }: {
+  seed?: MergeFix;
   project: Project; initial: string; open: (id: string, projectId: string) => void; settings: () => void; close: () => void;
 }) {
   const [runs,setRuns] = useState<FixSummary[]>();
   const [report,setReport] = useState<FixRun>();
   const [actions,setActions] = useState<ProjectAction[]>([]);
   const [selected,select] = useState(initial);
-  const [editing,edit] = useState(false);
+  const [merge,setMerge] = useState(seed);
+  const [editing,edit] = useState(!!seed);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [loadError,setLoadError] = useState('');
@@ -174,7 +183,7 @@ export function Fixes({ project, initial, open, settings, close }: {
         if (current && !editing) timer = setTimeout(read,3000);
       }
     }
-    if (!editing) void read();
+    if (!editing || !runs) void read();
     return () => {current = false; clearTimeout(timer);};
   },[project.id,revision,editing,selected]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
@@ -182,15 +191,18 @@ export function Fixes({ project, initial, open, settings, close }: {
     setBusy(true);
     setError('');
     try { await work(); }
-    catch (cause) { setError(explain(cause)); }
+    catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务后再启动修复')); }
     finally { setBusy(false); refresh(n => n + 1); }
   }
-  function overview() {select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
+  function overview() {setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
   return <Dialog title={'缺陷修复 · ' + project.name} close={close} wide onEscape={editing || selected ? overview : close}>
     <div className="fixes">
       <ErrorLine>{error || loadError}</ErrorLine>
-      {editing ? <FixForm actions={actions} busy={busy} cancel={overview} start={(id,input,actionId) => act(async () => {
+      {editing && !runs ? !loadError && <p role="status">正在读取项目命令…</p> :
+        editing && !actions.length ? <><p>请先在项目设置中添加验收命令，再从 MR 新建修复任务。</p><button className="btn" onClick={settings}>打开项目设置</button></> :
+        editing ? <FixForm merge={merge} actions={actions} busy={busy} cancel={overview} start={(id,input,actionId) => act(async () => {
         const remote = await api.fixStart(project.id,id,input,actionId);
+        setMerge(undefined);
         select(remote);
         edit(false);
       })}/> : selected ? <>

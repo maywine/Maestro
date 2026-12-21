@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('maestro', {
   createHandoff: call('createHandoff'),
   handoffDraft: call('handoffDraft'),
   pullRequest: call('pullRequest'),
+  jenkinsBuild: call('jenkinsBuild'),
   projectActions: call('projectActions'),
   saveAction: call('saveAction'),
   deleteAction: call('deleteAction'),

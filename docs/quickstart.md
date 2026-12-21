@@ -107,9 +107,11 @@ Maestro 在后台运行时，新审批或提问会触发桌面通知。点击通
 
 要让两个 Agent 接续修复、验收和审阅，点击项目顶栏的「缺陷修复」。详见[自动修复并验收缺陷](defect-fixes.md)。
 
-## 查看当前分支的 PR 和 CI
+## 查看当前分支的 PR、MR 和 CI
 
-打开「审阅变更 → PR 与 CI」。Maestro 使用开发机上已登录的 GitHub CLI 读取当前分支关联的 PR 和各项检查。点击失败检查的名称可在浏览器中查看详情，点击「刷新 PR 和检查」可更新状态。若提示登录，请在对应开发机账号下运行 `gh auth login`。
+打开「审阅变更 → PR / MR 与 CI」，核对当前分支关联的提交和检查。GitHub 项目使用开发机上已登录的 `gh`，GitLab 项目使用 `glab`。点击检查名称查看详情，点击「刷新检查」更新状态。
+
+[查看 GitLab 讨论、核对 Jenkins 构建并启动修复](merge-requests.md)
 
 [请另一位 Agent 审阅指定提交、归档工作树或设置定时任务](project-workflows.md)
 

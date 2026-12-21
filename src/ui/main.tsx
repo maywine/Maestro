@@ -1,4 +1,4 @@
-import { Fixes } from './Fixes.tsx';
+import { Fixes, type MergeFix } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
@@ -84,7 +84,9 @@ function App() {
   const projectsByHost = Map.groupBy(projects, p => p.target);
   const [modal, setModal] = useState('');
   const [fixId,setFixId] = useState('');
-  function showFixes(id = '') {
+  const [mergeFix,setMergeFix] = useState<MergeFix>();
+  function showFixes(id = '', seed?: MergeFix) {
+    setMergeFix(seed);
     setFixId(id);
     setModal('fixes');
   }
@@ -243,7 +245,7 @@ function App() {
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
       {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding hosts={index.hosts} manage={manageHost} choose={chooseHostDirectory}/> :
-        session ? <Chat key={JSON.stringify([session.id, session.contextStart, requestNavigation])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.sessionId === session.id ? focus : undefined} clearFocus={clearFocus} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
+        session ? <Chat fixMerge={seed => showFixes('',seed)} key={JSON.stringify([session.id, session.contextStart, requestNavigation])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.sessionId === session.id ? focus : undefined} clearFocus={clearFocus} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
           <div className="remote-path"><Server size={16}/><code>{hostLabel(project.target)}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
@@ -283,7 +285,7 @@ function App() {
     </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
       sessions={projectSessions} open={sessionCreated} close={close}/>}
-    {modal === 'fixes' && project && <Fixes key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
+    {modal === 'fixes' && project && <Fixes seed={mergeFix} key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
       open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}

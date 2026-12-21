@@ -8,10 +8,11 @@ import (
 )
 
 type treeRequest struct {
-	Scope    string `json:"scope,omitempty"`
-	Base     string `json:"base"`
-	Head     string `json:"head,omitempty"`
-	BaseHead string `json:"baseHead,omitempty"`
+	GitLab   gitLabVersion `json:"gitlab,omitzero"`
+	Scope    string        `json:"scope,omitempty"`
+	Base     string        `json:"base"`
+	Head     string        `json:"head,omitempty"`
+	BaseHead string        `json:"baseHead,omitempty"`
 }
 
 func (sv *server) treeRequest(ctx context.Context, method string, p params) (any, error) {

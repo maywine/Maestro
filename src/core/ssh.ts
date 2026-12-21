@@ -152,8 +152,12 @@ done`;
 }
 
 export async function inspectWorktree(project: AgentProject, request: object, timeout = 65000) {
-  const source = await readFile(new URL('./worktree.py', import.meta.url), 'utf8');
-  const result = execute(...agentCommand(project, 'exec python3 -c "$1"', [source]),
+  return inspectHost(project, 'worktree', request, timeout);
+}
+
+export async function inspectHost(project: AgentProject, script: 'worktree' | 'gitlab', request: object, timeout = 65000) {
+  const source = await readFile(new URL('./' + script + '.py', import.meta.url), 'utf8');
+  const result = execute(...agentCommand(project, 'exec python3 -I -c "$1"', [source]),
     { timeout, maxBuffer: 4 * 1024 * 1024 });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end(JSON.stringify(request));
@@ -161,6 +165,7 @@ export async function inspectWorktree(project: AgentProject, request: object, ti
     const { stdout } = await result;
     return JSON.parse(stdout);
   } catch (error) {
-    throw new Error((error as {stderr?: string}).stderr?.trim() || '无法读取开发机上的工作树。');
+    const fallback = script === 'gitlab' ? '无法核对 GitLab MR，请检查开发机连接和 glab 登录状态。' : '无法读取开发机上的工作树。';
+    throw new Error((error as {stderr?: string}).stderr?.trim() || fallback);
   }
 }

@@ -8,6 +8,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { isModeCommand, liveSessionCommand, sessionCommand } from '../core/commands.ts';
+import type { MergeFix } from './Fixes.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
 import { CommandInput } from './CommandInput.tsx';
@@ -188,7 +189,8 @@ function SessionFooter({ session, project }: {session: Session; project: Project
   </footer>;
 }
 
-export function Chat({ session, project, rename, compact, openSession, focus, clearFocus }: {
+export function Chat({ session, project, rename, compact, openSession, focus, clearFocus, fixMerge }: {
+  fixMerge: (seed: MergeFix) => void;
   focus?: RequestTarget; clearFocus: (target: RequestTarget) => void;
   session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string) => void;
 }) {
@@ -533,7 +535,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
-    {review && <ReviewPanel contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
+    {review && <ReviewPanel fixMerge={fixMerge} contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;

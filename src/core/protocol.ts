@@ -1,6 +1,7 @@
 import type {
   Agent,
   AgentProject,
+  GitLabVersion,
   DirectorySession,
   DeletedSession,
   AgentStatus,
@@ -33,7 +34,7 @@ export interface Job {
   goalNeedsResume?: boolean;
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
-  tree?: { base: string; head?: string; baseHead?: string };
+  tree?: { gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   mode: 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
@@ -249,6 +250,7 @@ export interface RpcResults {
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
   fixStart: string;
+  fixStartFromMR: string;
   fixList: FixSummary[];
   fixReport: FixRun;
   fixDecision: string;
