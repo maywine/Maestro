@@ -514,6 +514,9 @@ for await (const line of jsonLines(process.stdin)) {
       update({ sessionUpdate: 'usage_update', used: -1, size: 100000 });
       event('session/update', {sessionId: 'other', update: {sessionUpdate: 'usage_update', used: 99999, size: 100000}});
     }
+    if (agent === 'codex' && text.includes('这是独立回放')) {
+      codex('thread/tokenUsage/updated', {tokenUsage:{last:{totalTokens:20},total:{totalTokens:240},modelContextWindow:2000}});
+    }
     if (agent === 'codex' && text === '底栏') {
       codex('thread/settings/updated', { threadSettings: { model: 'fixture-model', effort: 'high', cwd } });
       codex('model/rerouted', { toModel: 'routed-model' });

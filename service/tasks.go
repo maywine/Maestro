@@ -26,6 +26,9 @@ type message struct {
 }
 
 type params struct {
+	ReplayCase         *replayCase      `json:"replayCase,omitempty"`
+	ReplayPlan         *replayPlan      `json:"replayPlan,omitempty"`
+	Archived           bool             `json:"archived,omitempty"`
 	Fix                *fixSpec         `json:"fix,omitempty"`
 	Revision           int              `json:"revision,omitempty"`
 	Directory          []directoryEntry `json:"directory,omitempty"`
@@ -51,6 +54,7 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	MeasureUsage    bool            `json:"measureUsage,omitempty"`
 	FromQueue       bool            `json:"-"`
 	GoalAction      goalAction      `json:"goalAction,omitempty"`
 	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
@@ -123,7 +127,7 @@ func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	timeout := 90 * time.Second
-	if j.Mode == "fixInspect" && j.Key == "checking" {
+	if j.Mode == "fixInspect" && runsCheck(j.Key) {
 		timeout = 32 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

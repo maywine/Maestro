@@ -118,6 +118,9 @@ export async function runCodex(ctx: AgentContext) {
     status = next;
   }
   function updateUsage(usage: TokenUsage) {
+    const total = usage?.total?.totalTokens;
+    if (ctx.measureUsage && typeof total === 'number' && Number.isSafeInteger(total) && total >= 0)
+      updateStatus({totalTokens:total});
     const tokens = usage?.last?.totalTokens, window = usage?.modelContextWindow;
     if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0)
       updateStatus({ context: { tokens, window: typeof window === 'number' && Number.isSafeInteger(window) && window > 0 ? window : undefined } });

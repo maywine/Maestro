@@ -74,6 +74,7 @@ export interface AgentStatus {
 }
 export interface QuotaBucket { group: string; window: string; remaining: number; resetsAt?: string }
 export interface CodexStatus extends AgentStatus {
+  totalTokens?: number;
   serviceTier?: string;
   weekly?: { remaining: number; resetsAt?: number };
 }
@@ -110,8 +111,48 @@ export interface FixInput {
   command: string;
   limit: number;
 }
-export type FixPhase = 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface ReplaySource {
+  before: string;
+  fixed: string;
+  tests: string;
+  expected: number;
+}
+export interface ReplayCase extends ReplaySource, Pick<FixInput,'issue' | 'acceptance' | 'scope' | 'command'> {
+  id: string;
+  archived?: boolean;
+}
+export interface ReplayVariant {
+  agent: Agent;
+  model: string;
+  effort: string;
+}
+export interface ReplayPlan {
+  cases: string[];
+  variants: ReplayVariant[];
+  limit: number;
+}
+export interface ReplayBatch {
+  id: string;
+  started: number;
+  plan: ReplayPlan;
+}
+export type ReplayOutcome = 'invalid' | 'failed' | 'passed';
+export interface ReplayResult extends FixSummary {
+  caseId: string;
+  slot: number;
+  reworks: number;
+  outcome?: ReplayOutcome;
+  model?: string;
+  effort?: string;
+  tokens?: number;
+}
+export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  replay?: ReplaySource & {caseId: string; batch: string; slot: number; model: string; effort: string};
+  evaluation?: ReplayOutcome;
+  reportedModel?: string;
+  reportedEffort?: string;
+  tokens?: number;
   id: string;
   phase: FixPhase;
   steps: {phase: FixPhase; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];

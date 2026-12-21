@@ -70,6 +70,7 @@ async function run(job: Job) {
     if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);
     return inspectWorktree(job.project,job,31 * 60 * 1000);
   }
+  if (job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);
@@ -104,6 +105,7 @@ async function run(job: Job) {
     }
   }
   const ctx: AgentContext = {
+    measureUsage: job.measureUsage,
     session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },

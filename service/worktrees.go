@@ -8,6 +8,7 @@ import (
 )
 
 type treeRequest struct {
+	Replay   replaySource  `json:"replay,omitzero"`
 	GitLab   gitLabVersion `json:"gitlab,omitzero"`
 	Scope    string        `json:"scope,omitempty"`
 	Base     string        `json:"base"`

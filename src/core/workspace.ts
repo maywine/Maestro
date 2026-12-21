@@ -1,4 +1,4 @@
-import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, ReplayCase, ReplayPlan, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, jenkinsBuild, type ReviewQuery, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
@@ -404,10 +404,60 @@ export class Workspace extends EventEmitter {
     return reviewer;
   }
 
+  async replayCommits(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCommits',{project});
+  }
+
+  async replayResolve(projectId: string, fixed: string, before: string, tests: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayResolve',{project,replayCase:{fixed,before,tests}});
+  }
+
+  async replaySave(projectId: string, replayCase: ReplayCase, actionId: string) {
+    this.checkAcceptanceCommand(projectId, actionId, replayCase.command);
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replaySave',{project,replayCase});
+  }
+
+  async replayArchive(projectId: string, id: string, archived: boolean) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayArchive',{project,id,archived});
+  }
+
+  async replayCatalog(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCatalog',{project});
+  }
+
+  async replayStart(projectId: string, id: string, replayPlan: ReplayPlan) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayStart',{project,id,replayPlan,confirmed:true});
+  }
+
+  async replayResults(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayResults',{project,id});
+  }
+
+  async replayCancel(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCancel',{project,id,confirmed:true});
+  }
+
+  async replayModels(projectId: string, agent: Agent) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('models',{project,agent:agentName(agent)},100000);
+  }
+
+  private checkAcceptanceCommand(projectId: string, actionId: string, command: string) {
+    const action = this.projectActions(projectId).find(item => item.id === actionId);
+    if (!action || action.command !== command) throw new Error('验收命令已变更，请重新选择。');
+  }
+
   async fixStart(projectId: string, id: string, fix: FixInput, actionId: string) {
     const project = this.store.project(projectId);
-    const action = this.projectActions(projectId).find(item => item.id === actionId);
-    if (!action || action.command !== fix.command) throw new Error('验收命令已变更，请重新选择。');
+    this.checkAcceptanceCommand(projectId,actionId,fix.command);
     const {rpc} = await this.remote(project);
     return rpc.request(fix.gitlab ? 'fixStartFromMR' : 'fixStart', {project, id, fix, confirmed:true});
   }

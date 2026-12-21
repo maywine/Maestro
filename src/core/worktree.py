@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -111,11 +113,106 @@ def run_acceptance(cwd, command, lock):
         return code, output.read().decode("utf-8", "replace")
 
 
+def resolve_commit(cwd, ref):
+    if not re.fullmatch("[0-9a-f]{7,64}", ref):
+        raise ValueError("请填写提交哈希。")
+    sha = value(cwd, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+    if not sha:
+        raise ValueError("找不到提交或哈希不唯一，请核对开发机上的 Git 历史。")
+    return sha
+
+
+def test_blobs(cwd, replay):
+    files = {}
+    for name in replay.get("tests", "").splitlines():
+        parts = name.split("/")
+        if any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+            raise ValueError("请检查独立测试文件路径。")
+        entry = git(cwd, "ls-tree", "-z", replay["fixed"], "--", ":(literal)" + name).stdout
+        meta, _, path = entry.partition(b"\t")
+        if (os.fsdecode(path) != name + "\0" or
+                not meta.startswith((b"100644 blob ", b"100755 blob "))):
+            raise ValueError("原修复版本缺少普通测试文件 " + name)
+        files[name] = (meta.split()[-1].decode(), int(meta[:6], 8) & 0o777)
+    return files
+
+
+def resolve_replay(cwd, replay):
+    fixed = resolve_commit(cwd, replay["fixed"])
+    if replay.get("before"):
+        before = resolve_commit(cwd, replay["before"])
+    else:
+        parents = value(cwd, "rev-list", "-1", "--parents", fixed).split()[1:]
+        if len(parents) != 1:
+            raise ValueError("请为合并提交指定修复前的版本。根提交或浅克隆需要先补齐历史。")
+        before = parents[0]
+    if before == fixed or git(cwd, "merge-base", "--is-ancestor", before, fixed, check=False).returncode:
+        raise ValueError("修复前版本必须是原修复提交的祖先。")
+    replay.update(before=before, fixed=fixed)
+    test_blobs(cwd, replay)
+    return dict(before=before, fixed=fixed, subject=value(cwd, "show", "-s", "--format=%s", fixed))
+
+
+def scratch_path(root, name):
+    path = root / name
+    if root not in path.parents or path.parent.resolve() != path.parent or path.is_symlink():
+        raise ValueError("无法安全复制文件 " + name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def apply_candidate(candidate, scratch):
+    patch = git(candidate, "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD").stdout
+    if patch:
+        subprocess.run(["git", "-C", str(scratch), "apply", "--whitespace=nowarn", "-"],
+                       input=patch, stderr=subprocess.PIPE, stdout=subprocess.PIPE, check=True)
+    for name in git(candidate, "ls-files", "-z", "--others", "--exclude-standard").stdout.split(b"\0"):
+        if not name:
+            continue
+        source = candidate / os.fsdecode(name)
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError("不支持复制特殊文件或符号链接。")
+        shutil.copy2(source, scratch_path(scratch, os.fsdecode(name)))
+
+
+def replay_check(request, cwd, prefix, candidate=None):
+    replay = request["tree"]["replay"]
+    head = replay["fixed"] if request["key"] == "reference" else replay["before"]
+    files = test_blobs(cwd, replay)
+    with tempfile.TemporaryDirectory(prefix="maestro-replay-") as directory:
+        scratch = Path(directory).resolve() / "checkout"
+        git(cwd, "worktree", "add", "-q", "--detach", str(scratch), head)
+        try:
+            if candidate:
+                apply_candidate(candidate, scratch)
+            target = scratch / prefix
+            if not target.is_dir() or target.resolve() != target:
+                raise ValueError("回放版本中缺少项目目录或目录包含符号链接。")
+            for name, (blob, mode) in files.items():
+                path = scratch_path(target, name)
+                if path.exists():
+                    path.unlink()
+                with path.open("xb") as file:
+                    file.write(git(cwd, "cat-file", "blob", blob).stdout)
+                path.chmod(mode)
+            lock = os.open(str(scratch), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                code, output = run_acceptance(target, request["message"]["text"], lock)
+            finally:
+                os.close(lock)
+            return dict(exitCode=code, output=output)
+        finally:
+            git(cwd, "worktree", "remove", "--force", str(scratch))
+
+
 def fix_inspection(request, cwd, root, branch):
     stage = request["key"]
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    replay = request["tree"].get("replay")
+    if replay and stage in ("reproducing", "reference"):
+        return replay_check(request, cwd, prefix)
     if stage not in ("preparing", "resuming", "checking", "verifying"):
         raise ValueError("未知的缺陷修复阶段。")
-    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     target = root / prefix
     base = value(cwd, "symbolic-ref", "-q", "HEAD")
     head = request["tree"].get("head")
@@ -123,7 +220,9 @@ def fix_inspection(request, cwd, root, branch):
         if root.exists():
             raise ValueError("任务工作树已存在，请核对原任务。")
         origin = request["tree"].get("gitlab")
-        if origin:
+        if replay:
+            head = replay["before"]
+        elif origin:
             head = origin["head"]
             if value(cwd, "cat-file", "-t", head) != "commit":
                 raise ValueError("开发机没有此 MR 的提交，请取回对应的 Git 对象后重新创建任务。")
@@ -152,17 +251,29 @@ def fix_inspection(request, cwd, root, branch):
         before = fingerprint(root, target, scope)
         if stage == "verifying":
             return dict(fingerprint=before)
-        code, output = run_acceptance(target, request["message"]["text"], lock)
+        if replay:
+            result = replay_check(request, cwd, prefix, root)
+        else:
+            code, output = run_acceptance(target, request["message"]["text"], lock)
+            result = dict(exitCode=code, output=output)
         validate()
         if fingerprint(root, target, scope) != before:
             raise ValueError("验收期间工作树发生变化，请核对命令和代码。")
-        return dict(fingerprint=before, exitCode=code, output=output)
+        return dict(fingerprint=before, **result)
     finally:
         os.close(lock)
 
 
 def main():
     request = json.load(sys.stdin)
+    if request["mode"] == "replayCommits":
+        raw = git(Path.cwd(), "log", "-100", "--no-show-signature", "-z", "--format=%H%x00%s", "--", ".").stdout
+        items = raw.decode("utf-8", "replace").split("\0")
+        print(json.dumps([dict(hash=sha, subject=subject[:250]) for sha, subject in zip(items[::2], items[1::2])]))
+        return
+    if request["mode"] == "replayResolve":
+        print(json.dumps(resolve_replay(Path.cwd().resolve(), request["tree"]["replay"])))
+        return
     tree_id = str(uuid.UUID(request["id"]))
     root = Path.home().resolve() / ".local/share/maestro/worktrees" / tree_id
     cwd = Path.cwd().resolve()

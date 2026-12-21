@@ -1,7 +1,7 @@
 import type {
   Agent,
   AgentProject,
-  GitLabVersion,
+  GitLabVersion, ReplayBatch, ReplayCase, ReplayResult, ReplaySource,
   DirectorySession,
   DeletedSession,
   AgentStatus,
@@ -34,8 +34,9 @@ export interface Job {
   goalNeedsResume?: boolean;
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
-  tree?: { gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
-  mode: 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
+  measureUsage?: boolean;
+  mode: 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -52,6 +53,7 @@ export interface Job {
 }
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
+  measureUsage?: boolean;
   project: AgentProject;
   session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
@@ -136,6 +138,7 @@ interface RateWindow {
   resetsAt?: number;
 }
 export interface TokenUsage {
+  total?: {totalTokens: number};
   last?: { totalTokens: number };
   modelContextWindow?: number;
 }
@@ -249,6 +252,14 @@ export interface RpcResults {
   deleteSession: boolean;
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
+  replayCommits: {hash:string; subject:string}[];
+  replayResolve: {fixed: string; before: string; subject: string};
+  replaySave: string;
+  replayArchive: boolean;
+  replayCatalog: {cases: ReplayCase[]; batches: ReplayBatch[]};
+  replayStart: string;
+  replayResults: ReplayResult[];
+  replayCancel: boolean;
   fixStart: string;
   fixStartFromMR: string;
   fixList: FixSummary[];

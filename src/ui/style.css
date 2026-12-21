@@ -528,3 +528,27 @@ form input.mono,form select.mono { font-size:13px; }
 .ci-selection { position:sticky; bottom:-23px; padding:12px 0; background:var(--card); border-top:1px solid var(--line); }
 .ci-selection .tool-buttons { margin:0; }
 .ci-selection b { font-size:13px; margin-right:auto; }
+
+.dialog.wide:has(.replays) { width:min(760px,calc(100vw - 32px)); }
+.replay-inputs { border:0; padding:0; margin:0; min-width:0; }
+.replay-inputs h3 { margin-right:auto; }
+.replay-variant { min-width:0; margin:0; padding:12px; border:1px solid var(--line); border-radius:10px; }
+.replay-variant legend { padding:0 6px; color:var(--accent); }
+.replay-origin { font-size:13px; padding:12px 14px; border-radius:9px; background:var(--soft); margin:14px 0; }
+.replay-origin p+p,.replay-variant .fix-note { margin-top:6px; }
+.replay-case { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.replay-case label { display:flex; align-items:center; gap:10px; margin:0; cursor:pointer; }
+.replay-case label small,.replay-table small { display:block; margin:4px 0 0; font-weight:400; }
+.replay-case label input[type=checkbox] { flex:none; width:18px; height:18px; margin:0; accent-color:var(--accent); }
+.replay-info { grid-column:1/-1; font-size:13px; color:var(--muted); margin-left:28px; }
+.replay-info p { margin-top:6px; }
+.replay-table { overflow-x:auto; margin:14px 0; border:1px solid var(--line); border-radius:9px; }
+.replay-table table { width:100%; min-width:340px; border-collapse:collapse; text-align:left; font-size:14px; font-variant-numeric:tabular-nums; }
+.replay-table thead { background:var(--soft); }
+.replay-table th,.replay-table td { padding:8px 12px; }
+.replay-table tbody th { color:var(--muted); font-weight:400; }
+.replay-table tr+tr { border-top:1px solid var(--line); }
+.replay-group { margin-top:16px; }
+.replay-group h3,.replays h3 { font-size:15px; }
+.fixes [data-phase="failed"] { color:var(--bad); }
+.fixes [data-phase="invalid"] { color:var(--warn); }

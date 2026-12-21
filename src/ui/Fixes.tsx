@@ -1,20 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Circle, CirclePause, GitBranch, Plus } from 'lucide-react';
-import type { FixInput, FixPhase, FixRun, FixSummary, Project } from '../core/types.ts';
+import type { FixInput, FixRun, FixSummary, Project } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
 import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 
-const phases: Record<FixPhase,string> = {
-  preparing: '准备工作树', implementing: '调查与修复', checking: '运行验收命令', reviewing: '独立审阅',
-  verifying: '核对工作树', blocked: '等待决策', decision: '人工决策', resuming: '核对执行环境',
-  closed: '已结束', passed: '验收通过',
-};
-const terminal = (run: Pick<FixRun,'phase'>) => run.phase === 'passed' || run.phase === 'closed';
-const elapsed = (start: number, end = Date.now()) => {
-  const seconds = Math.max(0, Math.floor((end - start) / 1000));
-  return seconds < 60 ? seconds + ' 秒' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分钟' :
-    Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分钟';
-};
+import { phases, terminal, elapsed, evaluations } from './fixStatus.ts';
+import { Replays } from './Replays.tsx';
+
 const duration = (run: FixRun) => elapsed(run.steps[0].started, terminal(run) ? run.steps.at(-1)?.ended : undefined);
 const status = (run: Pick<FixRun,'phase' | 'stopping'>) => run.stopping ? '本阶段结束后暂停' : phases[run.phase];
 
@@ -70,12 +62,20 @@ function FixReport({ run, busy, visit, decide }: {
 }) {
   const [closing, setClosing] = useState(false);
   const last = run.steps.at(-1)!;
+  const execution = run.steps.find(step => step.phase === 'reproducing');
   return <section className="project-tools fix-report">
     <h3>{run.issue}</h3>
+    {run.replay && <div className="replay-origin">
+      <p>回放 · 配置 {run.replay.slot === 0 ? 'A' : 'B'} · {agents[run.agent]} · {run.reportedModel || run.replay.model || '默认模型'} {run.reportedEffort || run.replay.effort}</p>
+      <p>修复前 <code>{run.replay.before}</code></p>
+      <p>原修复 <code>{run.replay.fixed}</code></p>
+      <p>预期失败退出码 {run.replay.expected} · 修复会话用量 {run.tokens == null ? '未报告' : run.tokens.toLocaleString() + ' tokens'}</p>
+      {run.replay.tests && <pre>独立验收文件{'\n'}{run.replay.tests}</pre>}
+    </div>}
     {run.gitlab && <p className="fix-note">来源 MR · {run.gitlab.url} · {run.gitlab.head.slice(0,12)}</p>}
     <div className="fix-summary">
-      <strong role="status" data-phase={run.phase}>{status(run)}</strong>
-      <span>用时 {duration(run)}</span><span>返修 {run.reworks} / {run.limit}</span><span>人工介入 {run.interventions} 次</span>
+      <strong role="status" data-phase={run.evaluation || run.phase}>{run.evaluation ? evaluations[run.evaluation] : status(run)}</strong>
+      <span>用时 {execution ? elapsed(execution.started,terminal(run) ? last.ended : undefined) : duration(run)}</span><span>返修 {run.reworks} / {run.limit}</span><span>人工介入 {run.interventions} 次</span>
     </div>
     {run.phase === 'blocked' && <div className="fix-decision">
       <p>{last.detail}</p>
@@ -96,7 +96,7 @@ function FixReport({ run, busy, visit, decide }: {
     <div className="tool-buttons">
       {run.main && <button className="btn" disabled={busy} onClick={() => visit(run.main!)}>{agents[run.agent]} 修复会话</button>}
       {run.reviewer && <button className="btn" disabled={busy} onClick={() => visit(run.reviewer!)}>{agents[run.agent === 'codex' ? 'agy' : 'codex']} 审阅会话</button>}
-      {!terminal(run) && run.phase !== 'blocked' && !run.stopping &&
+      {!terminal(run) && run.phase !== 'queued' && run.phase !== 'blocked' && !run.stopping &&
         <button className="btn" disabled={busy} onClick={() => decide('pause')}>本阶段后暂停</button>}
     </div>
     <details className="fix-config">
@@ -112,7 +112,7 @@ function FixReport({ run, busy, visit, decide }: {
       {run.steps.map((step,i) => <li key={i}>
         <details>
           <summary>
-            <span>{phases[step.phase]}{step.exitCode !== undefined && <b data-failed={step.exitCode !== 0}> · 退出码 {step.exitCode}</b>}</span>
+            <span>{phases[step.phase]}{step.exitCode !== undefined && <b data-failed={step.exitCode !== (step.phase === 'reproducing' ? run.replay?.expected : 0)}> · 退出码 {step.exitCode}</b>}</span>
             <small>{step.ended ? elapsed(step.started,step.ended) : '进行中'}</small>
           </summary>
           <small>{new Date(step.started).toLocaleString()}</small>
@@ -153,6 +153,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
   seed?: MergeFix;
   project: Project; initial: string; open: (id: string, projectId: string) => void; settings: () => void; close: () => void;
 }) {
+  const [replayBatch,setReplayBatch] = useState<string>();
   const [runs,setRuns] = useState<FixSummary[]>();
   const [report,setReport] = useState<FixRun>();
   const [actions,setActions] = useState<ProjectAction[]>([]);
@@ -183,9 +184,9 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         if (current && !editing) timer = setTimeout(read,3000);
       }
     }
-    if (!editing || !runs) void read();
+    if ((selected || replayBatch === undefined) && (!editing || !runs)) void read();
     return () => {current = false; clearTimeout(timer);};
-  },[project.id,revision,editing,selected]);
+  },[project.id,revision,editing,selected,replayBatch]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -194,7 +195,9 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
     catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务后再启动修复')); }
     finally { setBusy(false); refresh(n => n + 1); }
   }
-  function overview() {setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
+  function overview() {if(run?.replay) setReplayBatch(run.replay.batch); setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
+  if (replayBatch !== undefined && !selected) return <Replays project={project} initial={replayBatch}
+    back={() => setReplayBatch(undefined)} select={select} close={close} settings={settings}/>;
   return <Dialog title={'缺陷修复 · ' + project.name} close={close} wide onEscape={editing || selected ? overview : close}>
     <div className="fixes">
       <ErrorLine>{error || loadError}</ErrorLine>
@@ -206,7 +209,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         select(remote);
         edit(false);
       })}/> : selected ? <>
-        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>全部修复任务</button>
+        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
         {run ? <FixReport key={run.id} run={run} busy={busy} visit={id => act(async () => {
           const session = await api.viewHostSession(project.target,id);
           open(session.id,session.projectId);
@@ -217,6 +220,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         <div className="tool-buttons">
           {actions.length ? <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button> :
             <><p>先在项目设置中添加一条用于验收的项目命令。</p><button className="btn" onClick={settings}>打开项目设置</button></>}
+          <button className="btn" onClick={() => setReplayBatch('')}>历史回放</button>
         </div>
         {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">填写缺陷和验收条件。Maestro 会在独立工作树中安排修复、测试和交叉审阅。需要你决定的问题会进入「待处理」。</p>}
       </>}
