@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import type { ChildProcess } from 'node:child_process';
 import type { Message, Session } from '../src/core/types.ts';
@@ -62,7 +63,7 @@ async function setup(t: TestContext, target = 'test-host') {
   };
   mkdirSync(project.cwd);
   const db = join(root, 'desktop.sqlite');
-  const env = { ...process.env, HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
+  const env = { ...process.env,JENKINS_URL:'',JENKINS_AUTH:'', HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
   const connect = () =>
     new Rpc(
       spawn(service, ['bridge'], { env }),
@@ -3328,4 +3329,286 @@ test('集成验收只自动处理全批通过的修复，阻塞项关闭后仍�
   assert.equal(partial.checkState,'passed');
   assert.equal(partial.checkSize,2);
   assert.equal(partial.total,3);
+});
+
+test('交付工作树在全批集成验收通过后离线创建，支持会话审阅和复核，重复请求不会覆盖文件',async t=>{
+  const previousPath=process.env.PATH;
+  process.env.PATH=dir+':'+previousPath;
+  t.after(()=>{process.env.PATH=previousPath;});
+  const cmd='if [ -f first.txt ] && [ -f last.txt ]; then echo ok >> "$HOME/delivery-log"; fi';
+  const {h,id,action,plan,original,git,report}=await integrationProject(t,cmd);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const auto={...plan,autoCheck:true,autoDeliver:true};
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...auto,autoCheck:false},action.id),/授权/);
+  await assert.rejects(client.request('fixBatchAutoStart',{project:h.project,id,fixBatch:auto,confirmed:true}),/授权/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal((await report()).checks?.[0].delivery?.state,'waiting');
+  await h.detach();
+  const check=await until(async()=>{
+    const row=await client.request('fixBatchReport',{project:h.project,id});
+    const item=row.checks![0];
+    return item.delivery && !['waiting','creating'].includes(item.delivery.state) && item;
+  }).finally(()=>h.attach());
+  const delivery=check.delivery!;
+  assert.equal(delivery.state,'ready',JSON.stringify(delivery));
+  assert.equal(check.state,'passed');
+  const tree=delivery.tree!;
+  assert.equal(tree.branch,'maestro/'+tree.id);
+  assert.equal(tree.base,plan.base.branch);
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:tree.cwd,encoding:'utf8'}).trim(),plan.base.head);
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'changed-first\nmiddle\nchanged-last\n');
+  assert.equal(readFileSync(join(tree.cwd,'first.txt'),'utf8'),'one');
+  assert.equal(readFileSync(join(tree.cwd,'last.txt'),'utf8'),'two');
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),original);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(readFileSync(join(h.project.cwd,'..','delivery-log'),'utf8'),'ok\n');
+  const opened=await h.w.viewHostSession(h.project.target,delivery.session!);
+  assert.equal(opened.projectId,h.id);
+  assert.equal(h.w.store.tree(opened.id)?.id,tree.id);
+  assert.equal(h.w.store.session(opened.id).nativeId,null);
+  assert.deepEqual((await h.w.reviewFiles(opened.id)).files.sort(),['demo.txt','first.txt','last.txt']);
+  assert.match(await h.w.reviewDiff(opened.id,'','demo.txt'),/changed-last/);
+  const note=h.w.store.history(opened.id).messages.find(item=>item.kind==='notice');
+  assert.ok(note?.body.includes(check.fingerprint!));
+  assert.equal((await h.w.fixBatches(h.id))[0].deliveryState,'ready');
+  const verify=()=>h.w.fixDeliveryVerify(h.id,id,check.id,check.fingerprint!);
+  assert.equal(await verify(),true);
+  writeFileSync(join(tree.cwd,'demo.txt'),'hand edit');
+  await assert.rejects(verify(),/交付内容/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal(await h.w.fixBatchDeliver(h.id,id,check.id,check.fingerprint!),tree.id);
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'hand edit');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,4);
+});
+
+test('交付工作树只取手动验收选中的修复，校验授权、项目和内容，验证失败可安全重试',async t=>{
+  const {h,id,action,plan,git,report,original}=await integrationProject(t,'true');
+  plan.items.push({issue:'TEST-3',scope:'demo.txt',acceptance:'标准修复'});
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const all=await until(async()=>{const row=await report();return row.completed===3 && row;});
+  const ids=all.items.slice(0,2).map(i=>i.id);
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,plan.command);
+  const check=await until(async()=>{const row=(await report()).checks?.[0];return !!row?.ended && row;});
+  assert.equal(check.state,'passed');
+  assert.equal(check.delivery,undefined);
+  const fingerprint=check.fingerprint!;
+  const client=h.connect();
+  t.after(()=>client.close());
+  const params={project:h.project,id,operation:op,key:fingerprint};
+  await assert.rejects(client.request('fixBatchDeliver',params),/授权/);
+  await assert.rejects(client.request('fixBatchDeliver',{...params,confirmed:true,project:{...h.project,cwd:h.project.cwd+'other'}}),/本批次/);
+  await assert.rejects(h.w.fixBatchDeliver(h.id,id,op,'0'.repeat(64)),/验收内容/);
+  await assert.rejects(h.w.fixBatchDeliver(h.id,randomUUID(),op,fingerprint),/本批次/);
+  const first=await h.w.fixReport(h.id,ids[0]);
+  const file=join(first.tree!.cwd,'first.txt');
+  writeFileSync(file,'unverified');
+  const deliver=()=>h.w.fixBatchDeliver(h.id,id,op,fingerprint);
+  const intended=await deliver();
+  const failed=await until(async()=>{const d=(await report()).checks?.[0].delivery;return d?.state==='failed' && d;});
+  assert.match(failed.detail!,/工作树/);
+  assert.equal(git('branch','--list','maestro/'+intended),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,4);
+  writeFileSync(file,'one');
+  git('checkout','-qb','newer');
+  writeFileSync(join(h.project.cwd,'new.txt'),'from a later version');
+  git('add','new.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','newer');
+  assert.deepEqual(await Promise.all([deliver(),deliver()]),[intended,intended]);
+  const ready=await until(async()=>{const d=(await report()).checks?.[0].delivery;return d?.state!=='creating' && d;});
+  assert.equal(ready.state,'ready',JSON.stringify(ready));
+  const tree=ready.tree!;
+  assert.equal(tree.id,intended);
+  assert.ok(!existsSync(join(tree.cwd,'new.txt')));
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'changed-first\nmiddle\nchanged-last\n');
+  const session=await h.w.viewHostSession(h.project.target,ready.session!);
+  const notice=h.w.store.history(session.id).messages.find(item=>item.kind==='notice')!;
+  assert.match(notice.body,/2\/3/);
+  assert.doesNotMatch(notice.body,/TEST-3/);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,5);
+  await h.stopService();
+  await h.start();
+  assert.equal(await deliver(),intended);
+  assert.equal((await report()).checks![0].delivery!.session,ready.session);
+  h.w.archiveTree(tree.id,true);
+  await assert.rejects(h.w.cleanTree(tree.id,await h.w.inspectTree(tree.id)),/尚有文件/);
+  writeFileSync(join(tree.cwd,'demo.txt'),original);
+  rmSync(join(tree.cwd,'first.txt'));
+  rmSync(join(tree.cwd,'last.txt'));
+  await h.w.cleanTree(tree.id,await h.w.inspectTree(tree.id));
+  assert.equal((await report()).checks![0].delivery!.state,'cleaned');
+  await assert.rejects(deliver(),/已清理/);
+});
+
+test('交付工作树不为集成验收失败的结果创建分支',async t=>{
+  const {h,id,action,plan,git,report}=await integrationProject(t,'test ! -f first.txt || test ! -f last.txt');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const item=await until(async()=>{const row=(await report()).checks?.[0];return !!row?.ended && row;});
+  assert.equal(item.state,'failed');
+  assert.equal(item.delivery?.state,'skipped');
+  await assert.rejects(h.w.fixBatchDeliver(h.id,id,item.id,item.fingerprint!),/已通过/);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+});
+
+test('发布链路在隔离远端签署提交、创建 MR、按 CI 与讨论自动返修并复核新版本',async t=>{
+  const {h,fix,id,action}=await fixProject(t,'true');
+  const root=join(h.project.cwd,'..');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Fixture');
+  git('config','user.email','test@invalid');
+  git('init','-q','--bare',join(root,'remote.git'));
+  const bridge=join(root,'bridge.sh');
+  writeFileSync(bridge,'#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "$HOME/remote.git";; *git-receive-pack*) exec git-receive-pack "$HOME/remote.git";; *) exit 1;; esac\n',{mode:0o700});
+  git('config','core.sshCommand',quote(bridge));
+  git('remote','add','origin','git@gitlab.example.com:team/repo.git');
+  writeFileSync(join(root,'release-fixture.py'),`
+import subprocess, sys, json
+from pathlib import Path
+home=Path.home()
+log=home/'writes'
+def git(*args):
+    return subprocess.check_output(['git','-C',str(home/'remote.git'),*args]).decode().strip()
+method=sys.argv[5]
+endpoint=sys.argv[-1]
+if method!='GET':
+    with log.open('a') as output:
+        print(method,endpoint,file=output)
+    payload=json.load(sys.stdin)
+if endpoint=='projects/team%2Frepo':
+    print(json.dumps(dict(id=9,default_branch='main')))
+    sys.exit(0)
+ref=git('for-each-ref','--format=%(refname:short)','refs/heads')
+head=git('rev-parse',ref)
+base=git('rev-list','--max-parents=0',ref)
+fixed=git('show',head+':demo.txt')=='ci-fixed'
+info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='main',sha=head,
+          web_url='https://gitlab.example.com/team/repo/-/merge_requests/1',source_project_id=9,
+          changes_count='1',diff_refs=dict(head_sha=head,base_sha=base),
+          head_pipeline=dict(id=11,sha=head,status='success' if fixed else 'failed'))
+notes=[dict(id=5,resolvable=True,resolved=False,body='远端返修样例')]
+if (home/'posted').exists():notes.append(dict(id=6,body='reply'))
+if '/merge_requests?' in endpoint: result=[]
+elif endpoint.endswith('/notes'):
+    assert head in payload['body']
+    (home/'posted').touch()
+    result=dict(id=6)
+elif endpoint.endswith('/discussions/ab'):
+    if method=='PUT':(home/'resolved').touch()
+    result=dict(id='ab',notes=notes)
+elif '/discussions?' in endpoint:result=[] if (home/'resolved').exists() else [dict(id='ab',notes=notes)]
+elif '/diffs?' in endpoint:result=[dict(new_path='demo.txt')]
+elif '/statuses?' in endpoint:result=[]
+elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
+else:result=info
+print(json.dumps(result))
+`);
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.repo,'gitlab.example.com/team/repo');
+  assert.deepEqual(preview.paths,['demo.txt']);
+  const builds:string[]=[];
+  const ci=createServer((req,res)=>{
+    if (req.method==='POST'){
+      let data='';
+      req.on('data',chunk=>data+=chunk);
+      req.on('end',()=>{
+        const sha=new URLSearchParams(data).get('GIT_COMMIT')!;
+        builds.push(sha);res.writeHead(201);res.end();
+      });
+      return;
+    }
+    const build={number:builds.length,building:false,result:'SUCCESS',duration:300,actions:[{lastBuiltRevision:{SHA1:builds.at(-1)}}]};
+    res.end(JSON.stringify(req.url?.includes('/job/unit/api/')?{builds:[build]}:build));
+  });
+  ci.listen(0,'127.0.0.1');
+  await once(ci,'listening');
+  t.after(()=>{ci.close();});
+  const address=ci.address();
+  assert.ok(address&&typeof address==='object');
+  const base='http://127.0.0.1:'+address.port;
+  mkdirSync(join(root,'.config/maestro'),{recursive:true});
+  writeFileSync(join(root,'.config/maestro/jenkins.json'),JSON.stringify({url:base}),{mode:0o600});
+  const policy={...preview,push:true,archive:true,review:true,reply:true,resolve:true,limit:1,jenkins:base+'/job/unit/',trigger:true};
+  await assert.rejects(h.w.shipStart(h.id,id,false,'bad',policy),/发布内容/);
+  await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,remoteKey:'bad'}),/仓库/);
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,policy);
+  const end=Date.now()+65000;
+  let row;
+  while(Date.now()<end){
+    [row]=await h.w.shipList(h.id);
+    if(row.stopped || row.detail.includes('等待人工确认合并'))break;
+    await sleep(200);
+  }
+  assert.ok(row && !row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
+  assert.equal(row.repairs?.length,1);
+  assert.equal(builds.length,2);
+  assert.equal(builds.at(-1),row.commit);
+  assert.equal(row.checks?.find(c=>c.name==='Jenkins')?.state,'SUCCESS');
+  assert.equal(git('show',row.commit+':demo.txt'),'ci-fixed');
+  assert.match(git('show','-s','--format=%B',row.commit!),/Signed-off-by: Fixture/);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(readFileSync(join(root,'writes'),'utf8').trim().split('\n').length,3);
+  assert.ok(existsSync(join(root,'resolved')));
+  assert.equal((await h.w.replayCatalog(h.id)).cases.length,1);
+  await h.w.shipControl(h.id,id,row.updated,'stop');
+  assert.ok((await h.w.shipList(h.id))[0].stopped);
+});
+
+test('效率记录区分人工投入和等待，二级验收按顺序执行且临时失败仅重试一次',async t=>{
+  const {h,action,fix,id}=await fixProject(t,'if ! test -f "$HOME/retried"; then touch "$HOME/retried"; exit 75; fi; echo first');
+  const extra=h.w.saveAction(h.id,{id:'',name:'补充',command:'echo second'}).find(a=>a.name==='补充')!;
+  await h.w.fixStart(h.id,id,{...fix,retryInfra:true,extra:extra.command,issue:'根因提取示例'},action.id,[],extra.id);
+  const done=await until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='passed'&&r;});
+  const text=done.steps.find(step=>step.phase==='checking')?.detail!;
+  assert.match(text,/已重试.*[\s\S]*first[\s\S]*second/);
+  await h.w.effortSave(h.id,id,12);
+  assert.equal((await h.w.efficiency(h.id))[0].minutes,12);
+  assert.equal(await h.w.collectLessons(h.id),1);
+  assert.equal(await h.w.collectLessons(h.id),0);
+  const [option]=h.w.lessonOptions(h.id);
+  assert.ok(option.local);
+  writeFileSync(join(h.project.cwd,'page.txt'),'排序');
+  execFileSync('git',['add','page.txt'],{cwd:h.project.cwd});
+  execFileSync('git',['-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','pagination'],{cwd:h.project.cwd});
+  assert.equal((await h.w.preventionScan(h.id,option))[0]?.path,'page.txt');
+  assert.equal(h.w.preventionWatch(h.id,true).watching,true);
+  const suggestions=await until(()=>h.w.preventionWatch(h.id).matches[0]);
+  assert.deepEqual(suggestions.paths,['page.txt']);
+  assert.equal(h.w.preventionWatch(h.id,false).watching,false);
+  assert.equal(h.w.collectionSetting(h.id,true),true);
+  assert.equal(h.w.collectionSetting(h.id,false),false);
+  const prevention={...fix,scope:'demo.txt\nregression.test.ts',regression:true,testPath:'regression.test.ts'};
+  const protectedId=randomUUID();
+  await h.w.fixStart(h.id,protectedId,prevention,action.id,[option]);
+  const blocked=await until(async()=>{const r=await h.w.fixReport(h.id,protectedId);return r.phase==='blocked'&&r;});
+  assert.match(blocked.steps.at(-1)!.detail!,/回归测试变更/);
+  await h.w.fixDecision(h.id,protectedId,blocked.steps.length,'close');
+  const closed=(await h.w.efficiency(h.id)).find(r=>r.id===protectedId)!;
+  assert.equal(closed.reasons.close,1);
+  assert.ok(closed.wait>0);
+  const checked=randomUUID();
+  await h.w.fixStart(h.id,checked,{...prevention,acceptance:'添加测试样例'},action.id,[option]);
+  await until(async()=>(await h.w.fixReport(h.id,checked)).phase==='passed');
+});
+
+test('回放策略允许同模型的单 Agent 和交叉审阅对比，并保存定期评估计划',async t=>{
+  const {h,plan}=await replayProject(t);
+  const batch=randomUUID();
+  await h.w.replayStart(h.id,batch,{...plan,variants:[{...plan.variants[0],solo:true,attempts:1},plan.variants[0]]});
+  await h.w.evaluationSave(h.id,batch,24);
+  assert.equal((await h.w.evaluationList(h.id)).batch,batch);
+  const rows=await until(async()=>{const runs=await h.w.replayResults(h.id,batch);return runs.every(r=>r.phase==='passed')&&runs;});
+  for (const [idx,item] of rows.entries()){
+    const run=await h.w.fixReport(h.id,item.id);
+    assert.equal(run.steps.some(s=>s.phase==='reviewing'),idx===1);
+  }
+  const database=new DatabaseSync(join(h.project.cwd,'..','sessions.db'));
+  database.exec("UPDATE evaluations SET due=1");
+  database.close();
+  const scheduled=await until(async()=>(await h.w.evaluationList(h.id)).latest);
+  assert.notEqual(scheduled,batch);
+  for(let i=0;i<2;i++)await until(async()=>{const runs=await h.w.replayResults(h.id,scheduled);return runs[i]?.phase==='passed';});
+  await h.w.evaluationSave(h.id,batch,0);
+  assert.equal((await h.w.evaluationList(h.id)).hours,0);
 });

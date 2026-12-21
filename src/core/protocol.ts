@@ -1,3 +1,4 @@
+import type { Shipment, Efficiency, Evaluation } from './automation.ts';
 import type { FixBatch, FixBatchBase, FixBatchReport } from './fixBatches.ts';
 import type { CauseHistory } from './causes.ts';
 import type {
@@ -39,7 +40,8 @@ export interface Job {
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   measureUsage?: boolean;
-  mode: 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  ship?: {jenkins:string;commit:string};
+  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -251,6 +253,17 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  shipList: Shipment[];
+  shipPreview: Shipment;
+  shipStart: string;
+  shipControl: boolean;
+  efficiency: Efficiency[];
+  effortSave: boolean;
+  preventionScan: {keyword:string;path:string}[];
+  evaluationList: Evaluation;
+  evaluationSave: boolean;
+  fixStartAdvanced: string;
+  replayCompare: string;
   sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[] };
   deleteSession: boolean;
   treeClean: TreeInspection;
@@ -267,6 +280,9 @@ export interface RpcResults {
   fixBatches: FixBatch[];
   fixBatchStart: string;
   fixBatchAutoStart: string;
+  fixBatchDeliveryStart: string;
+  fixBatchDeliver: string;
+  fixDeliveryVerify: boolean;
   fixBatchCheck: string;
   fixBatchSkipCheck: boolean;
   fixBatchReport: FixBatchReport;

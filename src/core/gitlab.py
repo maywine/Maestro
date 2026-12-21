@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -32,11 +33,13 @@ def remote(name):
     return host.lower(), path
 
 
-def api(host, endpoint, pages=False):
+def api(host, endpoint, pages=False, method="GET", body=None):
     args = ["glab", "api"]
     if ":" not in host:
         args.extend(["--hostname", host])
-    args.extend(["--method", "GET"])
+    args.extend(["--method", method])
+    if body is not None:
+        args.extend(["--header", "Content-Type: application/json", "--input", "-"])
     if pages:
         args.append("--paginate")
     env = dict(os.environ, GLAB_CHECK_UPDATE="false", GLAB_NO_PROMPT="true", GLAB_PAGER="cat")
@@ -49,7 +52,8 @@ def api(host, endpoint, pages=False):
     for key in ("JENKINS_AUTH", "GITLAB_REPO", "GLAB_DEBUG", "DEBUG"):
         env.pop(key, None)
     try:
-        result = subprocess.run([*args, endpoint], capture_output=True, timeout=20, env=env)
+        result = subprocess.run([*args, endpoint], capture_output=True, timeout=20, env=env,
+                                input=json.dumps(body).encode() if body is not None else None)
     except FileNotFoundError:
         raise ValueError("请在开发机上安装 glab，并用 glab auth login 登录。")
     if result.returncode:
@@ -145,7 +149,7 @@ def discussions(rows, head):
         position = first.get("position") or {}
         body = "\n".join("@" + (note.get("author") or {}).get("username", "?") + "  " + note["body"]
                          for note in notes)
-        result.append(dict(id=str(row["id"]), note=first["id"],
+        result.append(dict(id=str(row["id"]), note=first["id"], last=row["notes"][-1]["id"],
                            path=position.get("new_path") or position.get("old_path") or "",
                            line=position.get("new_line") or position.get("old_line"),
                            previous=bool(position.get("head_sha") and position["head_sha"] != head),
@@ -219,10 +223,145 @@ def load(request):
                 localHead=git("rev-parse", "--verify", "HEAD"))
 
 
+def origin_identity():
+    repo = remote("origin")
+    raw = git("remote", "get-url", "--push", "--all", "origin")
+    if not repo or not raw or "\n" in raw or raw != git("remote", "get-url", "origin"):
+        return "", ""
+    return "/".join(repo), hashlib.sha256(raw.encode()).hexdigest()
+
+
+def validate_mr(host, path, number, branch, target, sha):
+    project = "projects/" + quote(path, safe="")
+    row = api(host, project + "/merge_requests/" + str(number))
+    identity = version(row, host, path, number)
+    if (row["state"] != "opened" or row["source_branch"] != branch or row["target_branch"] != target
+            or row["source_project_id"] != api(host, project)["id"] or identity["head"] != sha):
+        raise ValueError("MR 已关闭、换版或分支变化，停止自动操作。")
+    return identity
+
+
+def release(payload):
+    action, spec = payload["action"], payload["ship"]
+    repo, key = origin_identity()
+    previous = spec.get("mr") or {}
+    url = previous.get("url")
+    if action == "releaseOrigin":
+        info = dict(repo=repo, remoteKey=key, target=spec["target"], branch=spec["branch"])
+        if url and repo:
+            row = load(dict(reference=url))
+            if row["head"] != spec["base"] or row["state"] != "OPEN":
+                raise ValueError("来源 MR 版本已变更，请重新核对。")
+            info.update(branch=row["source"], target=row["target"])
+        return info
+    if not repo or repo != spec["repo"] or key != spec["remoteKey"]:
+        raise ValueError("origin 地址已变化或推送地址不唯一，请停止并核对。")
+    host, path = repo.split("/", 1)
+    project = "projects/" + quote(path, safe="")
+    branch, target, sha = spec["branch"], spec["target"], spec["commit"]
+    for ref in (branch, target):
+        if not ref or ref.startswith("-") or subprocess.run(["git", "check-ref-format", "refs/heads/" + ref]).returncode:
+            raise ValueError("分支名无效。")
+    if branch == target:
+        raise ValueError("不能直接推送目标分支。")
+    number = 0
+    if url:
+        mr_host, mr_path, number = locate(url)
+        if (mr_host, mr_path) != (host, path):
+            raise ValueError("自动发布仅支持 origin 同仓库 MR。")
+    endpoint = project + "/merge_requests/" + str(number)
+    if action == "releasePush":
+        project_info = api(host, project)
+        if git("rev-parse", "--verify", "refs/heads/" + spec["local"]) != sha:
+            raise ValueError("本地发布分支已改变，请人工检查。")
+        if branch == project_info.get("default_branch"):
+            raise ValueError("不能推送默认分支。")
+        ref = "refs/heads/" + branch
+        remote_ref = subprocess.run(["git", "ls-remote", "--heads", "origin", ref], capture_output=True, timeout=25)
+        if remote_ref.returncode:
+            raise ValueError("无法核对远程分支。")
+        prior = remote_ref.stdout.split()[0].decode() if remote_ref.stdout else ""
+        if number:
+            identity = validate_mr(host, path, number, branch, target, prior)
+            if prior != sha and (prior != spec["base"] or identity != previous):
+                raise ValueError("远端 MR 已更新，请重新核对。")
+        elif prior and prior != sha:
+            raise ValueError("远端已有同名分支，请检查。")
+        if prior != sha:
+            if value_parent(sha) != spec["base"] or origin_identity() != (repo, key):
+                raise ValueError("提交基准或仓库地址已改变。")
+            pushed = subprocess.run(["git", "push", "--no-follow-tags", "--recurse-submodules=no",
+                                     "origin", sha + ":" + ref], capture_output=True, timeout=60)
+            if pushed.returncode:
+                raise ValueError("推送未确认，请先核对远程分支。")
+        if not number:
+            query = urlencode(dict(state="opened", scope="all", source_branch=branch, per_page=100))
+            existing = [row for row in api(host, project + "/merge_requests?" + query, True)
+                        if row["source_project_id"] == project_info["id"] and row["source_branch"] == branch]
+            if len(existing) > 1:
+                raise ValueError("存在多个同源 MR，请核对。")
+            row = existing[0] if existing else api(host, project + "/merge_requests", method="POST",
+                       body=dict(source_branch=branch, target_branch=target, title=spec["title"]))
+            if row["target_branch"] != target or row["source_branch"] != branch or row["state"] != "opened":
+                raise ValueError("MR 分支信息有误，请人工检查。")
+            url = web_url(row["web_url"])
+            if not url or locate(url)[:2] != (host, path):
+                raise ValueError("MR 链接无法确认。")
+        return dict(url=url)
+    identity = validate_mr(host, path, number, branch, target, sha)
+    if action == "releaseReply":
+        posted_ids = []
+        for note in spec.get("pending") or []:
+            ident = quote(note["id"], safe="")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
+                raise ValueError("讨论编号无效。")
+            discussion = endpoint + "/discussions/" + ident
+            current = api(host, discussion)
+            unresolved = discussions([current], sha) if current.get("id") == note["id"] else []
+            if (not unresolved or unresolved[0]["text"] != note["text"]
+                    or current["notes"][-1]["id"] != note["last"]):
+                raise ValueError("讨论有新回复，已停止自动处理。")
+            validate_mr(host, path, number, branch, target, sha)
+            posted = api(host, discussion + "/notes", method="POST", body=dict(body="已提交修复 " + sha + "，本地验收和独立审阅已通过，请复核。"))
+            posted_ids.append(posted["id"])
+            if spec["resolve"]:
+                current = api(host, discussion)
+                if current["notes"][-1]["id"] != posted["id"]:
+                    raise ValueError("讨论有新回复，未关闭。")
+                validate_mr(host, path, number, branch, target, sha)
+                api(host, discussion, method="PUT", body=dict(resolved=True))
+        return dict(posted=posted_ids)
+    info = load(dict(reference=url))
+    if info["head"] != sha or info["state"] != "OPEN" or info["target"] != target or info["source"] != branch:
+        raise ValueError("读取时 MR 发生变化。")
+    for status in info["checks"]:
+        if status["state"] == "FAILURE" and status["name"].startswith("GitLab 流水线 #"):
+            pipeline = status["name"].split("#")[-1]
+            if pipeline.isdigit():
+                try:
+                    jobs = api(host, project + "/pipelines/" + pipeline + "/jobs?scope[]=failed&per_page=100", True)
+                    failures = [str(j["name"]) + " (" + str(j.get("failure_reason", "")) + ")" for j in jobs
+                                if (j.get("commit") or {}).get("id") == sha and not j.get("allow_failure")]
+                    if failures:
+                        status["name"] += " · " + ", ".join(failures)[:800]
+                except (ValueError, KeyError):
+                    pass
+        link = urlsplit(status["url"])
+        if link.query or link.fragment:
+            status["url"] = link._replace(query="", fragment="").geturl()
+    return dict(mr=identity, checks=info["checks"], threads=info["threads"], warnings=info["warnings"])
+
+
+def value_parent(sha):
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise ValueError("提交号无效。")
+    return git("show", "-s", "--format=%P", sha)
+
+
 try:
     payload = json.load(sys.stdin)
     os.chdir(payload["cwd"])
-    print(json.dumps(load(payload), ensure_ascii=False))
+    print(json.dumps(release(payload) if payload.get("action") else load(payload), ensure_ascii=False))
 except subprocess.TimeoutExpired:
     sys.exit("读取 GitLab 超时，请检查连接。")
 except (KeyError, TypeError, AttributeError):

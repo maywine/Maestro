@@ -4,8 +4,9 @@ import type { UpdateProxy } from '../core/updateProxy.ts';
 
 export const workspaceMethods = [
   'replayCommits', 'replayResolve', 'replaySave', 'replayArchive', 'replayCatalog', 'replayStart', 'replayResults', 'replayCancel', 'replayModels',
+  'shipList', 'shipPreview', 'shipStart', 'shipControl', 'efficiency', 'effortSave', 'evaluationList', 'evaluationSave', 'preventionScan', 'preventionWatch', 'collectLessons', 'collectionSetting',
   'causeHistory', 'causeAnalyze', 'lessonLibrary', 'saveLesson', 'manageLessons', 'lessonOptions',
-  'fixBatchBase', 'fixBatchStart', 'fixBatches', 'fixBatchReport', 'fixBatchChange', 'fixBatchCheck', 'fixBatchSkipCheck',
+  'fixBatchBase', 'fixBatchStart', 'fixBatches', 'fixBatchReport', 'fixBatchChange', 'fixBatchCheck', 'fixBatchSkipCheck', 'fixBatchDeliver', 'fixDeliveryVerify',
   'fixStart', 'fixList', 'fixReport', 'fixDecision',
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',

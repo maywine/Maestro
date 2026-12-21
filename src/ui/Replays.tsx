@@ -7,7 +7,7 @@ import { compareReplays, elapsed, evaluations, phases, terminal } from './fixSta
 
 type Catalog = Awaited<ReturnType<typeof api.replayCatalog>>;
 type Version = Awaited<ReturnType<typeof api.replayResolve>>;
-const variantLabel = (v: ReplayVariant) => [agents[v.agent],v.model || '默认模型',v.effort].filter(Boolean).join(' · ');
+const variantLabel = (v: ReplayVariant) => [agents[v.agent],v.model || '默认模型',v.effort,v.solo?'单 Agent':'交叉审阅',v.attempts?'返修上限 '+(v.attempts-1):''].filter(Boolean).join(' · ');
 const noModel = (agent: Agent): ReplayVariant => ({agent,model:'',effort:''});
 
 function CaseForm({projectId,actions,saved,cancel}: {
@@ -119,7 +119,14 @@ function VariantFields({projectId,slot,variant,change}: {
       {variant.effort && !model?.efforts.includes(variant.effort) && <option value={variant.effort}>{variant.effort}</option>}
       {model?.efforts.map(level=><option key={level} value={level}>{level}</option>)}
     </select></label> : null}
-    <p className="fix-note">由 {agents[variant.agent === 'agy' ? 'codex' : 'agy']} 独立审阅</p>
+    <label>工作流<select value={variant.solo?'solo':'review'} onChange={e=>change({...variant,solo:e.target.value==='solo'})}>
+      <option value="review">{agents[variant.agent === 'agy' ? 'codex' : 'agy']} 独立审阅</option>
+      <option value="solo">单 Agent，仅测试和内容复核</option>
+    </select></label>
+    <label>返修策略<select value={variant.attempts??0} onChange={e=>change({...variant,attempts:Number(e.target.value)})}>
+      <option value={0}>使用批次上限</option>
+      {[0,1,2,3,4,5].map(n=><option value={n+1} key={n}>最多返修 {n} 次</option>)}
+    </select></label>
   </fieldset>;
 }
 
@@ -148,7 +155,8 @@ function PlanForm({projectId,items,initial,started,archive,cancel}: {
   const active = items.filter(item => !item.archived);
   const chosen = selected.flatMap(id => active.filter(c => c.id === id));
   const duplicate = variants.length === 2 && variants[0].agent === variants[1].agent &&
-    variants[0].model === variants[1].model && variants[0].effort === variants[1].effort;
+    variants[0].model === variants[1].model && variants[0].effort === variants[1].effort && !!variants[0].solo===!!variants[1].solo &&
+    (variants[0].attempts||limit+1)===(variants[1].attempts||limit+1);
   return <form className="project-tools" onChange={() => setId(crypto.randomUUID())} onSubmit={async event=>{
     event.preventDefault();
     if (busy || duplicate || !chosen.length) return;
@@ -195,7 +203,7 @@ function PlanForm({projectId,items,initial,started,archive,cancel}: {
         {variants.map((variant,i)=><VariantFields key={i} slot={i} variant={variant} projectId={projectId}
           change={next=>setVariants(variants.map((old,k)=>i===k ? next : old))}/>)}
       </div>
-      {duplicate && <ErrorLine>请选择不同的 Agent、模型或推理等级。</ErrorLine>}
+      {duplicate && <ErrorLine>请使用不同的模型或工作流设置。</ErrorLine>}
       <label>每次回放的自动返修上限<input type="number" required min={0} max={5} step={1} value={limit} onChange={e=>setLimit(Number(e.target.value))}/></label>
       {!!chosen.length && <div className="replay-origin">
         <strong>待执行的命令</strong>
@@ -209,6 +217,31 @@ function PlanForm({projectId,items,initial,started,archive,cancel}: {
       <button type="button" className="btn" disabled={busy} onClick={cancel}>返回</button>
     </div>
   </form>;
+}
+
+function EvaluationSettings({projectId,batch}:{projectId:string;batch:ReplayBatch}){
+  const [schedule,set]=useState<Awaited<ReturnType<typeof api.evaluationList>>>();
+  const [error,fail]=useState('');
+  const [hours,interval]=useState(168);
+  const [busy,wait]=useState(false);
+  useEffect(()=>{let active=true;api.evaluationList(projectId).then(s=>{if(active)set(s);}).catch(e=>active&&fail(explain(e)));return()=>{active=false;};},[projectId,batch.id]);
+  async function save(value:number){
+    wait(true);fail('');
+    try{await api.evaluationSave(projectId,value?batch.id:schedule!.batch,value);set(await api.evaluationList(projectId));}
+    catch(e){fail(explain(e));}finally{wait(false);}
+  }
+  return <details className="replay-origin"><summary>定期评估 · {schedule?.hours?'每 '+schedule.hours+' 小时':'未启用'}</summary>
+    {!!schedule?.hours&&<><p>当前计划使用批次 {schedule.batch.slice(0,8)}，下次运行 {new Date(schedule.due).toLocaleString()}。</p>
+      {schedule.latest&&<p>上次评估批次 {schedule.latest.slice(0,8)}</p>}<p>{schedule.detail}</p></>}
+    <p>本项目保留一个计划。授权后按本批的案例、命令和模型重复执行，关闭桌面后仍会运行。</p>
+    <div className="tool-buttons">
+      <select aria-label="周期" className="btn" value={hours} onChange={e=>interval(Number(e.target.value))}>
+        <option value={24}>每天</option><option value={168}>每周</option><option value={720}>每 30 天</option>
+      </select>
+      <button className="btn small" disabled={busy} onClick={()=>save(hours)}>授权使用本批配置{schedule?.hours?'替换计划':''}</button>
+      {!!schedule?.hours&&<button className="btn small" disabled={busy} onClick={()=>save(0)}>停止定期评估</button>}
+    </div><ErrorLine>{error}</ErrorLine>
+  </details>;
 }
 
 function Results({projectId,batch,cases,select}: {
@@ -232,7 +265,15 @@ function Results({projectId,batch,cases,select}: {
     void read();
     return ()=>{live=false;clearTimeout(timer);};
   },[projectId,batch.id,revision]);
-  const groups=compareReplays(batch.plan,runs);
+  const [category,filter]=useState('');
+  const types=new Map(cases.filter(c=>batch.plan.cases.includes(c.id)).map(c=>[c.id,c.scope.split(/[\n/]/)[0]]));
+  const paths=[...new Set(types.values())];
+  const compared=category?batch.plan.cases.filter(id=>types.get(id)===category):batch.plan.cases;
+  const groups=compareReplays({...batch.plan,cases:compared},runs);
+  const [rate,price]=useState('');
+  const order=[...groups].sort((a,b)=>b.passed-a.passed || (a.interventions??0)-(b.interventions??0) || (a.time??0)-(b.time??0));
+  const best=order[0],second=order[1];
+  const recommend=second && best.passed>0 && (best.passed>second.passed || best.interventions!==second.interventions || best.time!==second.time);
   const queued=runs.filter(run=>run.phase==='queued').length;
   const valid=runs.filter(run=>run.outcome==='passed' || run.outcome==='failed').length;
   const invalid=runs.filter(run=>run.outcome==='invalid').length;
@@ -250,8 +291,12 @@ function Results({projectId,batch,cases,select}: {
         }}>确认取消未开始的回放</button>
       </> : <button className="btn small" onClick={()=>setConfirm(true)}>取消排队…</button>)}
     </div>
+    <EvaluationSettings projectId={projectId} batch={batch}/>
     {runs.length ? <>
       <p className="fix-note" role="status">共 {runs.length} 次 · 已评分 {valid} · 无效 {invalid} · 排队 {queued} · 等待决策 {runs.filter(r=>r.phase==='blocked').length}</p>
+      {paths.length>1&&<label>按首个授权路径比较 <select className="btn small" value={category} onChange={e=>filter(e.target.value)}>
+        <option value="">全部模块</option>{paths.map(name=><option key={name} value={name}>{name}</option>)}
+      </select></label>}
       <div className="replay-table" tabIndex={0} role="region" aria-label="配置对比">
         <table>
           <thead><tr><th>可比案例</th>{groups.map((group,i)=><th key={i}>配置 {i ? 'B' : 'A'}<small>{variantLabel(group.variant)}</small></th>)}</tr></thead>
@@ -261,11 +306,14 @@ function Results({projectId,batch,cases,select}: {
             <tr><th>平均返修</th>{groups.map((g,i)=><td key={i}>{g.reworks?.toFixed(1) ?? '—'}</td>)}</tr>
             <tr><th>平均用时</th>{groups.map((g,i)=><td key={i}>{g.time == null ? '—' : elapsed(0,g.time)}</td>)}</tr>
             <tr><th>平均修复 tokens</th>{groups.map((g,i)=><td key={i}>{g.tokens == null ? '—' : Math.round(g.tokens).toLocaleString()}</td>)}</tr>
+            {Number(rate)>0&&<tr><th>平均估算费用</th>{groups.map((g,i)=><td key={i}>{g.tokens==null?'—':(g.tokens*Number(rate)/1000000).toFixed(4)}</td>)}</tr>}
           </tbody>
         </table>
       </div>
+      {second&&<p className="replay-origin">{recommend?'本组 '+best.count+' 个可比案例建议使用配置 '+(best===groups[0]?'A':'B')+' · '+variantLabel(best.variant):'当前样本不足以推荐配置。'} 按通过数、平均介入次数和平均用时依次比较。</p>}
+      <label>每百万修复 tokens 的综合单价（可选） <input className="btn small" type="number" min="0" step="any" value={rate} onChange={e=>price(e.target.value)}/></label>
       <p className="fix-note">仅统计所有配置都已评分的案例。用时含对照验证和人工等待，不含排队。用量缺失时显示「—」。</p>
-      {batch.plan.cases.map(id=>{
+      {compared.map(id=>{
         const item=cases.find(c=>c.id===id);
         return <section key={id} className="replay-group">
           <h3>{item?.issue || id}</h3>

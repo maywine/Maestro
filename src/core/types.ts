@@ -103,6 +103,10 @@ export interface GitLabVersion {
   head: string;
 }
 export interface FixInput {
+  extra?:string;
+  retryInfra?:boolean;
+  regression?:boolean;
+  testPath?:string;
   gitlab?: GitLabVersion;
   issue: string;
   acceptance: string;
@@ -122,6 +126,8 @@ export interface ReplayCase extends ReplaySource, Pick<FixInput,'issue' | 'accep
   archived?: boolean;
 }
 export interface ReplayVariant {
+  solo?:boolean;
+  attempts?:number;
   agent: Agent;
   model: string;
   effort: string;
@@ -216,6 +222,7 @@ export interface HostActivity {
   queued: number;
 }
 export interface TurnState {
+  deliveryId?: string;
   fixId?: string;
   fixMain?: boolean;
   fixPhase?: FixPhase;

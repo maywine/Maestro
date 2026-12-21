@@ -52,6 +52,8 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
+	WaitingSince    int64           `json:"waitingSince,omitempty"`
+	DeliveryID      string          `json:"deliveryId,omitempty"`
 	FixMain         bool            `json:"fixMain,omitempty"`
 	FixID           string          `json:"fixId,omitempty"`
 	FixPhase        string          `json:"fixPhase,omitempty"`
@@ -120,7 +122,7 @@ func openJournal(dir string) (*journal, error) {
  CREATE TABLE IF NOT EXISTS steer_results(operation TEXT PRIMARY KEY,error TEXT);
  UPDATE steer_results SET error='服务重启前未收到追加回执，请核对原会话。' WHERE error IS NULL;`)
 	if err == nil {
-		_, err = db.Exec(directorySchema + fixSchema + fixBatchSchema + integrationSchema + replaySchema + causeSchema)
+		_, err = db.Exec(directorySchema + shippingSchema + insightsSchema + fixSchema + fixBatchSchema + integrationSchema + deliverySchema + replaySchema + causeSchema)
 	}
 	if err == nil {
 		_, err = db.Exec("INSERT INTO service SELECT ? WHERE NOT EXISTS (SELECT 1 FROM service)", rand.Text())

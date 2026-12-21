@@ -263,7 +263,14 @@ test ! -f "$HOME/fail"
     COMMIT;`);
   await delay(3200);
   assert.equal(existsSync(log), false);
-  db.exec("UPDATE fix_integrations SET state='failed'");
+  db.exec(`BEGIN;
+    CREATE TABLE fix_deliveries(state TEXT);
+    INSERT INTO fix_deliveries VALUES('creating');
+    UPDATE fix_integrations SET state='passed';
+    COMMIT;`);
+  await delay(3200);
+  assert.equal(existsSync(log), false);
+  db.exec("UPDATE fix_deliveries SET state='ready'");
   await wait('done');
   assert.equal(
     readFileSync(log, 'utf8')

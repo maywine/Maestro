@@ -273,7 +273,14 @@ def fix_inspection(request, cwd, root, branch):
             paths = []
             digest = fingerprint(root, target, scope, paths)
             return dict(fingerprint=digest, paths=paths[:200], omitted=max(0, len(paths) - 200))
-        before = fingerprint(root, target, scope)
+        test_path = request["tree"].get("testPath")
+        paths = [] if test_path else None
+        before = fingerprint(root, target, scope, paths)
+        if test_path:
+            test = target / test_path
+            if (str(test.relative_to(root)) not in paths or test.resolve() != test
+                    or not test.is_file() or not test.stat().st_size):
+                raise ValueError("缺少指定的回归测试变更，请核对风险和测试路径。")
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
@@ -364,6 +371,10 @@ def integration_check(request, cwd, directory, lock):
     if conflicts:
         return dict(state="conflict", conflicts=conflicts[:50], count=len(conflicts))
     before = fingerprint(scratch, scratch, ".", required=versions)
+    if request["mode"] == "fixBatchDeliver":
+        if before != request["key"]:
+            raise ValueError("重建内容与集成验收记录不一致。请重新验收。")
+        return publish_delivery(request, cwd, prefix, scratch, versions)
     code, output = run_acceptance(target, request["message"]["text"], lock)
     if value(scratch, "rev-parse", "HEAD") != head or fingerprint(scratch, scratch, ".", required=versions) != before:
         return dict(state="invalid", detail="验收期间集成内容发生变化，请检查命令。", exitCode=code, output=output)
@@ -371,16 +382,150 @@ def integration_check(request, cwd, directory, lock):
                 count=len(versions), fingerprint=before)
 
 
+def delivery_location(request):
+    key = str(uuid.UUID(request["operation"]))
+    root = Path.home().resolve() / ".local/share/maestro/worktrees" / key
+    return root, "maestro/" + key
+
+
+def verify_delivery(request, cwd):
+    root, branch = delivery_location(request)
+    status = inspect(cwd, root, "refs/heads/" + branch, "", identity_only=True)
+    if status["missing"] or status["head"] != request["tree"]["head"]:
+        raise ValueError("交付工作树缺失或基准提交已改变。")
+    if fingerprint(root, root, ".") != request["key"]:
+        raise ValueError("交付内容或暂存区已变化，请重新检查。")
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    target = root / prefix
+    if target.resolve() != target or not target.is_dir():
+        raise ValueError("无法确认交付项目目录。")
+    return dict(state="ready", tree=dict(id=root.name, cwd=str(target), branch=branch, base=request["tree"]["base"]))
+
+
+def publish_delivery(request, cwd, prefix, scratch, paths):
+    root, branch = delivery_location(request)
+    head = request["tree"]["head"]
+    root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.parent.resolve() != root.parent or os.path.lexists(root):
+        raise ValueError("交付目录已存在或位置异常，未写入任何文件。")
+    if value(cwd, "show-ref", "--verify", "--hash", "refs/heads/" + branch):
+        raise ValueError("交付分支已存在，请核对原工作树。")
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix=".delivery-") as area:
+        stage = Path(area) / "worktree"
+        git(cwd, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(stage), head)
+        try:
+            if not (stage / prefix).is_dir() or (stage / prefix).resolve() != stage / prefix:
+                raise ValueError("无法确认交付目录。")
+            for name in paths:
+                source = scratch / name
+                target = scratch_path(stage, name)
+                if source.is_file() and not source.is_symlink():
+                    shutil.copy2(source, target)
+                elif not os.path.lexists(source):
+                    target.unlink()
+                else:
+                    raise ValueError("请核对特殊文件 " + name)
+            if fingerprint(stage, stage, ".") != request["key"]:
+                raise ValueError("交付工作树与集成验收内容不一致，请核对 Git 忽略规则和文件权限。")
+            git(stage, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--no-track", "-b", branch)
+            if os.path.lexists(root):
+                raise ValueError("交付目录已存在，请核对工作树。")
+            git(cwd, "worktree", "move", str(stage), str(root))
+        finally:
+            if stage.exists():
+                git(cwd, "worktree", "remove", "--force", str(stage))
+    return verify_delivery(request, cwd)
+
+
 def check_batch(request, cwd):
     state = Path.home() / ".local/state/maestro/integrations"
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (state / str(uuid.UUID(request["id"]))).open("a") as lock:
+    lock_id = str(uuid.UUID(request["id"]))
+    if request["mode"] == "fixBatchDeliver":
+        lock_id = "delivery-" + str(uuid.UUID(request["operation"]))
+    with (state / lock_id).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("此前的集成验收仍在运行，请稍后重新核对。")
+            raise ValueError("此前的集成验收或交付仍在运行，请稍后重新核对。")
+        if request["mode"] == "fixBatchDeliver":
+            root, _ = delivery_location(request)
+            if os.path.lexists(root):
+                return verify_delivery(request, cwd)
         with tempfile.TemporaryDirectory(prefix="maestro-check-") as directory:
             return integration_check(request, cwd, Path(directory).resolve(), lock.fileno())
+
+
+def release_commit(request, cwd):
+    plan = request["ship"]
+    head = plan["base"]
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    with tempfile.TemporaryDirectory(prefix="maestro-release-") as directory:
+        capture = Path(directory).resolve() / "capture"
+        paths = capture_fix(cwd, prefix, head, plan["snapshot"], capture)
+        if request["mode"] == "releasePreview":
+            return dict(paths=paths[:200], count=len(paths))
+        branch = "maestro-release/" + str(uuid.UUID(plan["snapshot"]["id"]))
+        if value(cwd, "show-ref", "--verify", "--hash", "refs/heads/" + branch):
+            raise ValueError("发布分支已存在，请检查此前的提交。")
+        stage = capture.parent / "checkout"
+        git(cwd, "worktree", "add", "-q", "--detach", str(stage), head)
+        try:
+            for name in paths:
+                source = capture / name
+                dest = scratch_path(stage, name)
+                if source.is_file():
+                    shutil.copy2(source, dest)
+                else:
+                    dest.unlink()
+            git(stage, "add", "-A", "--", ".")
+            changed = set(git(stage, "diff", "--cached", "--name-only", "--no-renames", "-z", head).stdout.split(b"\0"))
+            changed.discard(b"")
+            if changed != {os.fsencode(name) for name in paths}:
+                raise ValueError("暂存的路径与验收记录不一致。")
+            index = dict()
+            for row in git(stage, "ls-files", "-s", "-z").stdout.split(b"\0"):
+                if row:
+                    meta, path = row.split(b"\t", 1)
+                    index[path] = meta.split()[:2]
+            for name in paths:
+                source = capture / name
+                expected = None
+                if source.exists():
+                    mode = b"100755" if source.stat().st_mode & 0o100 else b"100644"
+                    expected = [mode, git(stage, "hash-object", "--no-filters", "--", str(source)).stdout.strip()]
+                if index.get(os.fsencode(name)) != expected:
+                    raise ValueError("Git 过滤器或文件模式改变了验收内容，请人工核对。")
+            tree = value(stage, "write-tree")
+            committed = git(stage, "commit", "-s", "-m", plan["title"], check=False)
+            if committed.returncode:
+                raise ValueError("提交失败，请检查开发机的 Git 身份、签名和提交钩子。")
+            sha = value(stage, "rev-parse", "HEAD")
+            if not tree or value(stage, "rev-parse", "HEAD^{tree}") != tree or value(stage, "show", "-s", "--format=%P") != head:
+                raise ValueError("提交内容或父提交发生变化，已停止发布。")
+            git(cwd, "branch", "--no-track", branch, sha)
+            tests = [str(Path(name).relative_to(prefix or ".")) for name in paths
+                     if (capture / name).is_file() and re.search(r"(^|/)(test_[^/]+|[^/]+(_test\.go|\.(test|spec)\.[^/]+))$", name)]
+            return dict(commit=sha, local=branch, tests=tests)
+        finally:
+            git(cwd, "worktree", "remove", "--force", str(stage))
+
+
+def prevention_scan(request, cwd):
+    keywords = request["checkIds"]
+    rows = []
+    for keyword in keywords:
+        if len(keyword) < 2 or len(keyword) > 80 or "\n" in keyword:
+            continue
+        result = git(cwd, "grep", "-I", "-i", "-F", "-l", "-z", "-e", keyword, "HEAD", "--", ".", check=False)
+        if result.returncode not in (0, 1):
+            raise ValueError("无法搜索当前项目的已提交文件。")
+        for raw in result.stdout.split(b"\0")[:20]:
+            if raw:
+                path = os.fsdecode(raw).partition(":")[2]
+                if path and not re.search(r"[\x00-\x1f]", path):
+                    rows.append(dict(keyword=keyword, path=path))
+    return rows
 
 
 def recent_fixes(cwd):
@@ -401,7 +546,16 @@ def recent_fixes(cwd):
 
 def main():
     request = json.load(sys.stdin)
-    if request["mode"] == "fixBatchCheck":
+    if request["mode"] in ("releaseCommit", "releasePreview"):
+        print(json.dumps(release_commit(request, Path.cwd().resolve())))
+        return
+    if request["mode"] == "preventionScan":
+        print(json.dumps(prevention_scan(request, Path.cwd().resolve())))
+        return
+    if request["mode"] == "fixDeliveryVerify":
+        print(json.dumps(verify_delivery(request, Path.cwd().resolve())))
+        return
+    if request["mode"] in ("fixBatchCheck", "fixBatchDeliver"):
         print(json.dumps(check_batch(request, Path.cwd().resolve())))
         return
     if request["mode"] == "fixBatchBase":

@@ -35,5 +35,5 @@ if (process.platform === 'darwin') {
     platform: 'node', format: 'esm', target: 'node22',
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   });
-  for (const script of ['worktree.py', 'gitlab.py']) await copyFile('src/core/' + script, dir + '/' + script);
+  for (const script of ['worktree.py', 'gitlab.py','jenkins.py']) await copyFile('src/core/' + script, dir + '/' + script);
 }

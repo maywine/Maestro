@@ -37,14 +37,15 @@ type batchIssue struct {
 }
 
 type fixBatchPlan struct {
-	AutoCheck bool         `json:"autoCheck,omitempty"`
-	Name      string       `json:"name"`
-	Base      fixBatchBase `json:"base"`
-	Parallel  int          `json:"parallel"`
-	Agent     string       `json:"agent"`
-	Command   string       `json:"command"`
-	Limit     int          `json:"limit"`
-	Items     []batchIssue `json:"items"`
+	AutoDeliver bool         `json:"autoDeliver,omitempty"`
+	AutoCheck   bool         `json:"autoCheck,omitempty"`
+	Name        string       `json:"name"`
+	Base        fixBatchBase `json:"base"`
+	Parallel    int          `json:"parallel"`
+	Agent       string       `json:"agent"`
+	Command     string       `json:"command"`
+	Limit       int          `json:"limit"`
+	Items       []batchIssue `json:"items"`
 }
 
 func (plan *fixBatchPlan) spec(item batchIssue) fixSpec {
@@ -71,18 +72,19 @@ func (plan *fixBatchPlan) validate() error {
 }
 
 type fixBatchSummary struct {
-	CheckState string `json:"checkState,omitempty"`
-	CheckSize  int    `json:"checkSize,omitempty"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Started    int64  `json:"started"`
-	Parallel   int    `json:"parallel"`
-	Paused     bool   `json:"paused"`
-	Revision   int    `json:"revision"`
-	Total      int    `json:"total"`
-	Completed  int    `json:"completed"`
-	Queued     int    `json:"queued"`
-	Blocked    int    `json:"blocked"`
+	DeliveryState string `json:"deliveryState,omitempty"`
+	CheckState    string `json:"checkState,omitempty"`
+	CheckSize     int    `json:"checkSize,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Started       int64  `json:"started"`
+	Parallel      int    `json:"parallel"`
+	Paused        bool   `json:"paused"`
+	Revision      int    `json:"revision"`
+	Total         int    `json:"total"`
+	Completed     int    `json:"completed"`
+	Queued        int    `json:"queued"`
+	Blocked       int    `json:"blocked"`
 }
 
 type fixChanges struct {
@@ -122,12 +124,17 @@ func (sv *server) fixBatchRequest(ctx context.Context, method string, p params) 
 	if method == "fixBatchReport" {
 		return sv.j.batchReport(p.Project.Cwd, p.ID)
 	}
+	if method == "fixDeliveryVerify" {
+		return sv.deliveryRequest(ctx, p, true)
+	}
 	if !p.Confirmed {
 		return nil, errors.New("请核对批次和授权范围。")
 	}
 	switch method {
-	case "fixBatchStart", "fixBatchAutoStart":
-		if p.FixBatch == nil || p.FixBatch.AutoCheck != (method == "fixBatchAutoStart") {
+	case "fixBatchDeliver":
+		return sv.deliveryRequest(ctx, p, false)
+	case "fixBatchStart", "fixBatchAutoStart", "fixBatchDeliveryStart":
+		if p.FixBatch == nil || p.FixBatch.AutoCheck != (method != "fixBatchStart") || p.FixBatch.AutoDeliver != (method == "fixBatchDeliveryStart") {
 			return nil, errors.New("请核对自动集成验收的授权。")
 		}
 		return sv.startFixBatch(ctx, p)
@@ -205,7 +212,7 @@ func (sv *server) startFixBatch(ctx context.Context, p params) (string, error) {
 			}
 		}
 		if plan.AutoCheck {
-			return scheduleIntegration(tx, p.ID, ids)
+			return scheduleIntegration(tx, p.ID, ids, plan.AutoDeliver)
 		}
 		return nil
 	})
@@ -222,11 +229,12 @@ type batchReader interface {
 func readFixBatches(q batchReader, cwd, id string) ([]fixBatchSummary, error) {
 	rows, err := q.Query(`SELECT b.id,b.name,b.started,b.parallel,b.paused,b.revision,count(*),
  sum(f.phase IN ('passed','closed')),sum(f.phase='queued'),sum(f.phase='blocked'),
- coalesce(c.state,''),coalesce(json_array_length(CAST(c.sources AS TEXT)),0)
+ coalesce(c.state,''),coalesce(json_array_length(CAST(c.sources AS TEXT)),0),coalesce(d.state,'')
  FROM fix_batches b JOIN fix_batch_members m ON m.batch=b.id JOIN fix_runs f ON f.id=m.run
  LEFT JOIN fix_integrations c ON c.rowid=(SELECT rowid FROM fix_integrations WHERE batch=b.id ORDER BY started DESC,rowid DESC LIMIT 1)
+ LEFT JOIN fix_deliveries d ON d.check_id=c.id
  WHERE b.cwd=? AND (?='' OR b.id=?) GROUP BY b.id
- HAVING ?<>'' OR c.state='running' OR sum(f.phase NOT IN ('passed','closed'))>0 OR b.id IN
+ HAVING ?<>'' OR c.state='running' OR d.state='creating' OR sum(f.phase NOT IN ('passed','closed'))>0 OR b.id IN
  (SELECT id FROM fix_batches WHERE cwd=? ORDER BY started DESC,rowid DESC LIMIT 30)
  ORDER BY b.started DESC,b.rowid DESC`, cwd, id, id, id, cwd)
 	if err != nil {
@@ -236,7 +244,7 @@ func readFixBatches(q batchReader, cwd, id string) ([]fixBatchSummary, error) {
 	out := []fixBatchSummary{}
 	for rows.Next() {
 		var b fixBatchSummary
-		if err := rows.Scan(&b.ID, &b.Name, &b.Started, &b.Parallel, &b.Paused, &b.Revision, &b.Total, &b.Completed, &b.Queued, &b.Blocked, &b.CheckState, &b.CheckSize); err != nil {
+		if err := rows.Scan(&b.ID, &b.Name, &b.Started, &b.Parallel, &b.Paused, &b.Revision, &b.Total, &b.Completed, &b.Queued, &b.Blocked, &b.CheckState, &b.CheckSize, &b.DeliveryState); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

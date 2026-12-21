@@ -65,7 +65,15 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
+  if (job.mode==='releaseCommit' || job.mode==='releasePreview' || job.mode==='preventionScan') return inspectWorktree(job.project,job,120000);
+  if (job.mode==='releasePreflight'||job.mode==='releaseTrigger' || job.mode==='releaseJenkins') return inspectHost(job.project,'jenkins',{
+    checkOnly:job.mode==='releasePreflight',job:job.ship!.jenkins,commit:job.ship!.commit,trigger:job.mode==='releaseTrigger'
+  },60000);
+  if (job.mode==='releaseOrigin' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
+    return inspectHost(job.project,'gitlab',{cwd:job.project.cwd,ship:job.ship,action:job.mode},240000);
   if (job.mode === 'fixBatchCheck') return inspectWorktree(job.project,job,31 * 60 * 1000);
+  if (job.mode === 'fixBatchDeliver') return inspectWorktree(job.project,job,5 * 60 * 1000);
+  if (job.mode === 'fixDeliveryVerify') return inspectWorktree(job.project,job);
   if (job.mode === 'fixInspect') {
     const expected = job.tree?.gitlab;
     if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);

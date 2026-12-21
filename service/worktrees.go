@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 )
 
 type treeRequest struct {
+	TestPath string        `json:"testPath,omitempty"`
 	Replay   replaySource  `json:"replay,omitzero"`
 	GitLab   gitLabVersion `json:"gitlab,omitzero"`
 	Scope    string        `json:"scope,omitempty"`
@@ -57,8 +59,15 @@ func (sv *server) treeRequest(ctx context.Context, method string, p params) (any
 		return nil, err
 	}
 	if tree.Missing {
-		_, err = sv.j.Exec(`UPDATE session_directory SET tree=json_set(tree,'$.status','cleaned')
-			WHERE json_extract(tree,'$.id')=? AND json_extract(project,'$.cwd')=?`, p.ID, p.Project.Cwd)
+		err = sv.j.transact(func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE session_directory SET tree=json_set(tree,'$.status','cleaned')
+			WHERE json_extract(tree,'$.id')=? AND json_extract(project,'$.cwd')=?`, p.ID, p.Project.Cwd); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE fix_deliveries SET state='cleaned' WHERE tree_id=? AND check_id IN (
+    SELECT i.id FROM fix_integrations i JOIN fix_batches b ON b.id=i.batch WHERE b.cwd=?)`, p.ID, p.Project.Cwd)
+			return err
+		})
 	}
 	return result, err
 }

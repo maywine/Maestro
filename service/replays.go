@@ -41,9 +41,11 @@ type replayCase struct {
 }
 
 type replayVariant struct {
-	Agent  string `json:"agent"`
-	Model  string `json:"model"`
-	Effort string `json:"effort"`
+	Solo     bool   `json:"solo,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+	Agent    string `json:"agent"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort"`
 }
 
 type replayPlan struct {
@@ -53,6 +55,7 @@ type replayPlan struct {
 }
 
 type replayTrial struct {
+	Solo bool `json:"solo,omitempty"`
 	replaySource
 	Batch  string `json:"batch"`
 	Case   string `json:"caseId"`
@@ -99,7 +102,7 @@ func (p *replayPlan) valid() bool {
 		seen[id] = true
 	}
 	for i, v := range p.Variants {
-		if (v.Agent != "codex" && v.Agent != "agy") || len(v.Model) > 256 || len(v.Effort) > 64 || strings.ContainsAny(v.Model+v.Effort, "\x00\r\n\t ") || (v.Model == "" && v.Effort != "") || (i > 0 && v == p.Variants[0]) {
+		if v.Attempts < 0 || v.Attempts > 6 || (v.Agent != "codex" && v.Agent != "agy") || len(v.Model) > 256 || len(v.Effort) > 64 || strings.ContainsAny(v.Model+v.Effort, "\x00\r\n\t ") || (v.Model == "" && v.Effort != "") || (i > 0 && v == p.Variants[0]) {
 			return false
 		}
 	}
@@ -107,9 +110,12 @@ func (p *replayPlan) valid() bool {
 }
 
 func (c replayCase) trial(batch string, slot int, v replayVariant, limit int) fixSpec {
+	if v.Attempts > 0 {
+		limit = v.Attempts - 1
+	}
 	return fixSpec{
 		Issue: c.Issue, Acceptance: c.Acceptance, Command: c.Command, Scope: c.Scope, Limit: limit, Agent: v.Agent,
-		Replay: replayTrial{replaySource: c.replaySource, Batch: batch, Case: c.ID, Slot: slot, Model: v.Model, Effort: v.Effort},
+		Replay: replayTrial{Solo: v.Solo, replaySource: c.replaySource, Batch: batch, Case: c.ID, Slot: slot, Model: v.Model, Effort: v.Effort},
 	}
 }
 
@@ -173,7 +179,7 @@ func (sv *server) replayRequest(ctx context.Context, method string, p params) (a
 			return nil, errors.New("当前项目没有该案例。")
 		}
 		return true, nil
-	case "replayStart":
+	case "replayStart", "replayCompare":
 		return sv.startReplay(p)
 	case "replayCancel":
 		if !p.Confirmed {

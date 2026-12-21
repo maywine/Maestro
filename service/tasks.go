@@ -26,6 +26,9 @@ type message struct {
 }
 
 type params struct {
+	Policy     *shipPolicy         `json:"policy,omitempty"`
+	Evaluation *evaluationSchedule `json:"evaluation,omitempty"`
+
 	CheckIDs           []string         `json:"checkIds,omitempty"`
 	FixBatch           *fixBatchPlan    `json:"fixBatch,omitempty"`
 	IncludeGit         bool             `json:"includeGit,omitempty"`
@@ -58,6 +61,7 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	Shipping        *shipment           `json:"ship,omitempty"`
 	Snapshots       []integrationSource `json:"snapshots,omitempty"`
 	CauseSources    []string            `json:"-"`
 	MeasureUsage    bool                `json:"measureUsage,omitempty"`
@@ -133,6 +137,9 @@ func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	timeout := 90 * time.Second
+	if j.Mode == "fixBatchDeliver" || strings.HasPrefix(j.Mode, "release") {
+		timeout = 6 * time.Minute
+	}
 	if j.Mode == "fixBatchCheck" || j.Mode == "fixInspect" && runsCheck(j.Key) {
 		timeout = 32 * time.Minute
 	}
@@ -621,6 +628,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 		case "question":
 			if s.State != "stopping" {
+				if len(s.Requests) == 0 {
+					s.WaitingSince = time.Now().UnixMilli()
+				}
 				s.Requests = append(s.Requests, p.Question)
 				s.State = "waiting"
 			}

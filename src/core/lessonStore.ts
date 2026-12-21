@@ -4,6 +4,18 @@ import type { Lesson, LessonDraft, LessonLibrary, LessonOption, LessonRef } from
 import { normalizeCause } from './causes.ts';
 
 export const lessonSchema = `
+  CREATE TABLE IF NOT EXISTS prevention_watch(projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE);
+  CREATE TRIGGER IF NOT EXISTS clear_moved_watch AFTER UPDATE OF target,cwd ON projects
+  WHEN OLD.target <> NEW.target OR OLD.cwd <> NEW.cwd BEGIN
+    DELETE FROM prevention_watch WHERE projectId=NEW.id;
+  END;
+  CREATE TABLE IF NOT EXISTS lesson_collection(projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE);
+  CREATE TABLE IF NOT EXISTS lesson_sources(projectId TEXT REFERENCES projects(id) ON DELETE CASCADE,source TEXT,PRIMARY KEY(projectId,source));
+  CREATE TRIGGER IF NOT EXISTS clear_moved_collection AFTER UPDATE OF target,cwd ON projects
+  WHEN OLD.target <> NEW.target OR OLD.cwd <> NEW.cwd BEGIN
+    DELETE FROM lesson_collection WHERE projectId=NEW.id;
+    DELETE FROM lesson_sources WHERE projectId=NEW.id;
+  END;
   CREATE TABLE IF NOT EXISTS cause_lessons(
     id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     identity TEXT NOT NULL, cause TEXT NOT NULL, prevention TEXT NOT NULL, keywords TEXT NOT NULL,

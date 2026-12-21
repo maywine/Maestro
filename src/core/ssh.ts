@@ -155,7 +155,7 @@ export async function inspectWorktree(project: AgentProject, request: object, ti
   return inspectHost(project, 'worktree', request, timeout);
 }
 
-export async function inspectHost(project: AgentProject, script: 'worktree' | 'gitlab', request: object, timeout = 65000) {
+export async function inspectHost(project: AgentProject, script: 'worktree' | 'gitlab' | 'jenkins', request: object, timeout = 65000) {
   const source = await readFile(new URL('./' + script + '.py', import.meta.url), 'utf8');
   const result = execute(...agentCommand(project, 'exec python3 -I -c "$1"', [source]),
     { timeout, maxBuffer: 4 * 1024 * 1024 });

@@ -39,6 +39,7 @@ type integrationResult struct {
 }
 
 type integrationCheck struct {
+	Delivery *deliveryInfo `json:"delivery,omitempty"`
 	integrationResult
 	ID        string   `json:"id"`
 	Automatic bool     `json:"automatic"`
@@ -47,12 +48,16 @@ type integrationCheck struct {
 	Ended     int64    `json:"ended,omitempty"`
 }
 
-func scheduleIntegration(tx *sql.Tx, batch string, ids []string) error {
+func scheduleIntegration(tx *sql.Tx, batch string, ids []string, deliver bool) error {
 	sources, err := json.Marshal(ids)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO fix_integrations(id,batch,state,automatic,sources,started) VALUES(?,?,'waiting',1,?,?)", uuid.NewString(), batch, sources, time.Now().UnixMilli())
+	id := uuid.NewString()
+	_, err = tx.Exec("INSERT INTO fix_integrations(id,batch,state,automatic,sources,started) VALUES(?,?,'waiting',1,?,?)", id, batch, sources, time.Now().UnixMilli())
+	if err == nil && deliver {
+		_, err = reserveDelivery(tx, id, "waiting")
+	}
 	return err
 }
 
@@ -80,7 +85,16 @@ func integrationHistory(tx *sql.Tx, batch string) ([]integrationCheck, error) {
 		}
 		history = append(history, check)
 	}
-	return history, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range history {
+		history[i].Delivery, err = readDelivery(tx, history[i].ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return history, nil
 }
 
 func integrationIdle(tx *sql.Tx, batch string) error {
@@ -90,6 +104,12 @@ func integrationIdle(tx *sql.Tx, batch string) error {
 	}
 	if active {
 		return errors.New("本批次正在集成验收，请等待验收结束。")
+	}
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM fix_deliveries d JOIN fix_integrations i ON d.check_id=i.id WHERE i.batch=? AND d.state='creating')`, batch).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return errors.New("本批次正在创建交付工作树，请稍后再试。")
 	}
 	return nil
 }
@@ -121,6 +141,17 @@ func (sv *server) triggerIntegration(batch string) {
 	}
 }
 
+func verifiedSource(f, base fixRun, batch string) (integrationSource, error) {
+	if f.Phase != "passed" || f.Batch != batch || f.Project != base.Project || f.BaseHead != base.BaseHead || f.Command != base.Command || f.Tree == nil || f.Tree.ID != f.ID || len(f.Steps) < 2 {
+		return integrationSource{}, errors.New("修复基准或验收记录不一致，请检查单项报告。")
+	}
+	verified := f.Steps[len(f.Steps)-2]
+	if verified.Phase != "verifying" || len(verified.Fingerprint) != 64 {
+		return integrationSource{}, errors.New("缺少已通过的工作树复核记录。")
+	}
+	return integrationSource{ID: f.ID, Scope: f.Scope, Fingerprint: verified.Fingerprint}, nil
+}
+
 func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 	if !automatic && (!fixIDPattern.MatchString(p.Operation) || len(p.CheckIDs) < 2 || len(p.CheckIDs) > 20 || !validFixText(p.Message.Text, 16000)) {
 		return "", errors.New("请选择至少两项已通过的修复，并核对批次验收命令。")
@@ -148,15 +179,12 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 			if f.Phase != "passed" || !automatic && !slices.Contains(p.CheckIDs, f.ID) {
 				continue
 			}
-			if f.Batch != p.ID || f.Project != runs[0].Project || f.BaseHead != head || f.Command != command || f.Tree == nil || len(f.Steps) < 2 {
-				return errors.New("修复基准或验收记录不一致，请检查单项报告。")
-			}
-			verified := f.Steps[len(f.Steps)-2]
-			if verified.Phase != "verifying" || len(verified.Fingerprint) != 64 {
-				return errors.New("缺少已通过的工作树复核记录。")
+			source, err := verifiedSource(f, runs[0], p.ID)
+			if err != nil {
+				return err
 			}
 			ids = append(ids, f.ID)
-			selected = append(selected, integrationSource{ID: f.ID, Scope: f.Scope, Fingerprint: verified.Fingerprint})
+			selected = append(selected, source)
 		}
 		now := time.Now().UnixMilli()
 		if automatic {
@@ -244,8 +272,27 @@ func (sv *server) runIntegration(id string, work job) {
 		result.Detail = clipFixText(result.Detail)
 	}
 	data, err := json.Marshal(result)
+	var deliver bool
 	if err == nil {
-		_, err = sv.j.Exec("UPDATE fix_integrations SET state=?,ended=?,result=? WHERE id=? AND state='running'", result.State, time.Now().UnixMilli(), data, id)
+		err = sv.j.transact(func(tx *sql.Tx) error {
+			update, err := tx.Exec("UPDATE fix_integrations SET state=?,ended=?,result=? WHERE id=? AND state='running'", result.State, time.Now().UnixMilli(), data, id)
+			if err != nil || result.State != "passed" {
+				return err
+			}
+			if n, err := update.RowsAffected(); err != nil || n != 1 {
+				return err
+			}
+			update, err = tx.Exec("UPDATE fix_deliveries SET state='creating' WHERE check_id=? AND state='waiting'", id)
+			if err != nil {
+				return err
+			}
+			count, err := update.RowsAffected()
+			deliver = count == 1
+			return err
+		})
+	}
+	if err == nil && deliver {
+		sv.runDelivery(id)
 	}
 	if err != nil {
 		log.Printf("保存集成验收 %s 失败: %v", id, err)

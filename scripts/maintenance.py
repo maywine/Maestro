@@ -61,6 +61,12 @@ def activity(db):
 def busy(db):
     if activity(db):
         return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='shipments'").fetchone():
+        if db.execute("SELECT 1 FROM shipments WHERE busy=1 LIMIT 1").fetchone():
+            return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_deliveries'").fetchone():
+        if db.execute("SELECT 1 FROM fix_deliveries WHERE state='creating' LIMIT 1").fetchone():
+            return True
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_integrations'").fetchone():
         if db.execute("SELECT 1 FROM fix_integrations WHERE state='running' LIMIT 1").fetchone():
             return True

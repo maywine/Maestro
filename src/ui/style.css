@@ -617,3 +617,22 @@ form input.mono,form select.mono { font-size:13px; }
 .check-history details { margin-left:12px; }
 .check-selection { padding:12px 0; border-block:1px solid var(--line); margin:12px 0; }
 .check-selection .tool-buttons { margin:12px 0 0; }
+
+.batches .delivery-choice { margin-left:26px; }
+.delivery { margin-top:12px; border-top:1px solid var(--line); padding:12px 0 4px; }
+.delivery strong { display:flex; align-items:center; gap:6px; }
+.delivery strong[data-check="failed"],.delivery strong[data-check="interrupted"] { color:var(--warn); }
+.delivery code { display:block; font-size:13px; overflow-wrap:anywhere; }
+.delivery .tool-buttons { margin:12px 0 4px; }
+.delivery-confirm ul { margin:7px 0; padding-left:22px; }
+.delivery>strong+.btn,.delivery>p+.btn { margin-top:10px; }
+
+.dialog.wide:has(.operations) { width:min(760px,calc(100vw - 32px)); }
+.operations h3 { margin:18px 0 8px; font-size:15px; }
+.operations .btn,.ship-plan .btn,.ship-row .btn { max-width:100%; }
+.ship-row,.ship-remote,.decision-example { padding:12px; margin-block:10px; background:var(--soft); border:1px solid var(--line); border-radius:9px; overflow-wrap:anywhere; }
+.ship-row p { margin:6px 0; font-size:14px; }
+.ship-row small { overflow-wrap:anywhere; }
+.ship-row .batch-nav { margin:0; flex-wrap:wrap; }
+.ship-row .tool-buttons,.ship-plan .tool-buttons { margin:10px 0 0; }
+.operations .batch-nav { flex-wrap:wrap; gap:8px; }

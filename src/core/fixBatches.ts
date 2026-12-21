@@ -1,4 +1,4 @@
-import type { FixInput, FixSummary } from './types.ts';
+import type { FixInput, FixSummary, Worktree } from './types.ts';
 
 export interface FixBatchBase {
   branch: string;
@@ -12,10 +12,12 @@ export interface FixBatchPlan extends Pick<FixInput,'command' | 'agent' | 'limit
   base: FixBatchBase;
   parallel: number;
   autoCheck?: boolean;
+  autoDeliver?: boolean;
   items: BatchIssue[];
 }
 
 export interface FixBatch {
+  deliveryState?: DeliveryInfo['state'];
   checkState?: IntegrationCheck['state'];
   checkSize?: number;
   id: string;
@@ -38,7 +40,16 @@ export interface BatchItem extends FixSummary {
   reason?: string;
 }
 
+export interface DeliveryInfo {
+  state: 'waiting' | 'creating' | 'ready' | 'failed' | 'interrupted' | 'cleaned' | 'skipped';
+  session?: string;
+  tree?: Omit<Worktree,'projectId'>;
+  created?: number;
+  detail?: string;
+}
+
 export interface IntegrationCheck {
+  delivery?: DeliveryInfo;
   id: string;
   automatic: boolean;
   sources: string[];
@@ -95,4 +106,20 @@ export function summarizeBatch(items: BatchItem[]) {
     overlaps:[...files].filter(([,owners])=>owners.length>1),
     omitted:passed.reduce((sum,item)=>sum+(item.omitted ?? 0),0),
   };
+}
+
+export function deliverySummary(report: FixBatchReport, check: IntegrationCheck) {
+  const tree = check.delivery?.tree;
+  const issues = report.items.filter(item=>check.sources.includes(item.id));
+  if (check.state!=='passed' || !check.fingerprint || !check.ended || check.delivery?.state!=='ready' ||
+    !tree || !issues.length || issues.length!==check.sources.length) throw new Error('交付记录不完整，请刷新批次。');
+  const scope = issues.length===report.total ? '全批' : '部分';
+  return [
+    report.name+' · '+scope+'集成验收通过（'+issues.length+'/'+report.total+' 项）',
+    '验收时间 '+new Date(check.ended).toLocaleString(),
+    '基准提交 '+report.base.head,
+    '本地分支 '+tree.branch+'（改动尚未提交）',
+    '内容指纹 '+check.fingerprint,
+    ...issues.map(item=>'- '+item.issue),
+  ].join('\n');
 }

@@ -83,8 +83,38 @@ def read_build(value):
                 duration=data.get("duration"), revisions=revisions(data))
 
 
+def monitor(payload):
+    controller, auth = settings()
+    url = payload["job"].rstrip("/") + "/"
+    build_url(controller, url + "1/")
+    if payload.get("checkOnly"):
+        return {}
+    sha = payload["commit"]
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise ValueError("缺少待核对提交。")
+    trigger = payload["trigger"]
+    request = Request(url + ("buildWithParameters" if trigger else "api/json?" + urlencode(dict(
+        tree="builds[number,building,result,actions[lastBuiltRevision[SHA1],parameters[name,value]]]{0,30}"))),
+        data=urlencode(dict(GIT_COMMIT=sha)).encode() if trigger else None)
+    if auth:
+        request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
+    with build_opener(ProxyHandler({}), LocalController()).open(request, timeout=15) as response:
+        if trigger:
+            if response.status not in (200,201,202):
+                raise ValueError("构建触发未确认。")
+            return {}
+        data = json.loads(response.read(2 * 1024 * 1024))
+    for item in data["builds"]:
+        if revisions(item) == [sha]:
+            build = read_build(url + str(item["number"]))
+            if build["revisions"] == [sha]:
+                return build
+    return dict(state="QUEUED", url=url)
+
+
 try:
-    print(json.dumps(read_build(json.load(sys.stdin)["url"])))
+    payload = json.load(sys.stdin)
+    print(json.dumps(monitor(payload) if "job" in payload else read_build(payload["url"])))
 except HTTPError as error:
     sys.exit("Jenkins 拒绝访问，请检查登录配置和权限。" if error.code in (401, 403) else "读取 Jenkins 构建失败，HTTP " + str(error.code))
 except (URLError, OSError):

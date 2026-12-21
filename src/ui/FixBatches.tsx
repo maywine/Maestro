@@ -5,6 +5,7 @@ import type { BatchAction, BatchIssue, FixBatch, FixBatchBase, FixBatchPlan, Fix
 import type { ProjectAction } from '../core/projectTools.ts';
 import type { Agent, Project } from '../core/types.ts';
 import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
+import { deliveryStates } from './Delivery.tsx';
 import { CheckStatus, IntegrationChecks } from './IntegrationChecks.tsx';
 import { phases } from './fixStatus.ts';
 
@@ -98,11 +99,17 @@ function BatchEditor({projectId,actions,cancel,started}: {
         <label>允许修改的路径<textarea maxLength={2000} className="mono" name="scope" value={item.scope} onChange={e=>update(item,'scope',e.target.value)}/></label>
       </details>)}
       <label className="lesson-option">
-        <input type="checkbox" checked={!!plan.autoCheck} onChange={e=>setPlan({...plan,autoCheck:e.target.checked})}/>
+        <input type="checkbox" checked={!!plan.autoCheck} onChange={e=>setPlan({...plan,autoCheck:e.target.checked,autoDeliver:false})}/>
         <span>全部修复通过后自动集成验收
           <small>在临时副本中组合全部改动，额外运行一次上面的命令。遇到冲突或内容变化时停止。不会合入分支。</small>
         </span>
       </label>
+      {plan.autoCheck && <label className="lesson-option delivery-choice">
+        <input type="checkbox" checked={!!plan.autoDeliver} onChange={e=>setPlan({...plan,autoDeliver:e.target.checked})}/>
+        <span>集成验收通过后自动创建交付工作树
+          <small>从批次基准创建独立分支和交付会话，保留通过验收的全部改动。不会启动 Agent 或自动提交。</small>
+        </span>
+      </label>}
       <p className="fix-note">每轮修复后运行验收命令，最长 30 分钟。命令和输出摘要会保存在开发机上，并提供给 Agent。请核对命令和项目代码。Agent 沿用 CLI 权限，工作树没有沙箱隔离。流程不安排提交、推送或合并。</p>
     </fieldset>}
     <ErrorLine>{error}</ErrorLine>
@@ -124,7 +131,8 @@ function BatchProgress({batch,overview=false}: {batch:FixBatch;overview?:boolean
     <progress aria-label={batch.name+' 已结束任务'} value={batch.completed} max={batch.total}/>
     <small>已结束 {batch.completed} / {batch.total} · 运行中 {running} · 排队 {batch.queued} · 等待决策 {batch.blocked}
       {batch.paused && ' · 已暂停派发'}</small>
-    {overview && batch.checkState && <small className="batch-check-label"><CheckStatus state={batch.checkState} count={batch.checkSize!} total={batch.total}/></small>}
+    {overview && batch.checkState && <small className="batch-check-label"><CheckStatus state={batch.checkState} count={batch.checkSize!} total={batch.total}/>
+      {batch.deliveryState && ' · '+deliveryStates[batch.deliveryState]}</small>}
   </span>;
 }
 
@@ -159,7 +167,7 @@ function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
         <button className="btn danger" disabled={busy} onClick={()=>{setConfirm(false);change('cancel');}}>确认取消排队</button>
       </div>
     </section>}
-    <IntegrationChecks report={report} select={select}
+    <IntegrationChecks report={report} select={select} actions={{projectId,visit,refresh}}
       start={async(operation,ids,command)=>{await api.fixBatchCheck(projectId,report.id,operation,ids,command);refresh();}}
       skip={async operation=>{await api.fixBatchSkipCheck(projectId,report.id,operation);refresh();}}/>
     {(stats.overlaps.length>0 || stats.omitted>0) && <details className="batch-overlaps">

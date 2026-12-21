@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { FixBatchReport, IntegrationCheck } from '../core/fixBatches.ts';
+import { Delivery, type DeliveryActions } from './Delivery.tsx';
 import { elapsed } from './fixStatus.ts';
 import { ErrorLine, explain } from './shared.tsx';
 
@@ -14,7 +15,7 @@ export function CheckStatus({state,count,total}: {state:IntegrationCheck['state'
   </span>;
 }
 
-function Result({check,report,select}: {check:IntegrationCheck;report:FixBatchReport;select:(id:string)=>void}) {
+function Result({check,report,select,actions}: {actions:DeliveryActions;check:IntegrationCheck;report:FixBatchReport;select:(id:string)=>void}) {
   const issues = report.items.filter(item=>check.sources.includes(item.id));
   const source = issues.find(item=>item.id===check.source);
   return <div className="check-result">
@@ -33,6 +34,7 @@ function Result({check,report,select}: {check:IntegrationCheck;report:FixBatchRe
     {check.state==='interrupted' && <p>开发机服务已重启。请先确认原命令已停止，再手动发起验收。</p>}
     {check.state==='skipped' && <p>已取消自动验收或有任务未通过就已结束。</p>}
     {check.detail && <p className="fix-note">{check.detail}</p>}
+    <Delivery check={check} report={report} actions={actions}/>
     {check.output && <details><summary>命令输出摘要</summary><pre>{check.output}</pre></details>}
     <details><summary>核对 {issues.length} 项修复和验收命令</summary>
       {issues.map(item=><button className="btn subtle small" key={item.id} onClick={()=>select(item.id)}>{item.issue}</button>)}
@@ -42,7 +44,8 @@ function Result({check,report,select}: {check:IntegrationCheck;report:FixBatchRe
   </div>;
 }
 
-export function IntegrationChecks({report,select,start,skip}: {
+export function IntegrationChecks({report,select,start,skip,actions}: {
+  actions:DeliveryActions;
   report:FixBatchReport; select:(id:string)=>void;
   start:(operation:string,ids:string[],command:string)=>Promise<unknown>; skip:(operation:string)=>Promise<unknown>;
 }) {
@@ -55,7 +58,7 @@ export function IntegrationChecks({report,select,start,skip}: {
   const waiting=checks.find(check=>check.state==='waiting');
   const [latest,...previous]=checks.filter(check=>check.state!=='waiting');
   const passed=report.items.filter(item=>item.phase==='passed');
-  const running=latest?.state==='running';
+  const running=latest?.state==='running' || checks.some(item=>item.delivery?.state==='creating');
   const ready=report.completed+report.blocked===report.total && passed.length>=2 && !(waiting && passed.length===report.total);
   const selecting=chosen && !running && ready;
   function setSelection(ids?:string[]) {
@@ -75,7 +78,7 @@ export function IntegrationChecks({report,select,start,skip}: {
         onClick={()=>setSelection(passed.map(item=>item.id))}>选择修复验收</button>}
     </div>
     {waiting && <div className="integration-wait">
-      <span>已安排全批自动验收。所有修复通过后，开发机会再运行一次批次命令。</span>
+      <span>已安排全批自动验收。所有修复通过后，开发机会再运行一次批次命令。{waiting.delivery?.state==='waiting' && '通过后将自动创建交付工作树。'}</span>
       <button className="btn small" disabled={busy} onClick={()=>act(()=>skip(waiting.id))}>取消自动验收</button>
     </div>}
     {!waiting && !latest && !chosen && <p className="fix-note">{ready?'在临时副本中组合已通过的修复并运行批次命令。':'结束排队和运行后，可选择至少两项已通过的修复一起验收。'}</p>}
@@ -95,12 +98,12 @@ export function IntegrationChecks({report,select,start,skip}: {
       </div>
     </div>}
     <ErrorLine>{error}</ErrorLine>
-    {!selecting && latest && <Result key={latest.id} check={latest} report={report} select={select}/>}
+    {!selecting && latest && <Result actions={actions} key={latest.id} check={latest} report={report} select={select}/>}
     {!selecting && previous.length>0 && <details className="check-history">
       <summary>以往的验收记录（{previous.length}）</summary>
       {previous.map(check=><details key={check.id}>
         <summary><CheckStatus state={check.state} count={check.sources.length} total={report.total}/> · {new Date(check.started).toLocaleString()}</summary>
-        <Result check={check} report={report} select={select}/>
+        <Result actions={actions} check={check} report={report} select={select}/>
       </details>)}
     </details>}
   </section>;
