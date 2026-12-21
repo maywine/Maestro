@@ -292,6 +292,9 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				}
 			}
 			if f.Batch != "" {
+				if err := integrationIdle(tx, f.Batch); err != nil {
+					return err
+				}
 				free, _, err := batchSlots(tx, f.Batch)
 				if err != nil {
 					return err
@@ -315,12 +318,17 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 	})
 	if err == nil && launch {
 		go sv.driveFix(run)
+	} else if err == nil && run.Batch != "" && run.Phase == "closed" {
+		sv.triggerIntegration(run.Batch)
 	}
 	return p.ID, err
 }
 
 func (sv *server) recoverFixes() error {
 	return sv.j.transact(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE fix_integrations SET state='interrupted',ended=? WHERE state IN ('running','waiting')", time.Now().UnixMilli()); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE fix_batches SET paused=1,revision=revision+1 WHERE id IN (
  SELECT m.batch FROM fix_batch_members m JOIN fix_runs f ON f.id=m.run WHERE f.phase='queued')`); err != nil {
 			return err

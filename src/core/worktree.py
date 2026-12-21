@@ -1,4 +1,6 @@
+import contextlib
 import fcntl
+import filecmp
 import hashlib
 import json
 import os
@@ -66,12 +68,13 @@ def check_project_commands(root):
                     raise ValueError("工作树中仍有项目命令正在运行。")
 
 
-def fingerprint(root, target, scope, paths=None):
+def fingerprint(root, target, scope, paths=None, capture=None, required=()):
     changes = set(git(root, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
     staged = set(git(root, "diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
     if not staged.issubset(changes):
         raise ValueError("暂存区包含工作树中未体现的改动，请人工核对。")
     changes.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"))
+    changes.update(os.fsencode(name) for name in required)
     changes.discard(b"")
     if not changes:
         raise ValueError("没有可验收的代码变更。请检查修复结果。")
@@ -82,6 +85,9 @@ def fingerprint(root, target, scope, paths=None):
         path = root / os.fsdecode(name)
         if not any(path == item or item in path.parents for item in allowed):
             raise ValueError("变更超出授权路径，请核对 " + os.fsdecode(name))
+        if capture is not None:
+            if path.is_symlink() or path.parent.resolve() != path.parent or any(part.lower() == ".git" for part in path.relative_to(root).parts):
+                raise ValueError("请手动核对含符号链接或特殊目录的变更。")
         if paths is not None:
             paths.append(os.fsdecode(name))
         digest.update(name + b"\0")
@@ -90,11 +96,20 @@ def fingerprint(root, target, scope, paths=None):
         elif not path.exists():
             digest.update(b"deleted")
         elif path.is_file():
-            digest.update(str(path.stat().st_mode).encode() + b"\0")
+            mode = path.stat().st_mode
+            digest.update(str(mode).encode() + b"\0")
             content = hashlib.sha256()
-            with path.open("rb") as stream:
+            with contextlib.ExitStack() as stack:
+                stream = stack.enter_context(path.open("rb"))
+                if capture is not None:
+                    copy = scratch_path(capture, os.fsdecode(name))
+                    output = stack.enter_context(copy.open("xb"))
                 for chunk in iter(lambda: stream.read(65536), b""):
                     content.update(chunk)
+                    if capture is not None:
+                        output.write(chunk)
+            if capture is not None:
+                copy.chmod(mode & 0o777)
             digest.update(content.digest())
         else:
             raise ValueError("无法核对特殊文件或子模块，请手动检查。")
@@ -272,6 +287,102 @@ def fix_inspection(request, cwd, root, branch):
         os.close(lock)
 
 
+def capture_fix(cwd, prefix, head, source, directory):
+    key = str(uuid.UUID(source["id"]))
+    root = Path.home().resolve() / ".local/share/maestro/worktrees" / key
+    target = root / prefix
+    status = inspect(cwd, root, "refs/heads/maestro/" + key, "", identity_only=True)
+    if status["missing"] or status["head"] != head or target.resolve() != target or not target.is_dir():
+        raise ValueError("修复工作树已移除或基准已改变。")
+    paths = []
+    directory.mkdir()
+    if fingerprint(root, target, source["scope"], paths, capture=directory) != source["fingerprint"]:
+        raise ValueError("修复内容与通过验收时不一致。")
+    return paths
+
+
+def combine_file(target, original, versions):
+    if target.exists() and not target.is_file():
+        return False
+    if not all(path.exists() for path in versions):
+        if any(path.exists() for path in versions) or not target.is_file():
+            return False
+        target.unlink()
+        return True
+    if target.exists():
+        shutil.copyfile(target, original)
+        mode = target.stat().st_mode & 0o777
+    else:
+        mode = None
+    current = versions[0]
+    result_mode = current.stat().st_mode & 0o777
+    shutil.copyfile(current, target)
+    for incoming in versions[1:]:
+        incoming_mode = incoming.stat().st_mode & 0o777
+        if result_mode == mode:
+            result_mode = incoming_mode
+        elif incoming_mode not in (mode, result_mode):
+            return False
+        if filecmp.cmp(target, incoming, shallow=False):
+            continue
+        if mode is None:
+            return False
+        result = git(target.parent, "merge-file", "--", str(target), str(original), str(incoming), check=False)
+        if result.returncode:
+            return False
+    target.chmod(result_mode)
+    return True
+
+
+def integration_check(request, cwd, directory, lock):
+    head = request["tree"]["head"]
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    versions = {}
+    for source in request["snapshots"]:
+        capture = directory / str(uuid.UUID(source["id"]))
+        try:
+            paths = capture_fix(cwd, prefix, head, source, capture)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            return dict(state="stale", source=source["id"], detail=str(error))
+        for path in paths:
+            versions.setdefault(path, []).append(capture / path)
+    scratch = directory / "checkout"
+    repo = value(cwd, "rev-parse", "--show-toplevel")
+    git(cwd, "clone", "-q", "--local", "--shared", "--no-checkout", "--", repo, str(scratch))
+    git(scratch, "checkout", "-q", "--detach", head)
+    target = scratch / prefix
+    if not target.is_dir() or target.resolve() != target:
+        raise ValueError("基准版本缺少项目目录，或目录包含符号链接。")
+    conflicts = []
+    for name, candidates in versions.items():
+        try:
+            path = scratch_path(scratch, name)
+            if not combine_file(path, directory / "original", candidates):
+                conflicts.append(name)
+        except (ValueError, FileExistsError, NotADirectoryError, IsADirectoryError):
+            conflicts.append(name)
+    if conflicts:
+        return dict(state="conflict", conflicts=conflicts[:50], count=len(conflicts))
+    before = fingerprint(scratch, scratch, ".", required=versions)
+    code, output = run_acceptance(target, request["message"]["text"], lock)
+    if value(scratch, "rev-parse", "HEAD") != head or fingerprint(scratch, scratch, ".", required=versions) != before:
+        return dict(state="invalid", detail="验收期间集成内容发生变化，请检查命令。", exitCode=code, output=output)
+    return dict(state="passed" if code == 0 else "failed", exitCode=code, output=output,
+                count=len(versions), fingerprint=before)
+
+
+def check_batch(request, cwd):
+    state = Path.home() / ".local/state/maestro/integrations"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (state / str(uuid.UUID(request["id"]))).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("此前的集成验收仍在运行，请稍后重新核对。")
+        with tempfile.TemporaryDirectory(prefix="maestro-check-") as directory:
+            return integration_check(request, cwd, Path(directory).resolve(), lock.fileno())
+
+
 def recent_fixes(cwd):
     if not value(cwd, "rev-parse", "--verify", "HEAD"):
         git(cwd, "rev-parse", "--git-dir")
@@ -290,6 +401,9 @@ def recent_fixes(cwd):
 
 def main():
     request = json.load(sys.stdin)
+    if request["mode"] == "fixBatchCheck":
+        print(json.dumps(check_batch(request, Path.cwd().resolve())))
+        return
     if request["mode"] == "fixBatchBase":
         cwd = Path.cwd()
         print(json.dumps(dict(head=value(cwd, "rev-parse", "--verify", "HEAD"),

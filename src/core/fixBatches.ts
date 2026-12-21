@@ -11,10 +11,13 @@ export interface FixBatchPlan extends Pick<FixInput,'command' | 'agent' | 'limit
   name: string;
   base: FixBatchBase;
   parallel: number;
+  autoCheck?: boolean;
   items: BatchIssue[];
 }
 
 export interface FixBatch {
+  checkState?: IntegrationCheck['state'];
+  checkSize?: number;
   id: string;
   name: string;
   started: number;
@@ -35,7 +38,25 @@ export interface BatchItem extends FixSummary {
   reason?: string;
 }
 
+export interface IntegrationCheck {
+  id: string;
+  automatic: boolean;
+  sources: string[];
+  started: number;
+  ended?: number;
+  state: 'waiting' | 'running' | 'passed' | 'failed' | 'conflict' | 'stale' | 'invalid' | 'interrupted' | 'skipped';
+  detail?: string;
+  source?: string;
+  conflicts?: string[];
+  count?: number;
+  exitCode?: number;
+  output?: string;
+  fingerprint?: string;
+}
+
 export interface FixBatchReport extends FixBatch {
+  checkCommand?: string;
+  checks?: IntegrationCheck[];
   base: FixBatchBase;
   items: BatchItem[];
 }

@@ -186,10 +186,14 @@ func switchLocalService(dir string) error {
 	}
 	defer db.Close()
 	activity := `SELECT EXISTS(SELECT 1 FROM sessions WHERE COALESCE(json_extract(CAST(meta AS TEXT),'$.state'),'unknown')!='idle') OR EXISTS(SELECT 1 FROM queued_messages)`
-	var hasFixes, hasBatches bool
+	var hasFixes, hasBatches, hasChecks bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_runs'),
- EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_batches')`).Scan(&hasFixes, &hasBatches); err != nil {
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_batches'),
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_integrations')`).Scan(&hasFixes, &hasBatches, &hasChecks); err != nil {
 		return err
+	}
+	if hasChecks {
+		activity += " OR EXISTS(SELECT 1 FROM fix_integrations WHERE state='running')"
 	}
 	if hasFixes {
 		activity += " OR EXISTS(SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')"

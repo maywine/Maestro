@@ -65,6 +65,7 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
+  if (job.mode === 'fixBatchCheck') return inspectWorktree(job.project,job,31 * 60 * 1000);
   if (job.mode === 'fixInspect') {
     const expected = job.tree?.gitlab;
     if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);

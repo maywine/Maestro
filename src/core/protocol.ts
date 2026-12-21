@@ -32,13 +32,14 @@ export interface GoalCheckpoint {
 }
 
 export interface Job {
+  snapshots?: {id:string;scope:string;fingerprint:string}[];
   goalAction?: 'status' | 'pause' | 'resume' | 'clear' | 'edit' | 'start';
   goalNeedsResume?: boolean;
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   measureUsage?: boolean;
-  mode: 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -265,6 +266,9 @@ export interface RpcResults {
   fixBatchBase: FixBatchBase;
   fixBatches: FixBatch[];
   fixBatchStart: string;
+  fixBatchAutoStart: string;
+  fixBatchCheck: string;
+  fixBatchSkipCheck: boolean;
   fixBatchReport: FixBatchReport;
   fixBatchChange: boolean;
   causeHistory: CauseHistory;

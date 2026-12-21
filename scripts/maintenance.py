@@ -61,6 +61,9 @@ def activity(db):
 def busy(db):
     if activity(db):
         return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_integrations'").fetchone():
+        if db.execute("SELECT 1 FROM fix_integrations WHERE state='running' LIMIT 1").fetchone():
+            return True
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_runs'").fetchone():
         query = "SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')"
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_batches'").fetchone():

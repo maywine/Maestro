@@ -74,7 +74,12 @@ function finish(stopped = false) {
   }
   if (text.startsWith('调查并修复缺陷')) {
     const content = text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
-    writeFileSync(join(cwd, 'demo.txt'), content);
+    if (text.includes('集成样例首行') || text.includes('集成样例末行')) {
+      const first=text.includes('集成样例首行');
+      const base=readFileSync(join(cwd,'demo.txt'),'utf8');
+      writeFileSync(join(cwd,'demo.txt'),first ? base.replace('first-line','changed-first') : base.replace('last-line','changed-last'));
+      writeFileSync(join(cwd,first?'first.txt':'last.txt'),first?'one':'two');
+    } else writeFileSync(join(cwd, 'demo.txt'), content);
     body = text.includes('根因提取示例') ? '根因：缺少次键\n预防：增加稳定排序测试\n关键词：分页,排序\nMAESTRO_READY' : '已复现并修改 demo.txt\nMAESTRO_READY';
   }
   if (text.startsWith('独立审阅缺陷修复')) {

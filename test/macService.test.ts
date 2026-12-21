@@ -60,7 +60,13 @@ test('Mac 本机升级等待会话和队列空闲，退出桌面后保留服务�
     COMMIT;`);
   await delay(2300);
   assert.equal((await updated.status()).phase, 'waiting');
-  db.exec('UPDATE fix_batches SET paused=1');
+  db.exec(`BEGIN;
+    INSERT INTO fix_integrations(id,batch,state,automatic,sources,started) VALUES('check','batch','running',0,'[]',1);
+    UPDATE fix_batches SET paused=1;
+    COMMIT;`);
+  await delay(2300);
+  assert.equal((await updated.status()).phase, 'waiting');
+  db.exec("UPDATE fix_integrations SET state='passed'");
   await until(async () => (await updated.status()).phase === 'done');
   const second = updated.connect();
   t.after(() => second.close());

@@ -603,3 +603,17 @@ form input.mono,form select.mono { font-size:13px; }
 .batch-task .fix-item { flex:1 1 280px; border:0; min-width:0; }
 .batch-task>.btn { margin:0 4px 8px; }
 .batch-task .batch-reason { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+
+.integration { margin:14px 0; padding:14px; background:var(--soft); border:1px solid var(--line); border-radius:10px; font-size:14px; }
+.integration .batch-nav,.integration-wait { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px; }
+.integration-wait span { flex:1 1 230px; }
+.batch-entry .batch-check-label { grid-column:1/-1; }
+.check-status[data-check="passed"] { color:var(--good); }
+.check-status[data-check="running"] { color:var(--accent); }
+.check-status:is([data-check="failed"],[data-check="invalid"],[data-check="interrupted"],[data-check="conflict"],[data-check="stale"]) { color:var(--warn); }
+.check-result p,.integration details { margin-top:7px; }
+.check-result .btn { display:flex; width:fit-content; max-width:100%; text-align:left; overflow-wrap:anywhere; }
+.check-result summary,.check-history { font-size:13px; }
+.check-history details { margin-left:12px; }
+.check-selection { padding:12px 0; border-block:1px solid var(--line); margin:12px 0; }
+.check-selection .tool-buttons { margin:12px 0 0; }

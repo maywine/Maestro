@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('maestro', {
   fixBatches: call('fixBatches'),
   fixBatchReport: call('fixBatchReport'),
   fixBatchChange: call('fixBatchChange'),
+  fixBatchCheck: call('fixBatchCheck'),
+  fixBatchSkipCheck: call('fixBatchSkipCheck'),
   fixStart: call('fixStart'),
   fixList: call('fixList'),
   fixReport: call('fixReport'),

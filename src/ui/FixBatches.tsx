@@ -5,6 +5,7 @@ import type { BatchAction, BatchIssue, FixBatch, FixBatchBase, FixBatchPlan, Fix
 import type { ProjectAction } from '../core/projectTools.ts';
 import type { Agent, Project } from '../core/types.ts';
 import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
+import { CheckStatus, IntegrationChecks } from './IntegrationChecks.tsx';
 import { phases } from './fixStatus.ts';
 
 function BatchBase({base}: {base: FixBatchBase}) {
@@ -96,6 +97,12 @@ function BatchEditor({projectId,actions,cancel,started}: {
         <label>验收条件<textarea maxLength={8000} value={item.acceptance} onChange={e=>update(item,'acceptance',e.target.value)}/></label>
         <label>允许修改的路径<textarea maxLength={2000} className="mono" name="scope" value={item.scope} onChange={e=>update(item,'scope',e.target.value)}/></label>
       </details>)}
+      <label className="lesson-option">
+        <input type="checkbox" checked={!!plan.autoCheck} onChange={e=>setPlan({...plan,autoCheck:e.target.checked})}/>
+        <span>全部修复通过后自动集成验收
+          <small>在临时副本中组合全部改动，额外运行一次上面的命令。遇到冲突或内容变化时停止。不会合入分支。</small>
+        </span>
+      </label>
       <p className="fix-note">每轮修复后运行验收命令，最长 30 分钟。命令和输出摘要会保存在开发机上，并提供给 Agent。请核对命令和项目代码。Agent 沿用 CLI 权限，工作树没有沙箱隔离。流程不安排提交、推送或合并。</p>
     </fieldset>}
     <ErrorLine>{error}</ErrorLine>
@@ -111,16 +118,18 @@ function BatchEditor({projectId,actions,cancel,started}: {
   </form>;
 }
 
-function BatchProgress({batch}: {batch:FixBatch}) {
+function BatchProgress({batch,overview=false}: {batch:FixBatch;overview?:boolean}) {
   const running=batch.total-batch.queued-batch.completed-batch.blocked;
   return <span className="batch-progress">
     <progress aria-label={batch.name+' 已结束任务'} value={batch.completed} max={batch.total}/>
     <small>已结束 {batch.completed} / {batch.total} · 运行中 {running} · 排队 {batch.queued} · 等待决策 {batch.blocked}
       {batch.paused && ' · 已暂停派发'}</small>
+    {overview && batch.checkState && <small className="batch-check-label"><CheckStatus state={batch.checkState} count={batch.checkSize!} total={batch.total}/></small>}
   </span>;
 }
 
-function BatchDetails({report,change,busy,select,visit}: {
+function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
+  projectId:string; refresh:()=>void;
   report:FixBatchReport; change:(key:BatchAction)=>void; busy:boolean; select:(id:string)=>void; visit:(id:string)=>void;
 }) {
   const [confirm,setConfirm] = useState(false);
@@ -135,7 +144,7 @@ function BatchDetails({report,change,busy,select,visit}: {
       <div>验收通过<strong>{stats.passed} / {report.total}</strong></div>
       <div>零介入通过<strong>{stats.autonomous}</strong></div>
       <div>人工介入次数<strong>{stats.interventions}</strong></div>
-      <div>待处理<strong>{stats.attention.length}</strong></div>
+      <div>待处理任务<strong>{stats.attention.length}</strong></div>
     </div>
     <p className="fix-note">本批次最多同时运行 {report.parallel} 项。等待审批或回答的任务占用并发名额。等待决策的任务会让出名额。</p>
     {report.queued>0 && <div className="tool-buttons">
@@ -150,6 +159,9 @@ function BatchDetails({report,change,busy,select,visit}: {
         <button className="btn danger" disabled={busy} onClick={()=>{setConfirm(false);change('cancel');}}>确认取消排队</button>
       </div>
     </section>}
+    <IntegrationChecks report={report} select={select}
+      start={async(operation,ids,command)=>{await api.fixBatchCheck(projectId,report.id,operation,ids,command);refresh();}}
+      skip={async operation=>{await api.fixBatchSkipCheck(projectId,report.id,operation);refresh();}}/>
     {(stats.overlaps.length>0 || stats.omitted>0) && <details className="batch-overlaps">
       <summary>通过验收的修复中有 {stats.overlaps.length} 个文件被多项任务修改</summary>
       <p>以下路径相对仓库根目录。请在合并前核对改动，分别通过验收的结果仍需一起测试。</p>
@@ -233,7 +245,7 @@ export function FixBatches({project,id,show,back,select,visit,close,settings}: {
           <button className="btn small" disabled={busy} onClick={()=>reload(n=>n+1)}><RefreshCw aria-hidden="true"/>刷新</button>
         </div>
         <ErrorLine>{error || loadError}</ErrorLine>
-        {id ? selected ? <BatchDetails key={selected.id} report={selected} busy={busy} select={select} visit={remote=>act(()=>visit(remote))}
+        {id ? selected ? <BatchDetails key={selected.id} projectId={project.id} refresh={()=>reload(n=>n+1)} report={selected} busy={busy} select={select} visit={remote=>act(()=>visit(remote))}
           change={key=>act(()=>api.fixBatchChange(project.id,id,selected.revision,key))}/> :
           !loadError && <p role="status">正在读取批次…</p> : batches ? <>
           <div className="tool-buttons">
@@ -243,7 +255,7 @@ export function FixBatches({project,id,show,back,select,visit,close,settings}: {
           <p className="fix-note">{batches.length?'显示最近 30 个批次和更早的未结束批次。':'粘贴一组独立缺陷，核对每项验收条件。开发机会按顺序派发修复，并汇总待处理事项。'}</p>
           {batches.map(batch=><button key={batch.id} className="history-item batch-entry" onClick={()=>navigate(batch.id)}>
             <strong>{batch.name}</strong><small>{new Date(batch.started).toLocaleString()}</small>
-            <BatchProgress batch={batch}/>
+            <BatchProgress batch={batch} overview/>
           </button>)}
         </> : !loadError && <p role="status">正在读取批次…</p>}
       </>}

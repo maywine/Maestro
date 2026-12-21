@@ -256,7 +256,14 @@ test ! -f "$HOME/fail"
     COMMIT;`);
   await delay(3200);
   assert.equal(existsSync(log), false);
-  db.exec('UPDATE fix_batches SET paused=1');
+  db.exec(`BEGIN;
+    CREATE TABLE fix_integrations(state TEXT);
+    INSERT INTO fix_integrations VALUES('running');
+    UPDATE fix_batches SET paused=1;
+    COMMIT;`);
+  await delay(3200);
+  assert.equal(existsSync(log), false);
+  db.exec("UPDATE fix_integrations SET state='failed'");
   await wait('done');
   assert.equal(
     readFileSync(log, 'utf8')

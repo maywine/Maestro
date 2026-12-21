@@ -120,7 +120,7 @@ func openJournal(dir string) (*journal, error) {
  CREATE TABLE IF NOT EXISTS steer_results(operation TEXT PRIMARY KEY,error TEXT);
  UPDATE steer_results SET error='服务重启前未收到追加回执，请核对原会话。' WHERE error IS NULL;`)
 	if err == nil {
-		_, err = db.Exec(directorySchema + fixSchema + fixBatchSchema + replaySchema + causeSchema)
+		_, err = db.Exec(directorySchema + fixSchema + fixBatchSchema + integrationSchema + replaySchema + causeSchema)
 	}
 	if err == nil {
 		_, err = db.Exec("INSERT INTO service SELECT ? WHERE NOT EXISTS (SELECT 1 FROM service)", rand.Text())

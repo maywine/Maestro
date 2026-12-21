@@ -40,7 +40,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
 	}
 	switch method {
-	case "fixBatchBase", "fixBatchStart", "fixBatches", "fixBatchReport", "fixBatchChange":
+	case "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
 		return sv.fixBatchRequest(ctx, method, p)
 	case "causeHistory", "causeAnalyze":
 		return sv.causeRequest(ctx, method, p)

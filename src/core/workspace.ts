@@ -466,7 +466,17 @@ export class Workspace extends EventEmitter {
   async fixBatchStart(projectId: string, id: string, fixBatch: FixBatchPlan, actionId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
-    return rpc.request('fixBatchStart',{project,id,fixBatch,confirmed:true},100000);
+    return rpc.request(fixBatch.autoCheck?'fixBatchAutoStart':'fixBatchStart',{project,id,fixBatch,confirmed:true},100000);
+  }
+
+  async fixBatchCheck(projectId: string, id: string, operation: string, checkIds: string[], command: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchCheck',{project,id,operation,checkIds,message:{text:command},confirmed:true});
+  }
+
+  async fixBatchSkipCheck(projectId: string, id: string, operation: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchSkipCheck',{project,id,operation,confirmed:true});
   }
 
   async fixBatches(projectId: string) {

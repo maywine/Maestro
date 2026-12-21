@@ -26,6 +26,7 @@ type message struct {
 }
 
 type params struct {
+	CheckIDs           []string         `json:"checkIds,omitempty"`
 	FixBatch           *fixBatchPlan    `json:"fixBatch,omitempty"`
 	IncludeGit         bool             `json:"includeGit,omitempty"`
 	CauseIDs           []string         `json:"causeIds,omitempty"`
@@ -57,13 +58,14 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
-	CauseSources    []string        `json:"-"`
-	MeasureUsage    bool            `json:"measureUsage,omitempty"`
-	FromQueue       bool            `json:"-"`
-	GoalAction      goalAction      `json:"goalAction,omitempty"`
-	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
-	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
-	ServiceTier     string          `json:"serviceTier,omitempty"`
+	Snapshots       []integrationSource `json:"snapshots,omitempty"`
+	CauseSources    []string            `json:"-"`
+	MeasureUsage    bool                `json:"measureUsage,omitempty"`
+	FromQueue       bool                `json:"-"`
+	GoalAction      goalAction          `json:"goalAction,omitempty"`
+	GoalNeedsResume bool                `json:"goalNeedsResume,omitempty"`
+	GoalCheckpoint  *goalCheckpoint     `json:"goalCheckpoint,omitempty"`
+	ServiceTier     string              `json:"serviceTier,omitempty"`
 	params
 	BusyDirectories []string     `json:"busyDirectories,omitempty"`
 	Effort          string       `json:"effort,omitempty"`
@@ -131,7 +133,7 @@ func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	timeout := 90 * time.Second
-	if j.Mode == "fixInspect" && runsCheck(j.Key) {
+	if j.Mode == "fixBatchCheck" || j.Mode == "fixInspect" && runsCheck(j.Key) {
 		timeout = 32 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

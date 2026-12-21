@@ -3173,3 +3173,159 @@ test('批量修复重启后保留队列，显式恢复派发才会执行剩余�
   assert.deepEqual(done.items.map(item=>item.phase),['blocked','passed']);
   assert.equal(readFileSync(counter,'utf8'),'ran\nran\n');
 });
+
+async function integrationProject(t:TestContext,command:string) {
+  const batch=await batchProject(t,command);
+  const {h,plan}=batch;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  const original='first-line\nmiddle\nlast-line\n';
+  writeFileSync(join(h.project.cwd,'demo.txt'),original);
+  git('add','demo.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','fixture');
+  plan.base=await h.w.fixBatchBase(h.id);
+  plan.parallel=2;
+  plan.items.pop();
+  for(const [i,item] of plan.items.entries()){
+    item.acceptance=i===0?'集成样例首行':'集成样例末行';
+    item.scope='demo.txt\n'+(i===0?'first.txt':'last.txt');
+  }
+  return {...batch,git,original};
+}
+
+test('集成验收在全批通过后离线合并同一文件和新文件，原始工作树和分支不变',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then grep changed-first demo.txt && grep changed-last demo.txt && cat first.txt last.txt || exit 31; echo combined >> "$HOME/check-log"; fi';
+  const {h,id,action,plan,original,git,report}=await integrationProject(t,command);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const auto={...plan,autoCheck:true};
+  await assert.rejects(client.request('fixBatchStart',{project:h.project,id,fixBatch:auto,confirmed:true}),/授权/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  const waiting=await report();
+  assert.equal(waiting.checks?.[0].state,'waiting');
+  assert.equal(waiting.checkCommand,command);
+  await h.detach();
+  const done=await until(async()=>{
+    const data=await client.request('fixBatchReport',{project:h.project,id});
+    return !!data.checks?.[0].ended && data;
+  }).finally(()=>h.attach());
+  const result=done.checks![0];
+  assert.equal(result.state,'passed',JSON.stringify(result));
+  assert.deepEqual(result.sources,done.items.map(item=>item.id));
+  assert.equal(result.automatic,true);
+  assert.equal(result.count,3);
+  assert.equal(done.checkState,'passed');
+  assert.equal(done.checkSize,2);
+  assert.equal(result.exitCode,0);
+  assert.equal(result.fingerprint?.length,64);
+  assert.match(result.output!,/changed-first\nchanged-last\nonetwo/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal((await report()).checks?.length,1);
+  assert.equal(readFileSync(join(h.project.cwd,'..','check-log'),'utf8'),'combined\n');
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),original);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+  for(const [i,item] of done.items.entries()){
+    const fix=await h.w.fixReport(h.id,item.id);
+    assert.equal(readFileSync(join(fix.tree!.cwd,'demo.txt'),'utf8'),i===0?original.replace('first-line','changed-first'):original.replace('last-line','changed-last'));
+    assert.equal(existsSync(join(fix.tree!.cwd,i===0?'last.txt':'first.txt')),false);
+  }
+});
+
+test('集成验收要求明确授权，按批次验证来源并去重，单项通过但组合失败会保留退出码',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then echo regression; sleep 0.5; exit 17; fi';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const items=await until(async()=>{const data=await report();return data.completed===2 && data.items;});
+  const ids=items.map(item=>item.id);
+  const client=h.connect();
+  t.after(()=>client.close());
+  assert.deepEqual((await report()).checks,[]);
+  const op=randomUUID();
+  const start=(sources=ids)=>h.w.fixBatchCheck(h.id,id,op,sources,command);
+  await assert.rejects(client.request('fixBatchCheck',{project:h.project,id,operation:op,checkIds:ids,message:{text:command}}),/授权/);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,op,ids,'false'),/命令/);
+  await assert.rejects(start([ids[0],randomUUID()]),/不属于/);
+  await assert.rejects(start([ids[0],ids[0]]),/重复/);
+  await assert.rejects(start([ids[0]]),/两项/);
+  await assert.rejects(client.request('fixBatchCheck',{project:{...h.project,cwd:h.project.cwd+'other'},id,operation:op,checkIds:ids,message:{text:command},confirmed:true}),/项目/);
+  assert.deepEqual(await Promise.all([start(),start(ids.toReversed())]),[op,op]);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command),/正在集成/);
+  const failed=await until(async()=>{const data=await report();return !!data.checks?.[0]?.ended && data;});
+  assert.equal(failed.checks!.length,1);
+  assert.equal(failed.checks![0].state,'failed',JSON.stringify(failed.checks));
+  assert.equal(failed.checks![0].exitCode,17);
+  assert.match(failed.checks![0].output!,/regression/);
+  assert.ok(failed.items.every(item=>item.phase==='passed'));
+  const first=await h.w.fixReport(h.id,ids[0]);
+  writeFileSync(join(first.tree!.cwd,'first.txt'),'changed after review');
+  const newID=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  const stale=await until(async()=>{const row=(await report()).checks?.[0];return row?.id===newID && !!row.ended && row;});
+  assert.equal(stale.state,'stale');
+  assert.equal(stale.source,ids[0]);
+  assert.equal(stale.exitCode,undefined);
+  assert.equal(await start(),op);
+  assert.equal((await report()).checks?.length,2);
+});
+
+test('集成验收发现真实冲突时不运行命令，撤销自动验收后仍可手动选择已通过的修复',async t=>{
+  const command='echo once >> "$HOME/log-check"';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  plan.items.push({issue:'TEST-3',scope:'demo.txt',acceptance:'标准修复'});
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const waiting=(await report()).checks![0];
+  await h.w.fixBatchSkipCheck(h.id,id,waiting.id);
+  await assert.rejects(h.w.fixBatchSkipCheck(h.id,id,waiting.id),/刷新/);
+  const done=await until(async()=>{const data=await report();return data.completed===3 && data;});
+  assert.equal(done.checks![0].state,'skipped');
+  const ids=[done.items[0].id,done.items[2].id];
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  const conflict=await until(async()=>{const row=(await report()).checks?.[0];return row?.id===op && !!row.ended && row;});
+  assert.equal(conflict.state,'conflict',JSON.stringify(conflict));
+  assert.deepEqual(conflict.conflicts,['demo.txt']);
+  assert.equal(conflict.exitCode,undefined);
+  const [summary]=await h.w.fixBatches(h.id);
+  assert.equal(summary.checkState,'conflict');
+  assert.equal(summary.checkSize,2);
+  assert.equal(readFileSync(join(h.project.cwd,'..','log-check'),'utf8'),'once\nonce\nonce\n');
+});
+
+test('集成验收期间改动受验内容会使结果失效，服务重启后不重放验收命令',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then echo run >> "$HOME/combined"; if [ -f "$HOME/wait" ]; then sleep 1; else echo tampered > demo.txt; fi; fi';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  const counter=join(h.project.cwd,'..','combined');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const completed=await until(async()=>{const row=await report();return !!row.checks?.[0]?.ended && row;});
+  assert.equal(completed.checkState,'invalid');
+  assert.match(completed.checks![0].detail!,/内容发生变化/);
+  const ids=completed.items.map(i=>i.id);
+  writeFileSync(join(h.project.cwd,'..','wait'),'');
+  const operation=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  await until(()=>readFileSync(counter,'utf8')==='run\nrun\n');
+  await h.stopService();
+  await h.start();
+  const recovery=await report();
+  assert.equal(recovery.checks![0].state,'interrupted');
+  assert.equal(recovery.checks![1].state,'invalid');
+  assert.equal(await h.w.fixBatchCheck(h.id,id,operation,ids,command),operation);
+  await sleep(1250);
+  assert.equal(readFileSync(counter,'utf8'),'run\nrun\n');
+  assert.equal((await report()).checks?.length,2);
+});
+
+test('集成验收只自动处理全批通过的修复，阻塞项关闭后仍能验收其余任务',async t=>{
+  const {h,id,plan,action,report}=await integrationProject(t,'true');
+  plan.items.push({issue:'TEST-3',acceptance:'缺少结论',scope:'demo.txt'});
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const current=await until(async()=>{const row=await report();return row.completed===2 && row.blocked===1 && row;});
+  assert.equal(current.checkState,'waiting');
+  const invalid=current.items.map(item=>item.id);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),invalid,'true'),/未通过/);
+  const blocked=await h.w.fixReport(h.id,invalid[2]);
+  await h.w.fixDecision(h.id,blocked.id,blocked.steps.length,'close');
+  assert.equal((await report()).checkState,'skipped');
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),invalid.slice(0,2),'true');
+  const partial=await until(async()=>{const row=await report();return row.checks?.[0].id===op && !!row.checks[0].ended && row;});
+  assert.equal(partial.checkState,'passed');
+  assert.equal(partial.checkSize,2);
+  assert.equal(partial.total,3);
+});
