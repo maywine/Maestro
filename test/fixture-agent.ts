@@ -66,6 +66,17 @@ function finish(stopped = false) {
   let body = (resumed ? '续聊' : '首轮') + '完成';
   if (text === '延迟' || text === '离线审批') body = 'B';
   if (text === 'pwd') body = cwd;
+  if (text.startsWith('调查并修复缺陷')) {
+    const content = text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
+    writeFileSync(join(cwd, 'demo.txt'), content);
+    body = '已复现并修改 demo.txt\nMAESTRO_READY';
+  }
+  if (text.startsWith('独立审阅缺陷修复')) {
+    if (text.includes('审阅改动文件')) writeFileSync(join(cwd, 'demo.txt'), 'tampered');
+    body = text.includes('要求复审') && readFileSync(join(cwd, 'demo.txt'), 'utf8') !== 'reviewed'
+      ? '请修复遗漏的分支\nMAESTRO_REWORK' : '已核对复现和修复\nMAESTRO_PASS';
+    if (text.includes('缺少结论')) body = '暂未发现问题';
+  }
   if (text.startsWith('读取测试附件\n附件（开发机路径）\n')) {
     const attachment = text.split('\n')[2];
     if (attachment.startsWith(join(cwd, '.maestro-uploads') + '/')) body = '附件大小 ' + readFileSync(attachment).length;

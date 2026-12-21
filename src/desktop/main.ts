@@ -29,7 +29,7 @@ function refreshNotifications() {
   const sessions = new Map(index.sessions.map(session => [session.id,session]));
   const pending = new Set<string>();
   for (const item of index.inbox) {
-    if (!item.anchor.startsWith('request-') && !item.anchor.startsWith('question-')) continue;
+    if (!item.anchor.startsWith('request-') && !item.anchor.startsWith('question-') && !item.anchor.startsWith('fix-')) continue;
     const session = sessions.get(item.sessionId);
     if (!session) continue;
     const key = JSON.stringify([session.id, item.anchor.startsWith('request-') ? session.turn : '', item.anchor]);

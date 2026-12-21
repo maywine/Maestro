@@ -40,6 +40,13 @@ export class SessionDirectory {
     }
   }
 
+  async refreshNow(target: string) {
+    await this.reads.get(target);
+    this.invalidate(target);
+    this.refresh();
+    await this.reads.get(target);
+  }
+
   async flushWrites() {
     const targets = this.store.db.prepare(`SELECT DISTINCT p.target FROM sessions s JOIN projects p ON p.id=s.projectId
       LEFT JOIN replicas r ON r.sessionId=s.id LEFT JOIN directory_sync d ON d.sessionId=s.id

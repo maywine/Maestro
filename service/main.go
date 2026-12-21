@@ -40,6 +40,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
 	}
 	switch method {
+	case "fixStart", "fixList", "fixReport", "fixDecision":
+		return sv.fixRequest(method, p)
 	case "routineList", "routineSave", "routineDelete", "routineRun", "routineHistory":
 		return sv.routineRequest(method, p)
 	case "treeInspect", "treeClean":
@@ -225,6 +227,9 @@ func run() error {
 		worker = "src/service/worker.ts"
 	}
 	sv := &server{j: j, worker: worker, tasks: make(map[string]*task)}
+	if err = sv.recoverFixes(); err != nil {
+		return err
+	}
 	if err = sv.recoverTasks(); err != nil {
 		return err
 	}

@@ -26,6 +26,8 @@ type message struct {
 }
 
 type params struct {
+	Fix                *fixSpec         `json:"fix,omitempty"`
+	Revision           int              `json:"revision,omitempty"`
 	Directory          []directoryEntry `json:"directory,omitempty"`
 	ExpectedNativeTurn string           `json:"expectedNativeTurn,omitempty"`
 	Routine            *routineSpec     `json:"routine,omitempty"`
@@ -96,6 +98,7 @@ type pendingSteer struct {
 	queuedKey string
 }
 type task struct {
+	finished chan struct{}
 	queueKey string
 	steers   map[string]pendingSteer
 	input    chan control
@@ -119,7 +122,11 @@ func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
 }
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	timeout := 90 * time.Second
+	if j.Mode == "fixInspect" && j.Key == "checking" {
+		timeout = 32 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := sv.workerCommand(ctx)
 	data, err := json.Marshal(j)
@@ -236,6 +243,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 	err := sv.j.transact(func(tx *sql.Tx) error {
 		s, err := mutationSession(tx, method, p)
 		if err != nil {
+			return err
+		}
+		if err := checkFixMutation(tx, s, method); err != nil {
 			return err
 		}
 		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
@@ -621,6 +631,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 	return err
 }
 func (sv *server) run(ctx context.Context, t *task, j job) {
+	defer close(t.finished)
 	p, err := sv.exchange(ctx, t, j)
 	t.cancel()
 	sv.mu.Lock()

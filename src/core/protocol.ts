@@ -16,7 +16,7 @@ import type {
   Probe,
   Question,
   QuestionHistory,
-  SyncPage, Routine, RoutineRun, TreeInspection,
+  SyncPage, FixRun, FixSummary, Routine, RoutineRun, TreeInspection,
 } from './types.ts';
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
@@ -34,7 +34,7 @@ export interface Job {
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
   tree?: { base: string; head?: string; baseHead?: string };
-  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -248,6 +248,10 @@ export interface RpcResults {
   deleteSession: boolean;
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
+  fixStart: string;
+  fixList: FixSummary[];
+  fixReport: FixRun;
+  fixDecision: string;
   routineList: Routine[];
   routineSave: boolean;
   routineDelete: boolean;

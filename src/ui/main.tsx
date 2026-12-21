@@ -1,3 +1,4 @@
+import { Fixes } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
@@ -82,6 +83,11 @@ function App() {
   const [arrangingProjects, setArrangingProjects] = useState(false);
   const projectsByHost = Map.groupBy(projects, p => p.target);
   const [modal, setModal] = useState('');
+  const [fixId,setFixId] = useState('');
+  function showFixes(id = '') {
+    setFixId(id);
+    setModal('fixes');
+  }
   const [target,setTarget] = useState('');
   const [focus, setFocus] = useState<RequestTarget>();
   const [requestNavigation, setRequestNavigation] = useState(0);
@@ -153,7 +159,10 @@ function App() {
     setModal('');
     setDeleteId(null);
     setDeleteProjectId(null);
-    select(target.projectId, target.sessionId, target.anchor);
+    if (target.anchor.startsWith('fix-')) {
+      select(target.projectId, target.sessionId);
+      showFixes(target.anchor.slice(4));
+    } else select(target.projectId, target.sessionId, target.anchor);
   };
   useEffect(() => api.onOpenRequest(target => openRequest.current(target)), []);
   function addProject() {
@@ -228,6 +237,7 @@ function App() {
         <span className="top-info">{project ? <Server size={14}/> : <HardDrive size={14}/>}<code>{project?.target || '本机'}</code></span>
         <span className="sr-only" role="status">{!sidebar && pendingCount > 0 ? '有 ' + pendingCount + ' 项待处理' : ''}</span>
         {!sidebar && pendingCount > 0 && <button className="btn small pending-inbox" onClick={() => setModal('inbox')}>待处理 {pendingCount}</button>}
+        {project && <button className="btn small" onClick={() => showFixes()}>缺陷修复</button>}
         {project && <button ref={settingsButton} className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
         {!sidebar && session && <button className="btn small" onClick={addSession}><Plus size={14}/>新建会话</button>}
       </header>
@@ -244,7 +254,7 @@ function App() {
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<div className="inbox-row" key={s.id+item.anchor}>
-        <button className="history-item" onClick={()=>{select(p.id,s.id,item.anchor);close();}}>
+        <button className="history-item" onClick={()=>openRequest.current({projectId:p.id,sessionId:s.id,anchor:item.anchor})}>
           <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>
         {item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
       </div>;})}
@@ -273,6 +283,8 @@ function App() {
     </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
       sessions={projectSessions} open={sessionCreated} close={close}/>}
+    {modal === 'fixes' && project && <Fixes key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
+      open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
     {deleteTarget && <ConfirmDelete key={deleteId} title={'从开发机删除「' + deleteTarget.title + '」？'} action="从开发机删除会话"

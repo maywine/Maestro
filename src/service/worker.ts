@@ -65,6 +65,7 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
+  if (job.mode === 'fixInspect') return inspectWorktree(job.project,job,31 * 60 * 1000);
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);

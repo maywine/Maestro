@@ -8,6 +8,7 @@ import (
 )
 
 type treeRequest struct {
+	Scope    string `json:"scope,omitempty"`
 	Base     string `json:"base"`
 	Head     string `json:"head,omitempty"`
 	BaseHead string `json:"baseHead,omitempty"`
@@ -27,7 +28,9 @@ func (sv *server) treeRequest(ctx context.Context, method string, p params) (any
 	defer sv.mu.Unlock()
 	rows, err := sv.j.Query(`SELECT DISTINCT json_extract(CAST(meta AS TEXT),'$.project.cwd') FROM sessions s
    WHERE json_extract(CAST(meta AS TEXT),'$.state')!='idle' OR EXISTS(SELECT 1 FROM queued_messages q WHERE q.id=s.id)
-   UNION SELECT cwd FROM routines WHERE minutes>0`)
+   UNION SELECT cwd FROM routines WHERE minutes>0
+   UNION SELECT json_extract(CAST(data AS TEXT),'$.tree.cwd') FROM fix_runs
+   WHERE phase NOT IN ('passed','closed') AND json_extract(CAST(data AS TEXT),'$.tree.cwd') IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}

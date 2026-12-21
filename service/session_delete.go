@@ -43,6 +43,11 @@ func (sv *server) deleteSession(p params) error {
 			if s.Project.Cwd != p.Project.Cwd || s.Agent != p.Agent {
 				return errors.New("会话所属目录或 Agent 已变化")
 			}
+			if locked, err := activeFix(tx, s); err != nil {
+				return err
+			} else if locked {
+				return errors.New("请先结束缺陷修复任务")
+			}
 			if sv.tasks[id] != nil || active(s.State) {
 				return errors.New("请先结束当前轮次，再删除开发机会话")
 			}

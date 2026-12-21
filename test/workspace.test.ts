@@ -2603,3 +2603,150 @@ test('开发机删除检查实时状态，离线副本和迟到的请求不能�
   assert.ok(h.w.store.hasSession(kept));
   assert.ok(h.w.index().deletedDrafts.includes(id));
 });
+
+async function fixProject(t: TestContext, command: string) {
+  const h = await setup(t);
+  const cwd = h.project.cwd;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(cwd, '.gitignore'), '.maestro-fixture-*\n');
+  writeFileSync(join(cwd, 'demo.txt'), 'original');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@invalid', 'commit', '-qm', 'base');
+  const action = h.w.saveAction(h.id, {id:'', name:'验收', command})[0];
+  const fix = {issue:'TEST-1', agent:'codex' as const, command, limit:2, scope:'demo.txt', acceptance:'回归测试通过'};
+  const id = randomUUID();
+  return {h, action, fix, id};
+}
+
+test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
+  const {h, action, fix, id} = await fixProject(t, 'echo checking; test "$(cat demo.txt)" != first');
+  fix.acceptance = '要求复审';
+  await Promise.all([h.w.fixStart(h.id,id,fix,action.id), h.w.fixStart(h.id,id,fix,action.id)]);
+  const client = h.connect();
+  await h.detach();
+  const run = await until(async () => {
+    const items = await client.request('fixList', {project:h.project});
+    assert.equal(items.length,1);
+    if (items[0].phase==='blocked') assert.fail(JSON.stringify(await client.request('fixReport',{project:h.project,id})));
+    if (items[0].phase!=='passed') return false;
+    assert.equal(items[0].firstPass,false);
+    assert.ok(!('command' in items[0]));
+    return client.request('fixReport',{project:h.project,id});
+  }).finally(() => {client.close(); h.attach();});
+  assert.equal(run.reworks,2);
+  assert.equal(run.interventions,0);
+  assert.deepEqual(run.steps.filter(s=>s.phase==='checking').map(s=>s.exitCode),[1,0,0]);
+  assert.equal(run.steps.filter(s=>s.phase==='reviewing').length,2);
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),'original');
+  assert.equal(readFileSync(join(run.tree!.cwd,'demo.txt'),'utf8'),'reviewed');
+  const main = await h.w.viewHostSession(h.project.target,run.main!);
+  const reviewer = await h.w.viewHostSession(h.project.target,run.reviewer!);
+  assert.equal(main.projectId,h.id);
+  assert.equal(reviewer.projectId,h.id);
+  assert.equal(h.w.store.tree(main.id)?.id,id);
+  assert.equal(h.w.store.session(reviewer.id).agent,'agy');
+});
+
+test('返修达到上限后进入待处理，人工决策仅执行一次',async t=>{
+  const {h, action, fix, id} = await fixProject(t,'test "$(cat demo.txt)" = fixed');
+  fix.limit=0;
+  await h.w.fixStart(h.id,id,fix,action.id);
+  const blocked = await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='blocked' && run;
+  });
+  assert.match(blocked.steps.at(-1)!.detail!,/上限/);
+  const main = await h.w.viewHostSession(h.project.target,blocked.main!);
+  await h.matches(main.id,() => h.w.index().inbox.some(item => item.anchor==='fix-'+id));
+  await assert.rejects(h.w.send({id:main.id,text:'其他工作'}),/缺陷修复/);
+  await h.w.fixDecision(h.id,id,blocked.steps.length,'resume','已核对，修复测试失败');
+  await assert.rejects(h.w.fixDecision(h.id,id,blocked.steps.length,'resume','重复提交'),/变化/);
+  const passed = await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='passed' && run;
+  });
+  assert.equal(passed.interventions,1);
+  assert.equal(passed.reworks,0);
+  await h.matches(main.id,() => !h.w.index().inbox.some(item => item.anchor==='fix-'+id));
+});
+
+test('独立审阅缺少结论、审阅期间改动和超出范围的变更不能通过验收',async t=>{
+  const {h, action, fix} = await fixProject(t,'true');
+  for (const [acceptance,scope,reason] of [
+    ['缺少结论','demo.txt',/结论/],
+    ['审阅改动文件','demo.txt',/变化/],
+    ['只允许修改 src','src',/授权路径/],
+  ] as const) {
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,{...fix,acceptance,scope},action.id);
+    const run=await until(async()=>{
+      const item=await h.w.fixReport(h.id,id);
+      return item.phase==='blocked' && item;
+    });
+    assert.match(run.steps.at(-1)!.detail!,reason);
+    await h.w.fixDecision(h.id,id,run.steps.length,'close');
+  }
+});
+
+test('验收期间重启服务只暂停任务，不重复执行命令', async t => {
+  const {h, action, fix, id} = await fixProject(t,'echo check >> "$HOME/checks"; sleep 1');
+  const counter=join(h.project.cwd,'..','checks');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await until(()=>existsSync(counter));
+  await h.stopService();
+  await h.start();
+  const run=await h.w.fixReport(h.id,id);
+  assert.equal(run.phase,'blocked');
+  assert.match(run.steps.at(-1)!.detail!,/重启/);
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await sleep(1300);
+  assert.equal(readFileSync(counter,'utf8'),'check\n');
+  assert.equal((await h.w.fixList(h.id))[0].phase,'blocked');
+});
+
+test('缺陷修复校验授权、暂停和命令快照，暂停后不进入审阅', async t => {
+  const {h, action, fix, id} = await fixProject(t,'sleep 1');
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,command:'false'},action.id),/变更/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,scope:'../elsewhere'},action.id),/检查/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,limit:6},action.id),/检查/);
+  const client=h.connect();
+  try {
+    await assert.rejects(client.request('fixStart',{project:h.project,id,fix}),/授权/);
+  } finally {client.close();}
+  assert.equal((await h.w.fixList(h.id)).length,0);
+  await h.w.fixStart(h.id,id,{...fix,agent:'agy'},action.id);
+  await assert.rejects(h.w.fixStart(h.id,id,fix,action.id),/编号/);
+  const current=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='checking' && run;
+  });
+  await h.w.fixDecision(h.id,id,current.steps.length,'pause');
+  const paused=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='blocked' && run;
+  });
+  assert.equal(paused.interventions,1);
+  assert.equal(paused.steps.some(s=>s.phase==='reviewing'),false);
+  assert.match(paused.steps.at(-1)!.detail!,/暂停/);
+});
+
+test('修复和审阅保留各自的审批，报告统计人工介入次数', async t => {
+  const {h,action,fix,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,{...fix,acceptance:'审批后检查回归测试'},action.id);
+  const current=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.main && run.reviewer && run;
+  });
+  for (const [remote,answer] of [[current.main!,'yes'],[current.reviewer!,'allow']] as const) {
+    const local=await h.w.viewHostSession(h.project.target,remote);
+    const request=await h.matches(local.id,s=>s.state==='waiting' && s.requests[0]);
+    await h.w.answer({id:local.id,key:request.key,answer});
+  }
+  const passed=await until(async()=>{
+    const [run]=await h.w.fixList(h.id);
+    return run.phase==='passed' && run;
+  });
+  assert.equal(passed.interventions,2);
+  assert.equal(passed.firstPass,true);
+});

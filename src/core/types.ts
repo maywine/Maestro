@@ -96,6 +96,32 @@ export interface TreeInspection {
   changes: string[];
   missing: boolean;
 }
+export interface FixInput {
+  issue: string;
+  acceptance: string;
+  scope: string;
+  agent: Agent;
+  command: string;
+  limit: number;
+}
+export type FixPhase = 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface FixRun extends FixInput {
+  id: string;
+  phase: FixPhase;
+  steps: {phase: FixPhase; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
+  interventions: number;
+  stopping: boolean;
+  reworks: number;
+  baseHead?: string;
+  tree?: Omit<Worktree,'projectId'>;
+  main?: string;
+  reviewer?: string;
+}
+export interface FixSummary extends Pick<FixRun,'id' | 'issue' | 'phase' | 'stopping' | 'interventions'> {
+  started: number;
+  ended?: number;
+  firstPass: boolean;
+}
 export interface RoutineInput {
   id: string;
   name: string;
@@ -141,6 +167,9 @@ export interface HostActivity {
   queued: number;
 }
 export interface TurnState {
+  fixId?: string;
+  fixMain?: boolean;
+  fixPhase?: FixPhase;
   contextStart?: number;
   contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];

@@ -1,4 +1,4 @@
-import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
@@ -117,15 +117,19 @@ export class Workspace extends EventEmitter {
       const preference = this.store.modelPreference(s.id);
       return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...preference,
         modelPending: !!preference, offline: this.offline.get(s.id) || '', pending, handoff:handoffs.get(s.id),
-        worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
+        worktree: this.store.tree(s.id), deletionBlock: meta.fixPhase && !['closed','passed'].includes(meta.fixPhase)
+          ? '请先结束缺陷修复任务。' : deletionBlock(meta.state,pending,meta.queue?.length)};
     });
+    const decisions = sessions.filter(s => s.fixMain && s.fixPhase === 'blocked').map(s => ({
+      sessionId:s.id, anchor:'fix-'+s.fixId, title:'缺陷修复等待决策'
+    }));
     const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
       sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
     }));
     return {
       hosts: this.store.hosts(), worktrees: this.store.worktrees(),
       reconnects: Array.from(this.retries, ([target, {retryAt}]) => ({target, retryAt})),
-      inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
+      inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),decisions,alerts),
       projects: this.store.sidebarProjects(),
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
       sessions: sessions.toSorted((a, b) => a.sidebarPosition - b.sidebarPosition),
@@ -162,6 +166,7 @@ export class Workspace extends EventEmitter {
     const {rpc,identity} = await this.remote({target:host});
     const page = await rpc.request('sync',{id:remoteId,after:0});
     if (page.missing || !page.session.project) throw new Error('服务没有返回此会话。');
+    if (page.session.fixId) await this.directory.refreshNow(host);
     const project = projectInput({...page.session.project,target:host});
     const agent = agentName(page.session.agent);
     const id = this.store.transaction(()=>{
@@ -394,6 +399,26 @@ export class Workspace extends EventEmitter {
     return reviewer;
   }
 
+  async fixStart(projectId: string, id: string, fix: FixInput, actionId: string) {
+    const project = this.store.project(projectId);
+    const action = this.projectActions(projectId).find(item => item.id === actionId);
+    if (!action || action.command !== fix.command) throw new Error('验收命令已变更，请重新选择。');
+    const {rpc} = await this.remote(project);
+    return rpc.request('fixStart', {project, id, fix, confirmed:true});
+  }
+  async fixList(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixList', {project});
+  }
+  async fixReport(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixReport', {project, id});
+  }
+  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause', answer = '') {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixDecision', {project, id, revision, key, answer, confirmed:true});
+  }
+
   async routineList(projectId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('routineList',{project});
@@ -543,7 +568,8 @@ export class Workspace extends EventEmitter {
     if (this.uploading.has(id)) throw new Error('请等待会话文件上传完成。');
     const meta: Partial<TurnState> = JSON.parse(this.store.replica(id)?.meta || '{}');
     const pending = this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id);
-    const blocked = deletionBlock(meta.state, !!pending, meta.queue?.length);
+    const blocked = meta.fixPhase && !['closed','passed'].includes(meta.fixPhase)
+      ? '请先结束缺陷修复任务。' : deletionBlock(meta.state, !!pending, meta.queue?.length);
     if (blocked) throw new Error(title ? '请先处理会话「' + title + '」。' + blocked : blocked);
   }
 

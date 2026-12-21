@@ -151,10 +151,10 @@ done`;
   return {user, home, codex: daemon ? `${codex} · 守护进程 ${daemon.version}` : codex, agy};
 }
 
-export async function inspectWorktree(project: AgentProject, request: object) {
+export async function inspectWorktree(project: AgentProject, request: object, timeout = 65000) {
   const source = await readFile(new URL('./worktree.py', import.meta.url), 'utf8');
   const result = execute(...agentCommand(project, 'exec python3 -c "$1"', [source]),
-    { timeout: 65000, maxBuffer: 4 * 1024 * 1024 });
+    { timeout, maxBuffer: 4 * 1024 * 1024 });
   result.child.stdin!.on('error', () => {});
   result.child.stdin!.end(JSON.stringify(request));
   try {

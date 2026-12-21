@@ -3,6 +3,7 @@ import type { Store } from '../core/store.ts';
 import type { UpdateProxy } from '../core/updateProxy.ts';
 
 export const workspaceMethods = [
+  'fixStart', 'fixList', 'fixReport', 'fixDecision',
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
   'pullRequest', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
