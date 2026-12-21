@@ -66,7 +66,7 @@ def check_project_commands(root):
                     raise ValueError("工作树中仍有项目命令正在运行。")
 
 
-def fingerprint(root, target, scope):
+def fingerprint(root, target, scope, paths=None):
     changes = set(git(root, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
     staged = set(git(root, "diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
     if not staged.issubset(changes):
@@ -82,6 +82,8 @@ def fingerprint(root, target, scope):
         path = root / os.fsdecode(name)
         if not any(path == item or item in path.parents for item in allowed):
             raise ValueError("变更超出授权路径，请核对 " + os.fsdecode(name))
+        if paths is not None:
+            paths.append(os.fsdecode(name))
         digest.update(name + b"\0")
         if path.is_symlink():
             digest.update(b"link" + os.fsencode(os.readlink(path)) + b"\0")
@@ -226,6 +228,10 @@ def fix_inspection(request, cwd, root, branch):
             head = origin["head"]
             if value(cwd, "cat-file", "-t", head) != "commit":
                 raise ValueError("开发机没有此 MR 的提交，请取回对应的 Git 对象后重新创建任务。")
+        elif head:
+            base = request["tree"]["base"]
+            if resolve_commit(cwd, head) != head:
+                raise ValueError("无法核对批次基准提交。")
         else:
             head = value(cwd, "rev-parse", "--verify", "HEAD")
             if not head:
@@ -248,9 +254,11 @@ def fix_inspection(request, cwd, root, branch):
             return dict(head=head, tree=dict(id=request["id"], cwd=str(target), base=base,
                                              branch=branch[len("refs/heads/"):]))
         scope = request["tree"]["scope"]
-        before = fingerprint(root, target, scope)
         if stage == "verifying":
-            return dict(fingerprint=before)
+            paths = []
+            digest = fingerprint(root, target, scope, paths)
+            return dict(fingerprint=digest, paths=paths[:200], omitted=max(0, len(paths) - 200))
+        before = fingerprint(root, target, scope)
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
@@ -282,6 +290,11 @@ def recent_fixes(cwd):
 
 def main():
     request = json.load(sys.stdin)
+    if request["mode"] == "fixBatchBase":
+        cwd = Path.cwd()
+        print(json.dumps(dict(head=value(cwd, "rev-parse", "--verify", "HEAD"),
+                              branch=value(cwd, "symbolic-ref", "-q", "HEAD"))))
+        return
     if request["mode"] == "causeCommits":
         print(json.dumps(recent_fixes(Path.cwd())))
         return

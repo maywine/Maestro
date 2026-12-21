@@ -580,3 +580,26 @@ form input.mono,form select.mono { font-size:13px; }
 .lesson-option small,.lesson-text { display:block; margin:4px 0; font-weight:400; }
 .lesson-text { white-space:pre-wrap; font-size:14px; }
 .lesson-picker .fix-note { margin-top:8px; }
+
+.dialog.wide:has(.batches) { width:min(760px,calc(100vw - 32px)); }
+.batch-nav { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+.batches h3 { font-size:16px; margin-bottom:8px; }
+.batches .fix-pair { grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); margin-bottom:12px; }
+.batches .form-actions { flex-wrap:wrap; }
+.batch-base { font-size:13px; color:var(--muted); margin-top:6px; }
+.batch-base svg { margin-right:6px; vertical-align:text-bottom; }
+.batch-issue { border-top:1px solid var(--line); padding:10px 0; font-size:14px; }
+.batch-issue summary { font-weight:550; }
+.batch-issue small { display:block; white-space:pre-wrap; margin:6px 0 0 18px; font-weight:400; }
+.batch-issue[open] small { display:none; }
+.batches .batch-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:14px 6px; }
+.batch-progress { display:block; grid-column:1 / -1; min-width:0; }
+.batch-progress progress { width:100%; display:block; height:10px; accent-color:var(--accent); margin:6px 0; }
+.batch-overlaps { margin-top:12px; font-size:14px; padding:10px 14px; border-radius:9px; background:var(--warn-bg); }
+.batch-overlaps summary { color:var(--warn); }
+.batch-overlaps p,.batch-overlaps code { display:block; margin-top:8px; }
+.batch-overlaps button { max-width:100%; text-align:left; }
+.batch-task { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
+.batch-task .fix-item { flex:1 1 280px; border:0; min-width:0; }
+.batch-task>.btn { margin:0 4px 8px; }
+.batch-task .batch-reason { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }

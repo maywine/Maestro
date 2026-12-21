@@ -7,6 +7,7 @@ import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 import { phases, terminal, elapsed, evaluations } from './fixStatus.ts';
 import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
+import { FixBatches } from './FixBatches.tsx';
 import { Replays } from './Replays.tsx';
 
 const duration = (run: FixRun) => elapsed(run.steps[0].started, terminal(run) ? run.steps.at(-1)?.ended : undefined);
@@ -153,7 +154,7 @@ function FixOverview({ runs, select }: {runs: FixSummary[]; select: (id: string)
       const Icon = run.phase === 'passed' ? CheckCircle2 : run.phase === 'blocked' ? CirclePause : Circle;
       return <button className="history-item fix-item" key={run.id} onClick={() => select(run.id)}>
         <Icon size={17} data-phase={run.phase} aria-hidden="true"/>
-        <span><strong>{run.issue}</strong><small>{new Date(run.started).toLocaleString()} · {elapsed(run.started,run.ended)}</small></span>
+        <span><strong>{run.issue}</strong><small>{run.batch && '批量修复 · '}{new Date(run.started).toLocaleString()} · {elapsed(run.started,run.ended)}</small></span>
         <span data-phase={run.phase}>{status(run)}</span>
       </button>;
     })}
@@ -164,6 +165,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
   seed?: MergeFix;
   project: Project; initial: string; open: (id: string, projectId: string) => void; settings: () => void; close: () => void;
 }) {
+  const [batchId,setBatchId] = useState<string>();
   const [causes,setCauses] = useState(false);
   const [replayBatch,setReplayBatch] = useState<string>();
   const [runs,setRuns] = useState<FixSummary[]>();
@@ -196,9 +198,9 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         if (current && !editing) timer = setTimeout(read,3000);
       }
     }
-    if ((selected || (replayBatch === undefined && !causes)) && (!editing || !runs)) void read();
+    if ((selected || (replayBatch === undefined && batchId === undefined && !causes)) && (!editing || !runs)) void read();
     return () => {current = false; clearTimeout(timer);};
-  },[project.id,revision,editing,selected,replayBatch,causes]);
+  },[project.id,revision,editing,selected,replayBatch,causes,batchId]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -208,11 +210,14 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
     finally { setBusy(false); refresh(n => n + 1); }
   }
   function overview() {if(run?.replay) setReplayBatch(run.replay.batch); setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
+  async function visit(id:string) {
+    const session = await api.viewHostSession(project.target,id);
+    open(session.id,session.projectId);
+  }
+  if (batchId !== undefined && !selected) return <FixBatches project={project} id={batchId} show={setBatchId}
+    back={() => setBatchId(undefined)} close={close} settings={settings} select={select} visit={visit}/>;
   if (causes && !selected) return <Causes project={project} back={() => setCauses(false)} close={close}
-    report={select} visit={async id => {
-      const session = await api.viewHostSession(project.target,id);
-      open(session.id,session.projectId);
-    }}/>;
+    report={select} visit={visit}/>;
   if (replayBatch !== undefined && !selected) return <Replays project={project} initial={replayBatch}
     back={() => setReplayBatch(undefined)} select={select} close={close} settings={settings}/>;
   return <Dialog title={'缺陷修复 · ' + project.name} close={close} wide onEscape={editing || selected ? overview : close}>
@@ -226,17 +231,18 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         select(remote);
         edit(false);
       })}/> : selected ? <>
-        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
-        {run ? <FixReport key={run.id} run={run} busy={busy} visit={id => act(async () => {
-          const session = await api.viewHostSession(project.target,id);
-          open(session.id,session.projectId);
-        })} decide={(key,answer) => act(async () => {
+        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{batchId !== undefined ? '返回批次' : causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
+        {run?.batch && batchId === undefined && !causes && <button className="btn small" onClick={() => {
+          setBatchId(run.batch); overview();
+        }}>查看所在批次</button>}
+        {run ? <FixReport key={run.id} run={run} busy={busy} visit={id => act(() => visit(id))} decide={(key,answer) => act(async () => {
           await api.fixDecision(project.id,run.id,run.steps.length,key,answer);
         })}/> : !loadError && <p role="status">正在读取任务记录…</p>}
       </> : !runs ? !loadError && <p role="status">正在读取项目任务…</p> : <>
         <div className="tool-buttons">
           {actions.length ? <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button> :
             <><p>先在项目设置中添加一条用于验收的项目命令。</p><button className="btn" onClick={settings}>打开项目设置</button></>}
+          <button className="btn" onClick={() => setBatchId('')}>批量修复</button>
           <button className="btn" onClick={() => setReplayBatch('')}>历史回放</button>
           <button className="btn" onClick={() => setCauses(true)}>根因分析</button>
         </div>

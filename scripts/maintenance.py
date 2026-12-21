@@ -62,7 +62,11 @@ def busy(db):
     if activity(db):
         return True
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_runs'").fetchone():
-        return bool(db.execute("SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked') LIMIT 1").fetchone())
+        query = "SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_batches'").fetchone():
+            query += """ AND NOT (phase='queued' AND id IN (
+                SELECT m.run FROM fix_batch_members m JOIN fix_batches b ON m.batch=b.id WHERE b.paused=1))"""
+        return bool(db.execute(query + " LIMIT 1").fetchone())
     return False
 
 def inspect():

@@ -52,13 +52,22 @@ test('Mac 本机升级等待会话和队列空闲，退出桌面后保留服务�
   await delay(2300);
   assert.equal((await updated.status()).phase, 'waiting');
   assert.equal(original.exitCode, null);
-  db.exec('DELETE FROM queued_messages');
+  db.exec(`BEGIN;
+    INSERT INTO fix_batches(id,cwd,name,started,parallel,digest) VALUES('batch','/project','batch',1,1,'test');
+    INSERT INTO fix_batch_members VALUES('item','batch');
+    INSERT INTO fix_runs(id,cwd,data,phase) VALUES('item','/project','{"batch":"batch","phase":"queued","id":"item"}','queued');
+    DELETE FROM queued_messages;
+    COMMIT;`);
+  await delay(2300);
+  assert.equal((await updated.status()).phase, 'waiting');
+  db.exec('UPDATE fix_batches SET paused=1');
   await until(async () => (await updated.status()).phase === 'done');
   const second = updated.connect();
   t.after(() => second.close());
   assert.equal(await second.request('hello', {}), identity);
   assert.equal(await second.request('version', {}), '0.5.1');
   assert.equal(db.prepare('SELECT id FROM sessions').get()?.id, 'sample');
+  assert.equal(db.prepare('SELECT phase FROM fix_runs').get()?.phase, 'queued');
 
   await updated.schedule();
   await until(async () => (await updated.status()).phase === 'done');

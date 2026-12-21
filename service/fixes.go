@@ -62,6 +62,9 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	fixChanges
+	Batch          string `json:"batch,omitempty"`
+	BaseBranch     string `json:"baseBranch,omitempty"`
 	Evaluation     string `json:"evaluation,omitempty"`
 	ReportedModel  string `json:"reportedModel,omitempty"`
 	ReportedEffort string `json:"reportedEffort,omitempty"`
@@ -166,6 +169,7 @@ func readFix(row fixScanner) (fixRun, error) {
 }
 
 type fixSummary struct {
+	Batch         string `json:"batch,omitempty"`
 	ID            string `json:"id"`
 	Issue         string `json:"issue"`
 	Phase         string `json:"phase"`
@@ -177,7 +181,7 @@ type fixSummary struct {
 }
 
 func (f *fixRun) summary() fixSummary {
-	summary := fixSummary{ID: f.ID, Issue: f.Issue, Phase: f.Phase, Started: f.Steps[0].Started, Stopping: f.Stopping, Interventions: f.Interventions}
+	summary := fixSummary{ID: f.ID, Batch: f.Batch, Issue: f.Issue, Phase: f.Phase, Started: f.Steps[0].Started, Stopping: f.Stopping, Interventions: f.Interventions}
 	if f.Phase == "passed" || f.Phase == "closed" {
 		summary.Ended = f.last().Ended
 	}
@@ -287,6 +291,15 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("请先在会话中核对上一轮的执行状态")
 				}
 			}
+			if f.Batch != "" {
+				free, _, err := batchSlots(tx, f.Batch)
+				if err != nil {
+					return err
+				}
+				if free <= 0 {
+					return errors.New("批次已达到并发上限。请等待空位，或先暂停派发新任务。")
+				}
+			}
 			f.begin("decision")
 			f.end(p.Answer)
 			f.begin("resuming")
@@ -308,6 +321,10 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 
 func (sv *server) recoverFixes() error {
 	return sv.j.transact(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE fix_batches SET paused=1,revision=revision+1 WHERE id IN (
+ SELECT m.batch FROM fix_batch_members m JOIN fix_runs f ON f.id=m.run WHERE f.phase='queued')`); err != nil {
+			return err
+		}
 		rows, err := tx.Query("SELECT data,interventions,stopping FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')")
 		if err != nil {
 			return err
@@ -325,6 +342,9 @@ func (sv *server) recoverFixes() error {
 			return err
 		}
 		for _, f := range pending {
+			if f.Phase == "queued" && f.Batch != "" {
+				continue
+			}
 			if f.Phase == "queued" {
 				f.conclude("closed", "开发机服务已重启，未执行此回放。")
 			} else {
@@ -431,6 +451,7 @@ func fixResponse(tx *sql.Tx, s session) (string, error) {
 }
 
 type fixInspection struct {
+	fixChanges
 	Tree        *directoryTree `json:"tree"`
 	Head        string         `json:"head"`
 	Fingerprint string         `json:"fingerprint"`
@@ -444,7 +465,7 @@ func runsCheck(phase string) bool {
 
 func (sv *server) inspectFix(f *fixRun) (fixInspection, error) {
 	var result fixInspection
-	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: &treeRequest{Head: f.BaseHead, Scope: f.Scope, GitLab: f.GitLab, Replay: f.Replay.replaySource}}}
+	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: &treeRequest{Base: f.BaseBranch, Head: f.BaseHead, Scope: f.Scope, GitLab: f.GitLab, Replay: f.Replay.replaySource}}}
 	if runsCheck(f.Phase) {
 		request.Message.Text = f.Command
 	}
@@ -580,6 +601,9 @@ func (sv *server) fixAgentResult(f *fixRun, j job) (string, error) {
 }
 
 func (sv *server) driveFix(f fixRun) {
+	if f.Batch != "" {
+		defer sv.dispatchBatch(f.Batch)
+	}
 	phase, reason := "blocked", ""
 	executionErr := sv.executeFix(&f)
 	if executionErr != nil {
@@ -641,6 +665,9 @@ func (sv *server) executeFix(f *fixRun) error {
 	}
 	if info.Tree == nil || info.Tree.ID != f.ID || !filepath.IsAbs(info.Tree.Cwd) || info.Head == "" {
 		return errors.New("无法确认独立工作树。")
+	}
+	if f.Batch != "" && info.Head != f.BaseHead {
+		return errors.New("工作树与批次基准提交不一致。")
 	}
 	if f.Replay.Batch != "" && info.Head != f.Replay.Before {
 		return errors.New("工作树与修复前版本不一致。")
@@ -716,6 +743,9 @@ func (sv *server) executeFix(f *fixRun) error {
 				return errors.New("审阅期间内容发生变化，原验收结果已失效。")
 			}
 			f.last().Fingerprint = check.Fingerprint
+			if f.Batch != "" {
+				f.fixChanges = check.fixChanges
+			}
 			f.end("工作树与验收版本一致。")
 			return nil
 		}

@@ -1,3 +1,4 @@
+import type { FixBatch, FixBatchBase, FixBatchReport } from './fixBatches.ts';
 import type { CauseHistory } from './causes.ts';
 import type {
   Agent,
@@ -37,7 +38,7 @@ export interface Job {
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   measureUsage?: boolean;
-  mode: 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -261,6 +262,11 @@ export interface RpcResults {
   replayStart: string;
   replayResults: ReplayResult[];
   replayCancel: boolean;
+  fixBatchBase: FixBatchBase;
+  fixBatches: FixBatch[];
+  fixBatchStart: string;
+  fixBatchReport: FixBatchReport;
+  fixBatchChange: boolean;
   causeHistory: CauseHistory;
   causeAnalyze: string;
   fixStartWithGuidance: string;

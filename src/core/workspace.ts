@@ -1,4 +1,5 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, ReplayCase, ReplayPlan, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { BatchAction, FixBatchPlan } from './fixBatches.ts';
 import type { LessonDraft, LessonRef } from './causes.ts';
 import { lessonLibrary, lessonOptions, manageLessons, saveLesson, selectedGuidance } from './lessonStore.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
@@ -455,6 +456,32 @@ export class Workspace extends EventEmitter {
   private checkAcceptanceCommand(projectId: string, actionId: string, command: string) {
     const action = this.projectActions(projectId).find(item => item.id === actionId);
     if (!action || action.command !== command) throw new Error('验收命令已变更，请重新选择。');
+  }
+
+  async fixBatchBase(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchBase',{project},100000);
+  }
+
+  async fixBatchStart(projectId: string, id: string, fixBatch: FixBatchPlan, actionId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
+    return rpc.request('fixBatchStart',{project,id,fixBatch,confirmed:true},100000);
+  }
+
+  async fixBatches(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatches',{project});
+  }
+
+  async fixBatchReport(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchReport',{project,id});
+  }
+
+  async fixBatchChange(projectId: string, id: string, revision: number, key: BatchAction) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchChange',{project,id,revision,key,confirmed:true});
   }
 
   async causeHistory(projectId: string, includeGit: boolean) {

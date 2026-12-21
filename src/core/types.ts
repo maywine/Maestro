@@ -148,6 +148,7 @@ export interface ReplayResult extends FixSummary {
 }
 export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  batch?: string;
   guidance?: string;
   replay?: ReplaySource & {caseId: string; batch: string; slot: number; model: string; effort: string};
   evaluation?: ReplayOutcome;
@@ -165,7 +166,7 @@ export interface FixRun extends FixInput {
   main?: string;
   reviewer?: string;
 }
-export interface FixSummary extends Pick<FixRun,'id' | 'issue' | 'phase' | 'stopping' | 'interventions'> {
+export interface FixSummary extends Pick<FixRun,'id' | 'batch' | 'issue' | 'phase' | 'stopping' | 'interventions'> {
   started: number;
   ended?: number;
   firstPass: boolean;

@@ -3061,3 +3061,115 @@ test('修复引用已选经验的快照，独立回放不进入根因分析', as
   assert.equal((await h.w.fixReport(h.id,trial.id)).guidance,undefined);
   assert.equal((await h.w.causeHistory(h.id,false)).evidence.length,1);
 });
+
+async function batchProject(t:TestContext,command='true') {
+  const {h,fix,action,id}=await fixProject(t,command);
+  const base=await h.w.fixBatchBase(h.id);
+  const items=[1,2,3].map(i=>({issue:'TEST-'+i,acceptance:fix.acceptance,scope:fix.scope}));
+  const plan={name:'分页修复',base,parallel:1,items,agent:fix.agent,command,limit:0};
+  const report=()=>h.w.fixBatchReport(h.id,id);
+  return {h,action,id,plan,report};
+}
+
+test('批量修复校验整批授权和版本，重复请求只创建一批，离线时跳过阻塞项并固定基准',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const start=()=>h.w.fixBatchStart(h.id,id,plan,action.id);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  assert.equal(plan.base.head,git('rev-parse','HEAD'));
+  await assert.rejects(client.request('fixBatchStart',{id,fixBatch:plan,project:h.project}),/授权/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,command:'false'},action.id),/变更/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,parallel:4},action.id),/并发/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,base:{...plan.base,head:'a'.repeat(40)}},action.id),/基准/);
+  plan.items[2].scope='../private';
+  await assert.rejects(start(),/第 3 项/);
+  assert.deepEqual(await h.w.fixBatches(h.id),[]);
+  assert.deepEqual(await h.w.fixList(h.id),[]);
+  plan.items[2].scope='demo.txt';
+  plan.items[0].acceptance='缺少结论';
+  assert.deepEqual(await Promise.all([start(),start()]),[id,id]);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,name:'另一个批次'},action.id),/编号/);
+  const first=await report();
+  assert.equal(first.queued,2);
+  assert.equal(first.total,3);
+  assert.equal(first.items[0].batch,id);
+  assert.ok(!('command' in first.items[0]));
+  const other={...h.project,cwd:h.project.cwd+'-other'};
+  await assert.rejects(client.request('fixBatchReport',{project:other,id}),/没有该批次/);
+  await assert.rejects(client.request('fixBatchChange',{project:other,id,revision:first.revision,key:'cancel',confirmed:true}),/批次已变化/);
+  await h.w.fixBatchChange(h.id,id,first.revision,'pause');
+  await assert.rejects(h.w.fixBatchChange(h.id,id,first.revision,'cancel'),/批次已变化/);
+  git('checkout','-q','-b','other');
+  writeFileSync(join(h.project.cwd,'another.txt'),'next');
+  git('add','another.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','new base');
+  assert.equal(await start(),id);
+  const blocked=await until(async()=>{const row=await report();return row.blocked===1 && row;});
+  assert.equal(blocked.queued,2);
+  assert.equal(blocked.paused,true);
+  assert.match(blocked.items[0].reason!,/结论/);
+  await h.w.fixBatchChange(h.id,id,blocked.revision,'resume');
+  const failed=await h.w.fixReport(h.id,first.items[0].id);
+  await assert.rejects(h.w.fixDecision(h.id,failed.id,failed.steps.length,'resume','核对完成'),/并发/);
+  await h.detach();
+  const result=await until(async()=>{
+    const row=await client.request('fixBatchReport',{project:h.project,id});
+    return row.completed===2 && row;
+  }).finally(()=>h.attach());
+  assert.deepEqual(result.items.map(item=>item.phase),['blocked','passed','passed']);
+  assert.deepEqual(result.items[1].paths,['demo.txt']);
+  const last=await h.w.fixReport(h.id,result.items[2].id);
+  assert.equal(last.baseHead,plan.base.head);
+  assert.equal(last.tree!.base,'refs/heads/main');
+  assert.notEqual(last.tree!.cwd,failed.tree!.cwd);
+  assert.ok(!existsSync(join(last.tree!.cwd,'another.txt')));
+  await h.w.fixDecision(h.id,failed.id,failed.steps.length,'close');
+  assert.equal((await h.w.fixBatches(h.id))[0].completed,3);
+  assert.equal((await h.w.causeHistory(h.id,false)).evidence.length,2);
+});
+
+test('批量修复并行执行，聚合两轮审批，取消排队不停止已运行的任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  plan.parallel=2;
+  plan.items[0].acceptance='审批后检查回归测试';
+  plan.items[1].acceptance='审批后核对范围';
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const active=await until(async()=>{const row=await report();return row.items.filter(item=>item.waiting).length===2 && row;});
+  assert.equal(active.queued,1);
+  await h.w.fixBatchChange(h.id,id,active.revision,'cancel');
+  for(const answer of ['yes','allow']){
+    const stage=answer==='yes'?'implementing':'reviewing';
+    const row=await until(async()=>{const data=await report();return data.items.filter(item=>item.phase===stage && item.waiting).length===2 && data;});
+    for(const item of row.items.slice(0,2)){
+      const local=await h.w.viewHostSession(h.project.target,item.waiting!);
+      const request=await h.matches(local.id,s=>s.state==='waiting' && s.requests[0]);
+      await h.w.answer({id:local.id,key:request.key,answer});
+    }
+  }
+  const done=await until(async()=>{const row=await report();return row.completed===3 && row;});
+  assert.deepEqual(done.items.map(item=>item.phase),['passed','passed','closed']);
+  assert.deepEqual(done.items.map(item=>item.interventions),[2,2,0]);
+  const canceled=await h.w.fixReport(h.id,done.items[2].id);
+  assert.equal(canceled.tree,undefined);
+  assert.match(canceled.steps.at(-1)!.detail!,/取消排队/);
+});
+
+test('批量修复重启后保留队列，显式恢复派发才会执行剩余任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t,'echo ran >> "$HOME/counter"; sleep 1');
+  plan.items.pop();
+  const counter=join(h.project.cwd,'..','counter');
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  await until(()=>existsSync(counter));
+  await h.stopService();
+  await h.start();
+  const recover=await report();
+  assert.equal(recover.paused,true);
+  assert.deepEqual(recover.items.map(item=>item.phase),['blocked','queued']);
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  assert.equal((await report()).queued,1);
+  await h.w.fixBatchChange(h.id,id,recover.revision,'resume');
+  const done=await until(async()=>{const row=await report();return row.completed===1 && row;});
+  assert.deepEqual(done.items.map(item=>item.phase),['blocked','passed']);
+  assert.equal(readFileSync(counter,'utf8'),'ran\nran\n');
+});

@@ -26,6 +26,7 @@ type message struct {
 }
 
 type params struct {
+	FixBatch           *fixBatchPlan    `json:"fixBatch,omitempty"`
 	IncludeGit         bool             `json:"includeGit,omitempty"`
 	CauseIDs           []string         `json:"causeIds,omitempty"`
 	ReplayCase         *replayCase      `json:"replayCase,omitempty"`
