@@ -5,6 +5,8 @@ import type { ProjectAction } from '../core/projectTools.ts';
 import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 
 import { phases, terminal, elapsed, evaluations } from './fixStatus.ts';
+import type { LessonRef } from '../core/causes.ts';
+import { Causes, LessonPicker } from './Causes.tsx';
 import { Replays } from './Replays.tsx';
 
 const duration = (run: FixRun) => elapsed(run.steps[0].started, terminal(run) ? run.steps.at(-1)?.ended : undefined);
@@ -12,20 +14,26 @@ const status = (run: Pick<FixRun,'phase' | 'stopping'>) => run.stopping ? '本�
 
 export type MergeFix = Required<Pick<FixInput, 'gitlab' | 'issue' | 'acceptance'>>;
 
-function FixForm({ actions, busy, start, cancel, merge }: {
-  merge?: MergeFix;
-  actions: ProjectAction[]; busy: boolean; start: (id: string, input: FixInput, actionId: string) => void; cancel: () => void;
+function FixForm({ projectId, actions, busy, start, cancel, merge }: {
+  projectId: string; merge?: MergeFix;
+  actions: ProjectAction[]; busy: boolean; start: (id: string, input: FixInput, actionId: string, lessons: LessonRef[]) => void; cancel: () => void;
 }) {
   const [id, setId] = useState(() => crypto.randomUUID());
+  const [lessons,setLessons] = useState<LessonRef[]>([]);
+  const [description,setDescription] = useState([merge?.issue,merge?.acceptance].join('\n'));
   const [actionId, setAction] = useState('');
   const action = actions.find(item => item.id === actionId);
-  return <form className="project-tools fix-form" onChange={() => setId(crypto.randomUUID())} onSubmit={event => {
+  return <form className="project-tools fix-form" onChange={event => {
+    setId(crypto.randomUUID());
+    const data = new FormData(event.currentTarget);
+    setDescription(['issue','acceptance','scope'].map(key => data.get(key) || '').join('\n'));
+  }} onSubmit={event => {
     event.preventDefault();
     if (!action || busy) return;
     const data = new FormData(event.currentTarget);
     const field = (key: string) => String(data.get(key) || '').trim();
     start(id, {gitlab: merge?.gitlab, issue: field('issue'), acceptance: field('acceptance'), scope: field('scope'),
-      agent: field('agent') as FixInput['agent'], limit: Number(field('limit')), command: action.command}, action.id);
+      agent: field('agent') as FixInput['agent'], limit: Number(field('limit')), command: action.command}, action.id, lessons);
   }}>
     {merge ? <div className="fix-decision">
       <p>从指定的 MR 提交创建独立工作树。请核对外部代码和讨论内容，再授权运行测试。</p>
@@ -36,6 +44,8 @@ function FixForm({ actions, busy, start, cancel, merge }: {
     <label>允许修改的路径<textarea required className="mono" name="scope" maxLength={2000} rows={2} placeholder={'src/api\ntest/api'}/>
       <small>每行一个项目相对路径。填 . 允许整个项目。验收时会检查变更范围。</small>
     </label>
+    <LessonPicker projectId={projectId} description={description} selected={lessons}
+      change={items => { setId(crypto.randomUUID()); setLessons(items); }}/>
     <div className="fix-pair">
       <label>修复与审阅顺序<select name="agent">
         <option value="codex">Codex → Antigravity</option>
@@ -65,6 +75,7 @@ function FixReport({ run, busy, visit, decide }: {
   const execution = run.steps.find(step => step.phase === 'reproducing');
   return <section className="project-tools fix-report">
     <h3>{run.issue}</h3>
+    {run.guidance && <details className="fix-config"><summary>本次采用的预防建议</summary><pre>{run.guidance}</pre></details>}
     {run.replay && <div className="replay-origin">
       <p>回放 · 配置 {run.replay.slot === 0 ? 'A' : 'B'} · {agents[run.agent]} · {run.reportedModel || run.replay.model || '默认模型'} {run.reportedEffort || run.replay.effort}</p>
       <p>修复前 <code>{run.replay.before}</code></p>
@@ -153,6 +164,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
   seed?: MergeFix;
   project: Project; initial: string; open: (id: string, projectId: string) => void; settings: () => void; close: () => void;
 }) {
+  const [causes,setCauses] = useState(false);
   const [replayBatch,setReplayBatch] = useState<string>();
   const [runs,setRuns] = useState<FixSummary[]>();
   const [report,setReport] = useState<FixRun>();
@@ -184,9 +196,9 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         if (current && !editing) timer = setTimeout(read,3000);
       }
     }
-    if ((selected || replayBatch === undefined) && (!editing || !runs)) void read();
+    if ((selected || (replayBatch === undefined && !causes)) && (!editing || !runs)) void read();
     return () => {current = false; clearTimeout(timer);};
-  },[project.id,revision,editing,selected,replayBatch]);
+  },[project.id,revision,editing,selected,replayBatch,causes]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -196,6 +208,11 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
     finally { setBusy(false); refresh(n => n + 1); }
   }
   function overview() {if(run?.replay) setReplayBatch(run.replay.batch); setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
+  if (causes && !selected) return <Causes project={project} back={() => setCauses(false)} close={close}
+    report={select} visit={async id => {
+      const session = await api.viewHostSession(project.target,id);
+      open(session.id,session.projectId);
+    }}/>;
   if (replayBatch !== undefined && !selected) return <Replays project={project} initial={replayBatch}
     back={() => setReplayBatch(undefined)} select={select} close={close} settings={settings}/>;
   return <Dialog title={'缺陷修复 · ' + project.name} close={close} wide onEscape={editing || selected ? overview : close}>
@@ -203,13 +220,13 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
       <ErrorLine>{error || loadError}</ErrorLine>
       {editing && !runs ? !loadError && <p role="status">正在读取项目命令…</p> :
         editing && !actions.length ? <><p>请先在项目设置中添加验收命令，再从 MR 新建修复任务。</p><button className="btn" onClick={settings}>打开项目设置</button></> :
-        editing ? <FixForm merge={merge} actions={actions} busy={busy} cancel={overview} start={(id,input,actionId) => act(async () => {
-        const remote = await api.fixStart(project.id,id,input,actionId);
+        editing ? <FixForm projectId={project.id} merge={merge} actions={actions} busy={busy} cancel={overview} start={(id,input,actionId,lessons) => act(async () => {
+        const remote = await api.fixStart(project.id,id,input,actionId,lessons);
         setMerge(undefined);
         select(remote);
         edit(false);
       })}/> : selected ? <>
-        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
+        <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
         {run ? <FixReport key={run.id} run={run} busy={busy} visit={id => act(async () => {
           const session = await api.viewHostSession(project.target,id);
           open(session.id,session.projectId);
@@ -221,6 +238,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
           {actions.length ? <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button> :
             <><p>先在项目设置中添加一条用于验收的项目命令。</p><button className="btn" onClick={settings}>打开项目设置</button></>}
           <button className="btn" onClick={() => setReplayBatch('')}>历史回放</button>
+          <button className="btn" onClick={() => setCauses(true)}>根因分析</button>
         </div>
         {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">填写缺陷和验收条件。Maestro 会在独立工作树中安排修复、测试和交叉审阅。需要你决定的问题会进入「待处理」。</p>}
       </>}

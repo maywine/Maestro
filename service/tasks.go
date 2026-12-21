@@ -26,6 +26,8 @@ type message struct {
 }
 
 type params struct {
+	IncludeGit         bool             `json:"includeGit,omitempty"`
+	CauseIDs           []string         `json:"causeIds,omitempty"`
 	ReplayCase         *replayCase      `json:"replayCase,omitempty"`
 	ReplayPlan         *replayPlan      `json:"replayPlan,omitempty"`
 	Archived           bool             `json:"archived,omitempty"`
@@ -54,6 +56,7 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
+	CauseSources    []string        `json:"-"`
 	MeasureUsage    bool            `json:"measureUsage,omitempty"`
 	FromQueue       bool            `json:"-"`
 	GoalAction      goalAction      `json:"goalAction,omitempty"`
@@ -700,6 +703,11 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 		}
 		if e.Kind != "" {
 			if err := add(tx, s, e); err != nil {
+				return err
+			}
+		}
+		if len(j.CauseSources) > 0 {
+			if err := finishCauseAnalysis(tx, s, j); err != nil {
 				return err
 			}
 		}

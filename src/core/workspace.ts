@@ -1,4 +1,6 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, ReplayCase, ReplayPlan, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { LessonDraft, LessonRef } from './causes.ts';
+import { lessonLibrary, lessonOptions, manageLessons, saveLesson, selectedGuidance } from './lessonStore.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, jenkinsBuild, type ReviewQuery, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
@@ -455,11 +457,39 @@ export class Workspace extends EventEmitter {
     if (!action || action.command !== command) throw new Error('验收命令已变更，请重新选择。');
   }
 
-  async fixStart(projectId: string, id: string, fix: FixInput, actionId: string) {
+  async causeHistory(projectId: string, includeGit: boolean) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('causeHistory', {project,includeGit},100000);
+  }
+
+  async causeAnalyze(projectId: string, id: string, causeIds: string[], agent: Agent) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('causeAnalyze',{project,id,causeIds,agent:agentName(agent),confirmed:true},100000);
+  }
+
+  lessonLibrary(projectId: string) {
+    return lessonLibrary(this.store,projectId);
+  }
+
+  saveLesson(projectId: string, draft: LessonDraft, keys: string[]) {
+    return saveLesson(this.store,projectId,draft,keys);
+  }
+
+  manageLessons(projectId: string, keys: string[], operation: 'assign'|'restore'|'ignore'|'remove', ref?: LessonRef) {
+    manageLessons(this.store,projectId,keys,operation,ref);
+  }
+
+  lessonOptions(projectId: string) {
+    return lessonOptions(this.store,projectId);
+  }
+
+  async fixStart(projectId: string, id: string, fix: FixInput, actionId: string, lessons: LessonRef[] = []) {
     const project = this.store.project(projectId);
     this.checkAcceptanceCommand(projectId,actionId,fix.command);
     const {rpc} = await this.remote(project);
-    return rpc.request(fix.gitlab ? 'fixStartFromMR' : 'fixStart', {project, id, fix, confirmed:true});
+    const guidance = selectedGuidance(this.store,projectId,lessons);
+    const method = guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
+    return rpc.request(method, {project, id, fix:{...fix,guidance}, confirmed:true});
   }
   async fixList(projectId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);

@@ -2979,3 +2979,85 @@ test('回放子目录项目可从多提交前的版本开始，验收临时目�
   assert.equal(existsSync(join(report.tree!.cwd,'check.sh')),false);
   assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,2);
 });
+
+test('根因分析提取验收通过的修复和 Git 记录，保留授权、离线分析与分组校验',async t=>{
+  const {h,fix,id,action}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,{...fix,issue:'ISSUE-1 根因提取示例'},action.id);
+  await until(async()=> (await h.w.fixReport(h.id,id)).phase==='passed');
+  const first=await h.w.causeHistory(h.id,false);
+  assert.equal(first.evidence.length,1);
+  assert.equal(first.evidence[0].finding.cause,'缺少次键');
+  const git=(...args:string[])=>execFileSync('git',['-C',h.project.cwd,...args],{encoding:'utf8'}).trim();
+  const commit=(message:string)=>git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm',message);
+  writeFileSync(join(h.project.cwd,'old.txt'),'before');
+  git('add','.');
+  commit('feat: add feature');
+  writeFileSync(join(h.project.cwd,'old.txt'),'after');
+  git('add','.');
+  commit('fix(api): ISSUE-2 分页修复\n\nRoot cause: sort order');
+  const old='git:'+git('rev-parse','HEAD');
+  const history=await h.w.causeHistory(h.id,true);
+  assert.equal(history.evidence.length,2);
+  assert.equal(history.evidence.find(item=>item.id===old)?.finding.cause,'sort order');
+  const key=randomUUID(), ids=[old,'fix:'+id];
+  const client=h.connect();
+  try {
+    await assert.rejects(client.request('causeAnalyze',{project:h.project,id:key,causeIds:ids,agent:'codex'}),/确认授权/);
+    await assert.rejects(h.w.causeAnalyze(h.id,key,['fix:unknown'],'codex'),/不可用/);
+    const session=await h.w.causeAnalyze(h.id,key,ids,'codex');
+    assert.equal(await h.w.causeAnalyze(h.id,key,ids,'codex'),session);
+    await assert.rejects(h.w.causeAnalyze(h.id,key,[old],'codex'),/编号/);
+    await h.detach();
+    const updated=await until(async()=>{
+      const result=await client.request('causeHistory',{project:h.project});
+      return result.analysis?.state==='completed' && result;
+    }).finally(()=>h.attach());
+    assert.equal(updated.evidence[0].finding.cause,'分页排序不稳定');
+    assert.equal(updated.analysis?.session,session);
+    assert.equal((await h.w.causeHistory(h.id,true)).evidence.find(item=>item.id===old)?.analysis,session);
+    writeFileSync(join(h.project.cwd,'old.txt'),'another');
+    git('add','.');
+    commit('fix: 越界分组');
+    await h.w.causeAnalyze(h.id,randomUUID(),['fix:'+id,'git:'+git('rev-parse','HEAD')],'agy');
+    const rejected=await until(async()=>{
+      const result=await h.w.causeHistory(h.id,false);
+      return result.analysis?.state==='failed' && result;
+    });
+    assert.equal(rejected.evidence[0].analysis,session);
+  } finally {client.close();}
+});
+
+test('修复引用已选经验的快照，独立回放不进入根因分析', async t=>{
+  const {h,item,action,plan,git}=await replayProject(t);
+  writeFileSync(join(h.project.cwd,'demo.txt'),'regression');
+  git('add','demo.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','new regression');
+  const other=h.w.addProject({...h.project,name:'other',cwd:join(h.project.cwd,'other')});
+  const draft={cause:'数据竞争',keywords:'并发',prevention:'检查两个写入者的执行顺序',shared:true,applied:false};
+  h.w.saveLesson(other,draft,['ticket:PRIVATE-1']);
+  const option=h.w.lessonOptions(h.id)[0];
+  const input={issue:'并发测试',acceptance:'检查',scope:'demo.txt',command:item.command,limit:0,agent:'codex' as const};
+  const id=randomUUID();
+  await h.w.fixStart(h.id,id,input,action.id,[option]);
+  h.w.saveLesson(other,{...draft,shared:false,previous:option},[]);
+  await assert.rejects(h.w.fixStart(h.id,randomUUID(),input,action.id,[option]),/重新选择/);
+  const report=await until(async()=>{
+    const data=await h.w.fixReport(h.id,id);
+    return data.phase==='passed' && data;
+  });
+  assert.equal(report.guidance,draft.cause+'\n'+draft.prevention);
+  for(const remote of [report.main!,report.reviewer!]){
+    const local=await h.w.viewHostSession(h.project.target,remote);
+    const prompt=h.w.store.history(local.id).messages.find(m=>m.kind==='user')!.body;
+    assert.ok(prompt.includes(draft.prevention));
+    assert.ok(!prompt.includes('PRIVATE-1'));
+  }
+  const batch=randomUUID();
+  await h.w.replayStart(h.id,batch,plan);
+  const trial=await until(async()=>{
+    const [row]=await h.w.replayResults(h.id,batch);
+    return row.phase==='passed' && row;
+  });
+  assert.equal((await h.w.fixReport(h.id,trial.id)).guidance,undefined);
+  assert.equal((await h.w.causeHistory(h.id,false)).evidence.length,1);
+});

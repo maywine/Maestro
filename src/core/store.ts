@@ -2,6 +2,7 @@ import type { Agent, DeletedSession, TurnState, Entry, Message, ModelPreference,
 import { messageRange, type MessageWindow, type PageAction } from './messagePage.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey, start as replyStart } from './questions.ts';
+import { lessonSchema } from './lessonStore.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
@@ -30,6 +31,7 @@ export class Store {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
         codexBin TEXT NOT NULL, agyBin TEXT NOT NULL
       );
+      ${lessonSchema}
       CREATE TABLE IF NOT EXISTS project_order (
         projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL
       );

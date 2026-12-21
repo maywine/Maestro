@@ -1,3 +1,4 @@
+import type { CauseHistory } from './causes.ts';
 import type {
   Agent,
   AgentProject,
@@ -36,7 +37,7 @@ export interface Job {
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   measureUsage?: boolean;
-  mode: 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -260,6 +261,9 @@ export interface RpcResults {
   replayStart: string;
   replayResults: ReplayResult[];
   replayCancel: boolean;
+  causeHistory: CauseHistory;
+  causeAnalyze: string;
+  fixStartWithGuidance: string;
   fixStart: string;
   fixStartFromMR: string;
   fixList: FixSummary[];

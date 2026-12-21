@@ -552,3 +552,31 @@ form input.mono,form select.mono { font-size:13px; }
 .replay-group h3,.replays h3 { font-size:15px; }
 .fixes [data-phase="failed"] { color:var(--bad); }
 .fixes [data-phase="invalid"] { color:var(--warn); }
+
+.dialog.wide:has(.causes) { width:min(760px,calc(100vw - 32px)); }
+.cause-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.cause-row>span { flex:1; min-width:min(210px,100%); }
+.cause-row label select { margin-left:10px; }
+.cause-group,.cause-evidence { border-top:1px solid var(--line); }
+.cause-group>summary { display:flex; gap:10px; padding:14px 0; align-items:center; font-size:14px; }
+.cause-group>summary::before { content:'▸'; color:var(--muted); }
+.cause-group[open]>summary::before { content:'▾'; }
+.cause-group>summary span:first-child { flex:1; min-width:0; }
+.cause-badge { color:var(--accent); background:var(--soft); padding:2px 6px; border-radius:5px; font-size:12px; }
+.cause-body { margin:0 0 16px 20px; }
+.cause-evidence { padding-bottom:10px; }
+.cause-evidence details { margin-left:28px; font-size:13px; }
+.cause-evidence details summary { color:var(--accent); }
+.cause-evidence section { padding-block:10px; }
+.cause-evidence section p { margin:5px 0; }
+.cause-toolbar { position:sticky; bottom:-22px; background:var(--card); border-top:1px solid var(--line); padding:6px 0; }
+.cause-toolbar .tool-buttons { margin:4px 0; }
+.cause-toolbar details { margin:8px 0; }
+.cause-inputs { max-height:22vh; overflow:auto; }
+.cause-inputs section { padding:8px 0; }
+.lesson-picker { padding:12px; border:1px solid var(--line); border-radius:9px; margin:12px 0; }
+.fixes .lesson-option { display:flex; gap:10px; align-items:flex-start; cursor:pointer; font-size:14px; }
+.fixes .lesson-option input[type=checkbox] { flex:none; width:18px; height:18px; margin:2px 0 0; accent-color:var(--accent); }
+.lesson-option small,.lesson-text { display:block; margin:4px 0; font-weight:400; }
+.lesson-text { white-space:pre-wrap; font-size:14px; }
+.lesson-picker .fix-note { margin-top:8px; }

@@ -66,10 +66,16 @@ function finish(stopped = false) {
   let body = (resumed ? '续聊' : '首轮') + '完成';
   if (text === '延迟' || text === '离线审批') body = 'B';
   if (text === 'pwd') body = cwd;
+  if (text.startsWith('分析历史缺陷的重复根因')) {
+    const evidence = JSON.parse(text.split('待分析记录\n')[1]) as {id:string;issue:string}[];
+    const sources = evidence.map(item=>item.id);
+    if (evidence.some(item=>item.issue.includes('越界分组'))) sources.push('fix:unselected');
+    body = JSON.stringify([{sources, cause:'分页排序不稳定', prevention:'使用唯一排序键并检查跨页重复', keywords:'分页,排序'}]);
+  }
   if (text.startsWith('调查并修复缺陷')) {
     const content = text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
     writeFileSync(join(cwd, 'demo.txt'), content);
-    body = '已复现并修改 demo.txt\nMAESTRO_READY';
+    body = text.includes('根因提取示例') ? '根因：缺少次键\n预防：增加稳定排序测试\n关键词：分页,排序\nMAESTRO_READY' : '已复现并修改 demo.txt\nMAESTRO_READY';
   }
   if (text.startsWith('独立审阅缺陷修复')) {
     if (text.includes('审阅改动文件')) writeFileSync(join(cwd, 'demo.txt'), 'tampered');

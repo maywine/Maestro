@@ -264,8 +264,27 @@ def fix_inspection(request, cwd, root, branch):
         os.close(lock)
 
 
+def recent_fixes(cwd):
+    if not value(cwd, "rev-parse", "--verify", "HEAD"):
+        git(cwd, "rev-parse", "--git-dir")
+        return []
+    raw = git(cwd, "log", "-300", "--no-merges", "--no-show-signature", "-z",
+              "--format=%H%x00%ct%x00%s%x00%b", "--", ".").stdout
+    items = raw.decode("utf-8", "replace").split("\0")
+    fixes = []
+    for sha, timestamp, title, body in zip(items[::4], items[1::4], items[2::4], items[3::4]):
+        if not re.search(r"\b(?:fix|bugfix|hotfix)(?:\b|\()|修复|修正", title, re.I):
+            continue
+        fixes.append(dict(id="git:" + sha, issue=title[:500], ended=int(timestamp) * 1000,
+                          summary=body.strip()[:1000]))
+    return fixes
+
+
 def main():
     request = json.load(sys.stdin)
+    if request["mode"] == "causeCommits":
+        print(json.dumps(recent_fixes(Path.cwd())))
+        return
     if request["mode"] == "replayCommits":
         raw = git(Path.cwd(), "log", "-100", "--no-show-signature", "-z", "--format=%H%x00%s", "--", ".").stdout
         items = raw.decode("utf-8", "replace").split("\0")

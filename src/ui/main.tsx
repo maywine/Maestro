@@ -280,7 +280,7 @@ function App() {
         } catch {}
       }}>
       <p className="remote-path"><code>{hostLabel(projectToDelete.target)}</code><ChevronRight size={13}/><code>{projectToDelete.cwd}</code></p>
-      <p>将从本机删除项目设置和项目命令。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
+      <p>将从本机删除项目设置、项目命令、预防建议和人工归因。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
       <p>开发机保留项目文件、Git 工作树和原生会话历史。已启用的定时任务会继续运行。</p>
     </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}

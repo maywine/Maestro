@@ -40,9 +40,11 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
 	}
 	switch method {
+	case "causeHistory", "causeAnalyze":
+		return sv.causeRequest(ctx, method, p)
 	case "replayCommits", "replayResolve", "replaySave", "replayCatalog", "replayArchive", "replayStart", "replayResults", "replayCancel":
 		return sv.replayRequest(ctx, method, p)
-	case "fixStart", "fixStartFromMR", "fixList", "fixReport", "fixDecision":
+	case "fixStart", "fixStartFromMR", "fixStartWithGuidance", "fixList", "fixReport", "fixDecision":
 		return sv.fixRequest(method, p)
 	case "routineList", "routineSave", "routineDelete", "routineRun", "routineHistory":
 		return sv.routineRequest(method, p)
