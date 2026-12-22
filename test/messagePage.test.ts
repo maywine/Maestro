@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { maxMessages, mergeMessages, pageSize, retryAfterScroll, type PageAction } from '../src/core/messagePage.ts';
 import { Store } from '../src/core/store.ts';
 import { start, end, questionItemKey } from '../src/core/questions.ts';
+import { chatOutcome } from '../src/ui/chatOutcome.ts';
 
 function fixture(t: TestContext) {
   const store = new Store(':memory:');
@@ -28,6 +29,37 @@ function fixture(t: TestContext) {
   }
   return { store, id, other, read, ids, fill };
 }
+
+test('失败提醒定位旧服务的随机键报错，不复用上一轮报错', t => {
+  const { store, id, read } = fixture(t);
+  const failed = { state: 'idle' as const, requests: [], outcome: 'failed', turn: 'current' };
+  store.bind(id, 'remote', 'service');
+  store.apply(id, {
+    session: { ...failed, seq: 2 },
+    events: [
+      { seq: 1, entry: { key: 'current/user', kind: 'user', body: '汇报模型', time: 1 } },
+      { seq: 2, entry: { key: 'RANDOMKEY', kind: 'error', body: '无法恢复 Codex 会话。', time: 2 } },
+    ],
+  });
+  const page = read('latest');
+  const error = page.messages[1];
+  assert.equal(error.originTurn, undefined);
+  assert.deepEqual(chatOutcome(failed, page), { kind: 'failed', messageId: error.id });
+  store.entry(id, { key: 'remote/next/user', kind: 'user', body: '新一轮' });
+  const next = { ...failed, turn: 'next' };
+  assert.deepEqual(chatOutcome(next, read('follow')), { kind: 'failed', messageId: undefined });
+  const current = store.entry(id, { key: 'remote/next/error', kind: 'error', body: '新错误' });
+  store.entry(id, { kind: 'error', body: '本机操作失败' });
+  assert.deepEqual(chatOutcome(next, read('follow')), { kind: 'failed', messageId: current });
+});
+
+test('历史不可用时仍可核对远端状态，浏览旧页时不显示轮次提醒', () => {
+  const unknown = { state: 'unknown' as const, requests: [], outcome: 'failed', turn: 'current' };
+  assert.deepEqual(chatOutcome(unknown), { kind: 'unknown' });
+  const older = { messages: [], window: { hasNewer: true } };
+  assert.equal(chatOutcome(unknown, older), undefined);
+  assert.equal(chatOutcome({ ...unknown, state: 'idle' }, older), undefined);
+});
 
 test('分页按会话和消息 ID 排序，页首、页尾和空会话边界准确', t => {
   const { read, fill, ids } = fixture(t);

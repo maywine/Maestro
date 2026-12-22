@@ -642,12 +642,13 @@ test('Codex 网络重试保留一条进度，路由失败显示网络诊断', as
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
   await h.w.send({ id, text: '路由重试' });
-  await h.matches(id, s => s.outcome === 'failed');
+  const failed = await h.matches(id, s => s.outcome === 'failed' && s);
   const messages = h.w.store.history(id).messages;
   const notices = messages.filter(m => m.kind === 'notice');
   assert.equal(notices.length, 1);
   assert.match(notices[0].body, /正在重试.*连接重试 2/);
   assert.match(messages.at(-1)?.body ?? '', /网络和代理.*workspace routing discovery failed/);
+  assert.equal(messages.at(-1)?.originTurn, failed.turn);
 });
 
 test('Codex 底栏按会话保存有效用量，打开旧会话能补读状态', async t => {
