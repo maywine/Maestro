@@ -166,6 +166,52 @@ def check_state(value):
             "CREATED": "QUEUED", "MANUAL": "ACTION_REQUIRED"}.get(value.upper(), value.upper())
 
 
+def check_scope(mr):
+    pipeline = mr.get("head_pipeline") or mr.get("pipeline") or {}
+    return (mr.get("source_project_id"), mr["source_branch"], mr["target_branch"],
+            *(pipeline.get(key) for key in ("id", "project_id", "sha", "ref", "tag", "status")))
+
+
+def commit_checks(host, mr, head, warnings):
+    checks = []
+    source_id = mr.get("source_project_id")
+    branch = mr["source_branch"]
+    query = dict(per_page=100, ref=branch)
+    pipeline = mr.get("head_pipeline") or mr.get("pipeline")
+    if pipeline:
+        ref = pipeline.get("ref") or branch
+        pipeline_id = pipeline.get("id")
+        if pipeline.get("sha") != head:
+            warnings.append("GitLab 流水线提交与待审提交不同，未计入当前检查。")
+        elif (ref not in (branch, "refs/heads/" + branch, "refs/merge-requests/" + str(mr["iid"]) + "/head")
+              or pipeline.get("tag") or type(pipeline_id) is not int or pipeline_id <= 0):
+            warnings.append("无法确认当前 MR 的流水线或分支，请核对。")
+            return checks
+        else:
+            query.update(ref=ref, pipeline_id=pipeline_id)
+            checks.append(dict(name="GitLab 流水线 #" + str(pipeline_id),
+                               state=check_state(pipeline["status"]), url=web_url(pipeline.get("web_url"))))
+    if not source_id:
+        warnings.append("源项目不可用，无法读取提交检查。")
+        return checks
+    try:
+        endpoint = "projects/" + str(int(source_id)) + "/repository/commits/" + head + "/statuses?"
+        for status in api(host, endpoint + urlencode(query), True):
+            if status.get("sha") != head or status.get("ref") not in (branch, query["ref"]):
+                continue
+            if "pipeline_id" in query:
+                if "pipeline_id" in status and status["pipeline_id"] != query["pipeline_id"]:
+                    continue
+                nested = status.get("pipeline") or {}
+                if "id" in nested and nested["id"] != query["pipeline_id"]:
+                    continue
+            checks.append(dict(name=status["name"], state=check_state(status["status"]),
+                               url=web_url(status.get("target_url")), optional=bool(status.get("allow_failure"))))
+    except ValueError as error:
+        warnings.append("无法读取提交检查。" + str(error))
+    return checks
+
+
 def load(request):
     expected = request.get("expected")
     found = locate(expected["url"] if expected else request.get("reference", "").strip())
@@ -182,27 +228,7 @@ def load(request):
         return identity
     head = identity["head"]
     warnings = []
-    checks = []
-    pipeline = mr.get("head_pipeline") or mr.get("pipeline")
-    if pipeline:
-        if pipeline.get("sha") == head:
-            checks.append(dict(name="GitLab 流水线 #" + str(pipeline["id"]),
-                               state=check_state(pipeline["status"]), url=web_url(pipeline.get("web_url"))))
-        else:
-            warnings.append("GitLab 流水线提交与待审提交不同，未计入当前检查。")
-    source_id = mr.get("source_project_id")
-    if source_id:
-        try:
-            statuses = api(host, "projects/" + str(int(source_id)) + "/repository/commits/" + head + "/statuses?per_page=100", True)
-            for status in statuses:
-                if status.get("sha") != head:
-                    continue
-                checks.append(dict(name=status["name"], state=check_state(status["status"]),
-                                   url=web_url(status.get("target_url")), optional=bool(status.get("allow_failure"))))
-        except ValueError as error:
-            warnings.append("无法读取提交检查。" + str(error))
-    else:
-        warnings.append("源项目不可用，无法读取提交检查。")
+    checks = commit_checks(host, mr, head, warnings)
     threads = None
     try:
         threads = discussions(api(host, endpoint + "/discussions?per_page=100", True), head)
@@ -220,6 +246,8 @@ def load(request):
     latest = api(host, endpoint)
     if version(latest, host, path, number) != identity:
         raise ValueError("读取期间 MR 提交已改变，请刷新。")
+    if check_scope(latest) != check_scope(mr):
+        raise ValueError("读取期间 MR 分支或流水线已改变，请刷新。")
     return dict(**identity, provider="gitlab", number=number, title=mr["title"],
                 source=mr["source_branch"], target=mr["target_branch"],
                 state={"opened": "OPEN", "merged": "MERGED", "closed": "CLOSED"}.get(latest["state"], latest["state"]),

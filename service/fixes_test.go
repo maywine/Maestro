@@ -7,14 +7,29 @@ import (
 )
 
 func TestFixVerdictRequiresSeparateFinalLine(t *testing.T) {
-	for _, text := range []string{"", "MAESTRO_PASS", "说明 MAESTRO_PASS", "评审\nMAESTRO_PASS\nMAESTRO_REWORK", "评审\nMAESTRO_PASS\n补充"} {
-		if verdict, _ := fixVerdict(text); verdict == "MAESTRO_PASS" || verdict == "MAESTRO_REWORK" {
+	for _, text := range []string{
+		"", "MAESTRO_PASS", "说明 MAESTRO_PASS", "评审\nMAESTRO_PASS\nMAESTRO_REWORK", "评审\nMAESTRO_PASS\n补充",
+		"说明\nMAESTRO_READY\nMAESTRO_READY", "说明\r\n  MAESTRO_BLOCKED \r\nMAESTRO_PASS",
+		"变更\nMAESTRO_REWORK\nMAESTRO_READY", "说明\nMAESTRO_HOST",
+	} {
+		if verdict, _ := fixVerdict(text); verdict != "" {
 			t.Fatalf("unexpected verdict for %q", text)
 		}
 	}
-	verdict, summary := fixVerdict("原因\r\n已经复现\r\nMAESTRO_READY\r\n")
-	if verdict != "MAESTRO_READY" || summary != "原因\r\n已经复现" {
-		t.Fatalf("unexpected response %q: %q", verdict, summary)
+}
+
+func TestFixVerdictAllowsEnvironmentNames(t *testing.T) {
+	for _, example := range []struct{ summary, verdict string }{
+		{"已复现并修复 MAESTRO_HOST 读取问题", "MAESTRO_READY"},
+		{"原因\r\n已经复现", "MAESTRO_READY"},
+		{"已检查 MAESTRO_READY_TIMEOUT 和 MAESTRO_DATA", "MAESTRO_PASS"},
+		{"MAESTRO_HOST\n缺少对应的测试", "MAESTRO_REWORK"},
+		{"无法读取 MAESTRO_HELPER", "MAESTRO_BLOCKED"},
+	} {
+		verdict, summary := fixVerdict(example.summary + "\r\n" + example.verdict + "\r\n")
+		if verdict != example.verdict || summary != example.summary {
+			t.Errorf("unexpected response %q: %q", verdict, summary)
+		}
 	}
 }
 

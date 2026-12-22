@@ -500,7 +500,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		var pending []shipNote
 		running, required := false, 0
 		for _, c := range r.Checks {
-			if c.Optional {
+			if c.Optional || c.State == "SKIPPED" {
 				continue
 			}
 			required++

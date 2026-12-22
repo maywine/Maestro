@@ -441,6 +441,14 @@ func (f *fixRun) prompt(feedback string) string {
 		"说明复现结果、根因、修改和验证证据。可以验收时，最后一行单独输出 MAESTRO_READY。\n本轮补充信息：\n" + feedback
 }
 
+func isFixVerdict(line string) bool {
+	switch line {
+	case "MAESTRO_READY", "MAESTRO_BLOCKED", "MAESTRO_PASS", "MAESTRO_REWORK":
+		return true
+	}
+	return false
+}
+
 func fixVerdict(text string) (string, string) {
 	text = strings.TrimSpace(text)
 	split := strings.LastIndex(text, "\n")
@@ -449,8 +457,13 @@ func fixVerdict(text string) (string, string) {
 	}
 	summary := strings.TrimSpace(text[:split])
 	verdict := strings.TrimSpace(text[split+1:])
-	if summary == "" || strings.Contains(summary, "MAESTRO_") {
+	if summary == "" || !isFixVerdict(verdict) {
 		return "", clipFixText(text)
+	}
+	for line := range strings.Lines(summary) {
+		if isFixVerdict(strings.TrimSpace(line)) {
+			return "", clipFixText(text)
+		}
 	}
 	return verdict, clipFixText(summary)
 }

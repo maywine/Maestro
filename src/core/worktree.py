@@ -230,11 +230,10 @@ def fix_inspection(request, cwd, root, branch):
         return replay_check(request, cwd, prefix)
     if stage not in ("preparing", "resuming", "checking", "verifying"):
         raise ValueError("未知的缺陷修复阶段。")
-    target = root / prefix
     base = value(cwd, "symbolic-ref", "-q", "HEAD")
     head = request["tree"].get("head")
     if stage == "preparing":
-        if root.exists():
+        if os.path.lexists(root) or root.parent.resolve() != root.parent:
             raise ValueError("任务工作树已存在，请核对原任务。")
         origin = request["tree"].get("gitlab")
         if replay:
@@ -251,8 +250,29 @@ def fix_inspection(request, cwd, root, branch):
             head = value(cwd, "rev-parse", "--verify", "HEAD")
             if not head:
                 raise ValueError("无法读取项目的基准提交。")
+        if prefix and value(cwd, "cat-file", "-t", head + ":" + prefix.rstrip("/")) != "tree":
+            raise ValueError("基准版本缺少项目目录，或目录包含符号链接。")
         root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        git(cwd, "worktree", "add", "-q", "-b", branch[len("refs/heads/"):], str(root), head)
+        git(cwd, "worktree", "add", "-q", "--detach", "--no-checkout", str(root), head)
+        created = root.stat()
+        try:
+            git(root, "checkout", "-q", "--no-track", "-b", branch[len("refs/heads/"):], head)
+            return inspect_fix_tree(request, cwd, root, branch, base, head, prefix)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            attached = value(root, "symbolic-ref", "-q", "HEAD")
+            if (os.path.samestat(created, root.lstat()) and attached in ("", branch)
+                    and value(root, "rev-parse", "--verify", "HEAD") == head):
+                git(cwd, "worktree", "remove", "--force", str(root))
+                if attached == branch:
+                    git(cwd, "update-ref", "--no-deref", "-d", branch, head)
+            raise
+    return inspect_fix_tree(request, cwd, root, branch, base, head, prefix)
+
+
+def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
+    stage = request["key"]
+    target = root / prefix
+    replay = request["tree"].get("replay")
     lock = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:

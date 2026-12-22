@@ -3507,7 +3507,12 @@ elif '/discussions/' in endpoint:
     result=discussion(key)
 elif '/discussions?' in endpoint:result=[discussion(key) for key in threads]
 elif '/diffs?' in endpoint:result=[dict(new_path='demo.txt')]
-elif '/statuses?' in endpoint:result=[]
+elif '/statuses?' in endpoint:
+    result=[dict(name='unit',sha=head,ref=ref,pipeline_id=11,status='success' if fixed else 'failed'),
+            dict(name='deploy',sha=head,ref=ref,pipeline_id=11,status='skipped')]
+    if fixed:
+        result.extend([dict(name='other-branch',sha=head,ref='other',pipeline_id=12,status='failed'),
+                       dict(name='old-pipeline',sha=head,ref=ref,pipeline_id=10,status='failed')])
 elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
 else:result=info
 print(json.dumps(result))
@@ -3561,6 +3566,7 @@ print(json.dumps(result))
     const end=Date.now()+65000;
     while(Date.now()<end){
       const [row]=await h.w.shipList(h.id);
+      assert.doesNotMatch(row.detail,/需核对检查 .*SKIPPED/);
       if(row.stopped || row.detail.includes('等待人工确认合并') ||
         (jenkinsState && !row.busy && row.checks?.some(c=>c.name==='Jenkins' && c.state===jenkinsState)))return row;
       await sleep(200);
@@ -3592,10 +3598,15 @@ print(json.dumps(result))
   const row=await waitForShipment();
   assert.ok(!row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
   assert.equal(row.repairs?.length,1);
+  const repair=await h.w.fixReport(h.id,row.repairs![0]);
+  assert.match(repair.acceptance,/unit FAILURE/);
+  assert.doesNotMatch(repair.acceptance,/deploy|other-branch|old-pipeline/);
   assert.equal(builds.length,2);
   assert.deepEqual(queueReads,[101,102,102]);
   assert.equal(builds.at(-1),row.commit);
   assert.equal(row.checks?.find(c=>c.name==='Jenkins')?.state,'SUCCESS');
+  assert.equal(row.checks?.find(c=>c.name==='deploy')?.state,'SKIPPED');
+  assert.ok(!row.checks?.some(c=>c.state==='FAILURE'));
   assert.equal(git('show',row.commit+':demo.txt'),'ci-fixed');
   assert.match(git('show','-s','--format=%B',row.commit!),/Signed-off-by: Fixture/);
   assert.equal(git('status','--porcelain'),'');

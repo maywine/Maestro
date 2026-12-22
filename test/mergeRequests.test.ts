@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -40,7 +41,9 @@ exec sh -c "$cmd"
 }
 
 const lookup = 'projects/team%2Fnested%2Frepo/merge_requests?state=opened&scope=all&source_branch=feature%2Fone&per_page=100';
-const statusPath='projects/9/repository/commits/'+defaultHead+'/statuses?per_page=100';
+const statusesEndpoint='projects/9/repository/commits/'+defaultHead+'/statuses?per_page=100';
+const statusPath=statusesEndpoint+'&ref=feature%2Fone';
+const pipelineStatuses=statusPath+'&pipeline_id=17';
 const discussionsPath=endpoint+'/discussions?per_page=100';
 const responses = {
   'projects/team%2Fnested%2Frepo':{id:9},
@@ -53,9 +56,83 @@ const responses = {
     {id:'old',notes:[{id:9,body:'旧意见',resolvable:true,resolved:false,position:{head_sha:'c'.repeat(40)}}]},
     {id:'done',notes:[{id:10,body:'已解决',resolvable:true,resolved:true}]},
   ],
-  [statusPath]:[{name:'jenkins',sha:defaultHead,status:'failed',target_url:'https://ci.example.com/job/test/11/'},
-    {name:'other',sha:'c'.repeat(40),status:'success'}],
+  [pipelineStatuses]:[{name:'jenkins',ref:'feature/one',sha:defaultHead,status:'failed',target_url:'https://ci.example.com/job/test/11/'},
+    {name:'other',ref:'feature/one',sha:'c'.repeat(40),status:'success'}],
 };
+
+test('GitLab 只计入当前 MR 分支和流水线的检查，拒绝同一提交上的其他失败',async t=>{
+  const {w,id,cwd}=setup(t);
+  const mr=mrData();
+  const active={name:'unit',sha:defaultHead,ref:mr.source_branch,pipeline_id:17,status:'success'};
+  const foreign={...active,name:'other',ref:'other/branch',status:'failed'};
+  const checks=[active,foreign,{...active,name:'previous',pipeline_id:16,status:'failed'},
+    {...active,name:'other-pipeline',pipeline_id:undefined,pipeline:{id:16},status:'failed'},
+    {...active,name:'unbound',ref:null,status:'failed'}];
+  const current={...mr,head_pipeline:{...mr.head_pipeline,ref:mr.source_branch,status:'success'}};
+  saveResponses(cwd,{...responses,[endpoint]:current,[pipelineStatuses]:checks,[statusesEndpoint]:checks});
+  const result=await w.pullRequest(id);
+  assert.deepEqual(result?.checks.map(c=>[c.name,c.state]),[['GitLab 流水线 #17','SUCCESS'],['unit','SUCCESS']]);
+  assert.deepEqual(result?.warnings,[]);
+  assert.ok(readFileSync(join(cwd,'.git/requests'),'utf8').split('\n').includes(pipelineStatuses));
+  saveResponses(cwd,{...responses,[endpoint]:{...mr,head_pipeline:null},[statusPath]:[active,foreign]});
+  assert.deepEqual((await w.pullRequest(id))?.checks.map(c=>c.name),['unit']);
+  const ref='refs/merge-requests/42/head';
+  saveResponses(cwd,{...responses,[endpoint]:{...mr,head_pipeline:{...mr.head_pipeline,ref}},
+    [statusesEndpoint+'&ref='+encodeURIComponent(ref)+'&pipeline_id=17']:[{...active,ref},foreign]});
+  assert.deepEqual((await w.pullRequest(id))?.checks.map(c=>c.name),['GitLab 流水线 #17','unit']);
+  saveResponses(cwd,{...responses,[endpoint]:{...mr,head_pipeline:{...mr.head_pipeline,ref:'other',status:'failed'}}});
+  const unrelated=await w.pullRequest(id);
+  assert.deepEqual(unrelated?.checks,[]);
+  assert.match(unrelated?.warnings?.[0] || '',/流水线/);
+  const updated={...current,head_pipeline:{...current.head_pipeline,id:18}};
+  saveResponses(cwd,{...responses,[endpoint]:{versions:[current,updated]}});
+  await assert.rejects(w.pullRequest(id),/流水线/);
+});
+
+test('修复工作树在创建前检查 MR 项目目录，创建后核对失败只回收本次资源',async t=>{
+  const {dir,cwd,project}=setup(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const commit=(title:string)=>{
+    git('add','.');
+    git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm',title);
+    return git('rev-parse','HEAD');
+  };
+  writeFileSync(join(cwd,'base.txt'),'base');
+  const before=commit('before');
+  const subdir=join(cwd,'src','子目录');
+  mkdirSync(subdir,{recursive:true});
+  writeFileSync(join(subdir,'file.txt'),'content');
+  const head=commit('project');
+  const worktrees=git('worktree','list','--porcelain');
+  const branches=()=>git('for-each-ref','--format=%(refname)','refs/heads/maestro');
+  const prepare=(id:string,head:string)=>inspectHost({...project,cwd:subdir},'worktree',
+    {mode:'fixInspect',key:'preparing',id,tree:{gitlab:{head}}});
+  const hook=join(cwd,'.git/hooks/post-checkout');
+  const marker=join(dir,'checkout');
+  writeFileSync(hook,'#!/bin/sh\ntouch "$HOME/checkout"\n',{mode:0o700});
+  for(let attempt=0;attempt<2;attempt++){
+    await assert.rejects(prepare(randomUUID(),before),/项目目录/);
+    assert.ok(!existsSync(marker));
+    assert.equal(git('worktree','list','--porcelain'),worktrees);
+    assert.equal(branches(),'');
+  }
+  writeFileSync(hook,'#!/bin/sh\nmv src moved\n',{mode:0o700});
+  const id=randomUUID();
+  await assert.rejects(prepare(id,head),/工作树|项目目录/);
+  assert.ok(!existsSync(join(dir,'.local/share/maestro/worktrees',id)));
+  assert.equal(git('worktree','list','--porcelain'),worktrees);
+  assert.equal(branches(),'');
+  writeFileSync(hook,'#!/bin/sh\nexit 1\n',{mode:0o700});
+  await assert.rejects(prepare(id,head));
+  assert.equal(git('worktree','list','--porcelain'),worktrees);
+  assert.equal(branches(),'');
+  rmSync(hook);
+  git('branch','maestro/'+id,head);
+  await assert.rejects(prepare(id,head));
+  assert.equal(branches(),'refs/heads/maestro/'+id);
+  assert.equal(git('worktree','list','--porcelain'),worktrees);
+  assert.equal(readFileSync(join(subdir,'file.txt'),'utf8'),'content');
+});
 
 test('发布按已核对的远端旧值更新分支，保留并发删除、回退和同名新分支',async t=>{
   const {cwd,dir,project}=setup(t);
