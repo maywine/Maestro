@@ -3,6 +3,7 @@ import {ArrowLeft,RefreshCw} from 'lucide-react';
 import {classify,efficiencySummary,type Efficiency} from '../core/automation.ts';
 import type {Project,FixRun} from '../core/types.ts';
 import type {LessonOption} from '../core/causes.ts';
+import {scannableLessons} from '../core/causes.ts';
 import type {ProjectAction} from '../core/projectTools.ts';
 import {api,Dialog,ErrorLine,explain} from './shared.tsx';
 import {Shipments} from './Shipping.tsx';
@@ -162,13 +163,14 @@ function Prevention({project,select}:{project:Project;select:(id:string)=>void})
     wait(true);fail('');pick(undefined);results([]);notify('');
     try{
       const matches=[];
-      for(const option of options){
+      const {valid,warning}=scannableLessons(options);
+      for(const option of valid){
         const rows=await api.preventionScan(project.id,option);
         const paths=[...new Set(rows.map(row=>row.path))];
         if(paths.length)matches.push({option,paths});
       }
       matches.sort((a,b)=>b.paths.length-a.paths.length);
-      results(matches);notify('发现 '+matches.length+' 条可能适用的建议。请核对触发条件。');
+      results(matches);notify(warning+'发现 '+matches.length+' 条可能适用的建议。请核对触发条件。');
     }catch(cause){fail(explain(cause));}finally{wait(false);}
   }
   return <>

@@ -123,11 +123,18 @@ func registerDirectoryEntry(tx *sql.Tx, entry directoryEntry) error {
 	return err
 }
 
+type blockedFix struct {
+	ID    string `json:"id"`
+	Cwd   string `json:"cwd"`
+	Issue string `json:"issue"`
+}
+
 func (j *journal) sessionDirectory(p params) (any, error) {
 	result := struct {
-		Deleted  []deletedSession `json:"deleted,omitempty"`
-		Revision int64            `json:"revision"`
-		Sessions []directoryEntry `json:"sessions"`
+		BlockedFixes []blockedFix     `json:"blockedFixes,omitempty"`
+		Deleted      []deletedSession `json:"deleted,omitempty"`
+		Revision     int64            `json:"revision"`
+		Sessions     []directoryEntry `json:"sessions"`
 	}{}
 	err := j.transact(func(tx *sql.Tx) error {
 		for _, entry := range p.Directory {
@@ -136,6 +143,22 @@ func (j *journal) sessionDirectory(p params) (any, error) {
 			}
 		}
 		if err := tx.QueryRow("SELECT revision FROM directory_version WHERE id=1").Scan(&result.Revision); err != nil {
+			return err
+		}
+		blocked, err := tx.Query(`SELECT id,cwd,json_extract(CAST(data AS TEXT),'$.issue') FROM fix_runs
+ WHERE phase='blocked' AND COALESCE(json_extract(CAST(data AS TEXT),'$.main'),'')='' ORDER BY rowid`)
+		if err != nil {
+			return err
+		}
+		defer blocked.Close()
+		for blocked.Next() {
+			var f blockedFix
+			if err := blocked.Scan(&f.ID, &f.Cwd, &f.Issue); err != nil {
+				return err
+			}
+			result.BlockedFixes = append(result.BlockedFixes, f)
+		}
+		if err := blocked.Err(); err != nil {
 			return err
 		}
 		if result.Revision == p.After && len(p.Directory) == 0 {

@@ -71,7 +71,7 @@ export function Shipments({projectId,id,delivery=false,select}:{
   projectId:string; id?:string; delivery?:boolean; select?:(id:string)=>void;
 }){
   const [rows,setRows]=useState<Shipment[]>();
-  const [editing,edit]=useState(false);
+  const [editing,edit]=useState('');
   const [error,fail]=useState('');
   const [version,refresh]=useState(0);
   const [busy,wait]=useState(false);
@@ -97,16 +97,16 @@ export function Shipments({projectId,id,delivery=false,select}:{
   const body=<>
     <ErrorLine>{error}</ErrorLine>
     {!rows&&!error&&<p role="status">读取发布记录…</p>}
-    {rows?.length===0&&(id ? editing?<Plan projectId={projectId} id={id} delivery={delivery} started={()=>{edit(false);refresh(n=>n+1);}} cancel={()=>edit(false)}/>:
-      <button className="btn small" onClick={()=>edit(true)}>核对提交与发布</button>:<p className="fix-note">在已通过的修复报告或交付工作树中选择「提交与发布」。</p>)}
-    {id&&rows?.length===1&&!rows[0].push&&rows[0].state==='done'&&rows[0].commit&&
-      (editing?<Plan projectId={projectId} id={id} delivery={delivery} local={rows[0]} started={()=>{edit(false);refresh(n=>n+1);}} cancel={()=>edit(false)}/>:
-        <button className="btn small" onClick={()=>edit(true)}>核对远端并推送已有提交</button>)}
+    {rows?.length===0&&(id ? editing===id?<Plan projectId={projectId} id={id} delivery={delivery} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
+      <button className="btn small" onClick={()=>edit(id)}>核对提交与发布</button>:<p className="fix-note">在已通过的修复报告或交付工作树中选择「提交与发布」。</p>)}
     {rows?.map(row=><section key={row.id} className="ship-row">
       <div className="batch-nav"><strong>{row.title}</strong><span data-phase={row.stopped?'blocked':row.state==='done'?'passed':''}>{row.stopped&&row.state!=='done'?'已暂停 · ':''}{stages[row.state]}</span></div>
       <p className="lesson-text">{row.detail}</p>
       {row.stopped&&['trigger','push','reply','commit'].includes(row.state)&&<p className="ci-warning">上次操作可能已生效。请先核对分支、MR、讨论和构建记录，继续可能再次发起请求。</p>}
       {row.local&&<p className="fix-note">{row.local} · {row.commit}</p>}
+      {(row.canPublishCommit||!row.push&&row.state==='done'&&row.commit)&&
+        (editing===row.id?<Plan projectId={projectId} id={row.id} delivery={delivery} local={row} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
+          <button className="btn small" onClick={()=>edit(row.id)}>{row.push?'更正目标分支并重新核对':'核对远端并推送已有提交'}</button>)}
       {row.mr?.url&&<p>{row.mr.url}</p>}
       {row.push&&<p>返修 {row.repairs?.length??0} / {row.limit} · {row.branch} → {row.target}</p>}
       {row.checks?.map((c,i)=><p key={i}>{c.name} · {c.state} <small>{c.url}</small></p>)}

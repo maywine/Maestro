@@ -17,7 +17,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { localMac } from '../src/core/types.ts';
 import { Store } from '../src/core/store.ts';
-import { turnReports } from '../src/ui/reviewNotes.ts';
+import {efficiencySummary} from '../src/core/automation.ts';
+import { checkEvidenceURL, turnReports } from '../src/ui/reviewNotes.ts';
 import { Workspace } from '../src/core/workspace.ts';
 import { messageInput, projectInput } from '../src/core/input.ts';
 import { Rpc } from '../src/core/rpc.ts';
@@ -2704,6 +2705,7 @@ test('独立审阅缺少结论、审阅期间改动和超出范围的变更不�
   for (const [acceptance,scope,reason] of [
     ['缺少结论','demo.txt',/结论/],
     ['审阅改动文件','demo.txt',/变化/],
+    ['审阅改动文件并要求复审','demo.txt',/变化/],
     ['只允许修改 src','src',/授权路径/],
   ] as const) {
     const id=randomUUID();
@@ -2713,6 +2715,7 @@ test('独立审阅缺少结论、审阅期间改动和超出范围的变更不�
       return item.phase==='blocked' && item;
     });
     assert.match(run.steps.at(-1)!.detail!,reason);
+    assert.equal(run.reworks,0);
     await h.w.fixDecision(h.id,id,run.steps.length,'close');
   }
 });
@@ -2794,6 +2797,10 @@ test('跨仓库 MR 在提交前拒绝推送授权，仍可仅本地提交',async
   await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
   const allowed=await h.w.shipPreview(h.id,id,false);
   assert.ok(allowed.remoteKey);
+  saveResponses(cwd,{[endpoint]:'503'});
+  const offline=await h.w.shipPreview(h.id,id,false);
+  assert.equal(offline.remoteKey,'');
+  assert.match(offline.pushDisabledReason||'',/远端核对失败/);
   saveResponses(cwd,{...responses,[endpoint]:{...local,source_project_id:11}});
   const preview=await h.w.shipPreview(h.id,id,false);
   assert.equal(preview.repo,'');
@@ -2817,7 +2824,9 @@ test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变
   writeFileSync(join(cwd,'local-only'),'present');
   git('add','local-only');
   git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','local change');
-  const input = {...fix,gitlab:{head,base:defaultBase,url:mrUrl}};
+  const build='https://ci.example.com/job/tests/42/';
+  const evidence=checkEvidenceURL(build+'?token=private-fixture#signature');
+  const input = {...fix,acceptance:'单元测试失败 '+evidence,gitlab:{head,base:defaultBase,url:mrUrl}};
   const valid = mrData(head), updated = mrData(git('rev-parse','HEAD'));
   const client = h.connect();
   try {
@@ -2837,6 +2846,11 @@ test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变
   assert.equal(stale.phase,'blocked');
   assert.match(stale.steps.at(-1)?.detail || '',/提交已改变/);
   assert.equal(stale.main,undefined);
+  const warning=await until(()=>h.w.index().inbox.find(i=>i.anchor==='fix-'+stale.id));
+  assert.equal(warning.projectId,h.id);
+  assert.equal(warning.sessionId,'');
+  await h.w.fixDecision(h.id,stale.id,stale.steps.length,'close');
+  await until(()=>!h.w.index().inbox.some(i=>i.anchor==='fix-'+stale.id));
   const changed = await attempt([valid,valid,updated]);
   assert.equal(changed.phase,'blocked');
   assert.equal(changed.steps.at(-2)?.phase,'verifying');
@@ -2845,6 +2859,13 @@ test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变
   assert.equal(run.phase,'passed',JSON.stringify(run.steps));
   assert.equal(run.baseHead,head);
   assert.deepEqual(run.gitlab,input.gitlab);
+  assert.equal(run.acceptance,'单元测试失败 '+build);
+  for(const remote of [run.main!,run.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remote);
+    const prompt=h.w.store.history(session.id).messages.find(m=>m.kind==='user')!.body;
+    assert.ok(prompt.includes(build));
+    assert.doesNotMatch(prompt,/private-fixture|signature/);
+  }
   assert.equal(git('-C',run.tree!.cwd,'rev-parse','HEAD'),head);
   assert.ok(existsSync(join(cwd,'local-only')));
 });
@@ -2870,6 +2891,34 @@ async function replayProject(t: TestContext, command = 'sh regression.sh', expec
   const plan = {cases:[item.id],variants:[{agent:'codex' as const,model:'second-model',effort:'high'}],limit:0};
   return {h,git,item,action,plan};
 }
+
+test('回放暂停后不能与同批其他配置并发恢复',async t=>{
+  const command='echo check >> "$HOME/calls"; n=$(grep -c check "$HOME/calls"); if test "$n" -eq 3 || test "$n" -eq 4; then while ! test -f "$HOME/continue-$n"; do sleep 0.05; done; fi; sh regression.sh';
+  const {h,plan}=await replayProject(t,command);
+  const home=join(h.project.cwd,'..');
+  const id=randomUUID();
+  const count=()=>existsSync(join(home,'calls'))?readFileSync(join(home,'calls'),'utf8').trim().split('\n').length:0;
+  const release=(n:number)=>writeFileSync(join(home,'continue-'+n),'');
+  try{
+    await h.w.replayStart(h.id,id,{...plan,variants:[...plan.variants,{agent:'agy',model:'',effort:''}]});
+    await until(()=>count()===3);
+    const [first]=await h.w.replayResults(h.id,id);
+    const report=()=>h.w.fixReport(h.id,first.id);
+    await h.w.fixDecision(h.id,first.id,(await report()).steps.length,'pause');
+    release(3);
+    await until(()=>count()===4);
+    const blocked=await report();
+    assert.equal(blocked.phase,'blocked');
+    await assert.rejects(h.w.fixDecision(h.id,first.id,blocked.steps.length,'resume','继续'),/同批次/);
+    assert.equal(count(),4);
+    release(4);
+    await until(async()=>(await h.w.replayResults(h.id,id))[1].phase==='passed');
+    await h.w.fixDecision(h.id,first.id,blocked.steps.length,'resume','继续');
+    await until(async()=>(await report()).phase==='closed');
+    assert.equal(count(),7);
+    assert.equal((await report()).evaluation,'failed');
+  }finally{release(3);release(4);}
+});
 
 test('历史回放按相同版本离线比较两组模型，独立测试与原修复不进入工作区和提示', async t=>{
   const {h,git,item,plan,action} = await replayProject(t);
@@ -3404,12 +3453,29 @@ test('交付工作树移动失败后回收分支，可用相同编号重试',asy
   assert.equal(ready.tree!.id,treeId);
 });
 
+test('批量归档在签署提交前拒绝超长授权范围，仍可取消归档后提交',async t=>{
+  const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+  git('config','user.name','Test');
+  git('config','user.email','test@invalid');
+  for(const item of plan.items)item.scope+='\n'+item.issue+'/src'.repeat(300);
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const check=await until(async()=>{const c=(await report()).checks?.[0];return c?.delivery?.state==='ready' && c;});
+  const preview=await h.w.shipPreview(h.id,check.id,true);
+  await assert.rejects(h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,archive:true}),/2000/);
+  assert.deepEqual(await h.w.shipList(h.id),[]);
+  await h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,archive:false});
+  await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+});
+
 for(const length of [3300,4100]){
   test('批量交付归档保留每个任务的完整验收条件 '+length,async t=>{
     const {h,id,action,plan,git,report}=await integrationProject(t,'true');
     git('config','user.name','Test');
     git('config','user.email','test@invalid');
-    for(const item of plan.items)item.acceptance+='条件开始'+'验'.repeat(length)+'条件结束';
+    for(const item of plan.items){
+      item.acceptance+='条件开始'+'验'.repeat(length)+'条件结束';
+      item.scope+='\n'+'src/'.repeat(300)+'lib';
+    }
     const expected=plan.items.map(item=>item.issue+' '+item.acceptance).join('\n');
     await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
     const check=await until(async()=>{const item=(await report()).checks?.[0];return item?.delivery?.state==='ready' && item;});
@@ -3417,6 +3483,7 @@ for(const length of [3300,4100]){
     await h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,push:false,archive:true});
     await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
     const [saved]=(await h.w.replayCatalog(h.id)).cases;
+    assert.equal(saved.scope.split('\n').length,4);
     assert.equal(saved.acceptance.length,expected.length);
     assert.equal(saved.acceptance,expected);
     if(length===4100){
@@ -3553,6 +3620,7 @@ test('发布链路在隔离远端签署提交、创建 MR、按 CI 与讨论自�
   git('config','user.name','Fixture');
   git('config','user.email','test@invalid');
   git('init','-q','--bare',join(root,'remote.git'));
+  git('push','-q',join(root,'remote.git'),'HEAD:refs/heads/main','HEAD:refs/heads/stable');
   const bridge=join(root,'bridge.sh');
   writeFileSync(bridge,'#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "$HOME/remote.git";; *git-receive-pack*) exec git-receive-pack "$HOME/remote.git";; *) exit 1;; esac\n',{mode:0o700});
   git('config','core.sshCommand',quote(bridge));
@@ -3571,19 +3639,22 @@ if method!='GET':
         print(method,endpoint,file=output)
     payload=json.load(sys.stdin)
 if endpoint=='projects/team%2Frepo':
+    if (home/'reject-first-push').exists():
+        sys.exit(1)
     print(json.dumps(dict(id=9,default_branch='main')))
     sys.exit(0)
-ref=git('for-each-ref','--format=%(refname:short)','refs/heads')
+ref=git('for-each-ref','--format=%(refname:short)','refs/heads/maestro-release')
 head=git('rev-parse',ref)
 base=git('rev-list','--max-parents=0',ref)
 fixed=git('show',head+':demo.txt')=='ci-fixed'
-info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='main',sha=head,
+info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='stable',sha=head,
           web_url='https://gitlab.example.com/team/repo/-/merge_requests/1',source_project_id=9,
           changes_count='1',diff_refs=dict(head_sha=head,base_sha=base),
           head_pipeline=dict(id=11,sha=head,status='success' if fixed else 'failed'))
 threads={'ab':5,'cd':7}
 def discussion(key):
-    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例')]
+    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例',
+                position=dict(new_path='demo.txt',new_line=threads[key]+10))]
     if (home/('posted-'+key)).exists():notes.append(dict(id=threads[key]+1,body='reply'))
     if key=='cd' and (home/'new-reply').exists():notes.append(dict(id=10,body='新增意见'))
     return dict(id=key,notes=notes)
@@ -3610,7 +3681,9 @@ elif '/statuses?' in endpoint:
         result.extend([dict(name='other-branch',sha=head,ref='other',pipeline_id=12,status='failed'),
                        dict(name='old-pipeline',sha=head,ref=ref,pipeline_id=10,status='failed')])
 elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
-else:result=info
+else:
+    if method=='GET' and (home/'closed').exists():info['state']='closed'
+    result=info
 print(json.dumps(result))
 `);
   await h.w.fixStart(h.id,id,fix,action.id);
@@ -3654,9 +3727,31 @@ print(json.dumps(result))
   const base='http://127.0.0.1:'+address.port;
   mkdirSync(join(root,'.config/maestro'),{recursive:true});
   writeFileSync(join(root,'.config/maestro/jenkins.json'),JSON.stringify({url:base}),{mode:0o600});
-  const policy={...preview,push:true,archive:true,review:true,reply:true,resolve:true,limit:1,jenkins:base+'/job/unit/',trigger:true};
+  const policy={...preview,target:'stable',push:true,archive:true,review:true,reply:true,resolve:true,limit:1,jenkins:base+'/job/unit/',trigger:true};
   await assert.rejects(h.w.shipStart(h.id,id,false,'bad',policy),/发布内容/);
   await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,remoteKey:'bad'}),/仓库/);
+  for(const target of ['bad branch','not-created',preview.branch]){
+    await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,target}),/分支/);
+  }
+  assert.equal(git('branch','--list','maestro-release/*'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false});
+  const saved=await until(async()=>{const [s]=await h.w.shipList(h.id);return s.state==='done' && s;});
+  const original=await h.w.fixReport(h.id,id);
+  writeFileSync(join(original.tree!.cwd,'demo.txt'),'later edits');
+  const signed=await h.w.shipPreview(h.id,id,false);
+  assert.equal(signed.commit,saved.commit);
+  assert.deepEqual(signed.paths,['demo.txt']);
+  git('update-ref','refs/heads/'+saved.local,saved.base);
+  await assert.rejects(h.w.shipPreview(h.id,id,false),/本地提交/);
+  git('update-ref','refs/heads/'+saved.local,saved.commit!);
+  writeFileSync(join(root,'reject-first-push'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,target:'main'});
+  const stopped=await until(async()=>{const [s]=await h.w.shipList(h.id);return s.stopped && s;});
+  assert.equal(stopped.state,'push');
+  assert.ok(stopped.canPublishCommit);
+  assert.equal((await h.w.shipPreview(h.id,id,false)).commit,saved.commit);
+  rmSync(join(root,'reject-first-push'));
+  writeFileSync(join(root,'closed'),'');
   await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,policy);
   const waitForShipment=async(jenkinsState?:string)=>{
     const end=Date.now()+65000;
@@ -3669,6 +3764,16 @@ print(json.dumps(result))
     }
     assert.fail('等待发布状态超时');
   };
+  const stale=await waitForShipment();
+  assert.equal(stale.state,'trigger',JSON.stringify(stale));
+  assert.equal(stale.target,'stable');
+  assert.equal(builds.length,0);
+  await h.w.shipControl(h.id,id,stale.updated,'continue');
+  const stillClosed=await waitForShipment();
+  assert.equal(stillClosed.state,'trigger');
+  assert.equal(builds.length,0);
+  rmSync(join(root,'closed'));
+  await h.w.shipControl(h.id,id,stillClosed.updated,'continue');
   const failed=await waitForShipment();
   assert.ok(failed.stopped && failed.state==='reply',JSON.stringify(failed));
   assert.ok(existsSync(join(root,'resolved-ab')) && existsSync(join(root,'posted-cd')));
@@ -3696,6 +3801,8 @@ print(json.dumps(result))
   assert.equal(row.repairs?.length,1);
   const repair=await h.w.fixReport(h.id,row.repairs![0]);
   assert.match(repair.acceptance,/unit FAILURE/);
+  assert.match(repair.acceptance,/demo.txt:15 .*#note_5/);
+  assert.match(repair.acceptance,/demo.txt:17 .*#note_7/);
   assert.doesNotMatch(repair.acceptance,/deploy|other-branch|old-pipeline/);
   assert.equal(builds.length,2);
   assert.deepEqual(queueReads,[101,102,102]);
@@ -3724,16 +3831,23 @@ test('效率记录区分人工投入和等待，二级验收按顺序执行且�
   assert.match(text,/已重试.*[\s\S]*first[\s\S]*second/);
   await h.w.effortSave(h.id,id,12);
   assert.equal((await h.w.efficiency(h.id))[0].minutes,12);
+  const alias=h.w.addProject({...h.project,name:'同目录入口'});
+  const all=efficiencySummary([...await h.w.efficiency(h.id),...await h.w.efficiency(alias)]);
+  assert.equal(all.total,1);
+  assert.equal(all.minutes,12);
   assert.equal(await h.w.collectLessons(h.id),1);
   assert.equal(await h.w.collectLessons(h.id),0);
   const [option]=h.w.lessonOptions(h.id);
   assert.ok(option.local);
+  const legacy=h.w.saveLesson(h.id,{cause:'历史建议',keywords:'有效',prevention:'检查',shared:false,applied:false},[]);
+  h.w.store.db.prepare("UPDATE cause_lessons SET keywords='C' WHERE id=?").run(legacy);
   writeFileSync(join(h.project.cwd,'page.txt'),'排序');
   execFileSync('git',['add','page.txt'],{cwd:h.project.cwd});
   execFileSync('git',['-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','pagination'],{cwd:h.project.cwd});
   assert.equal((await h.w.preventionScan(h.id,option))[0]?.path,'page.txt');
   assert.equal(h.w.preventionWatch(h.id,true).watching,true);
   const suggestions=await until(()=>h.w.preventionWatch(h.id).matches[0]);
+  assert.match(h.w.preventionWatch(h.id).error||'',/跳过 1 条/);
   assert.deepEqual(suggestions.paths,['page.txt']);
   assert.equal(h.w.preventionWatch(h.id,false).watching,false);
   assert.equal(h.w.collectionSetting(h.id,true),true);

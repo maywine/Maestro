@@ -42,7 +42,9 @@ test('跨项目仅提供明确共享的预防建议，不传递工单、项目�
   assert.equal(lessonOptions(store,b).length,0);
   assert.throws(()=>selectedGuidance(store,b,[first]),/重新选择/);
   assert.throws(()=>manageLessons(store,b,['fix:abc'],'assign',first),/不属于/);
-  saveLesson(store,a,{...draft,shared:true,previous:first},[]);
+  assert.throws(()=>saveLesson(store,a,{...draft,keywords:'C, 🎲',previous:first},[]),/关键词/);
+  saveLesson(store,a,{...draft,shared:true,previous:first},['ticket:AUTO-1']);
+  assert.deepEqual(lessonLibrary(store,a).links,{'ticket:ISSUE-2':id});
   const [option]=lessonOptions(store,b);
   assert.equal(option.local,false);
   assert.deepEqual(matchLessons([option],'Stable Sort 分页').at(0)?.hits,['分页','stable sort']);

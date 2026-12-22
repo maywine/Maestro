@@ -1,6 +1,6 @@
 import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, ReplayCase, ReplayPlan, RoutineInput, TreeInspection, MessageInput } from './types.ts';
 import type {ShipPolicy} from './automation.ts';
-import {normalizeCause} from './causes.ts';
+import {normalizeCause,scannableLessons,searchKeywords} from './causes.ts';
 import type { BatchAction, FixBatchPlan } from './fixBatches.ts';
 import type { LessonDraft, LessonRef } from './causes.ts';
 import { lessonLibrary, lessonOptions, manageLessons, saveLesson, selectedGuidance } from './lessonStore.ts';
@@ -125,9 +125,20 @@ export class Workspace extends EventEmitter {
         worktree: this.store.tree(s.id), deletionBlock: meta.fixPhase && !['closed','passed'].includes(meta.fixPhase)
           ? '请先结束缺陷修复任务。' : deletionBlock(meta.state,pending,meta.queue?.length)};
     });
-    const decisions = sessions.filter(s => s.fixMain && s.fixPhase === 'blocked').map(s => ({
+    const projects=this.store.sidebarProjects();
+    const decisions:WorkspaceIndex['inbox'] = sessions.filter(s => s.fixMain && s.fixPhase === 'blocked').map(s => ({
       sessionId:s.id, anchor:'fix-'+s.fixId, title:'缺陷修复等待决策'
     }));
+    const seen=new Set<string>();
+    for(const project of projects){
+      for(const fix of this.directory.blockedFixes.get(project.target)??[]){
+        const key=JSON.stringify([fix.service,fix.id]);
+        if(fix.cwd!==project.cwd || seen.has(key))continue;
+        seen.add(key);
+        if(sessions.some(s=>s.fixMain && s.fixId===fix.id && this.store.replica(s.id)?.service===fix.service))continue;
+        decisions.push({projectId:project.id,sessionId:'',anchor:'fix-'+fix.id,title:'缺陷修复等待决策 · '+fix.issue});
+      }
+    }
     const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
       sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
     }));
@@ -135,7 +146,7 @@ export class Workspace extends EventEmitter {
       hosts: this.store.hosts(), worktrees: this.store.worktrees(),
       reconnects: Array.from(this.retries, ([target, {retryAt}]) => ({target, retryAt})),
       inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),decisions,alerts),
-      projects: this.store.sidebarProjects(),
+      projects,
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
       sessions: sessions.toSorted((a, b) => a.sidebarPosition - b.sidebarPosition),
     };
@@ -477,8 +488,8 @@ export class Workspace extends EventEmitter {
     return rpc.request('shipControl',{project,id,after,key,confirmed:true});
   }
   async efficiency(projectId:string) {
-    const project=this.store.project(projectId),{rpc}=await this.remote(project);
-    return rpc.request('efficiency',{project});
+    const project=this.store.project(projectId),{rpc,identity}=await this.remote(project);
+    return (await rpc.request('efficiency',{project})).map(row=>({...row,service:identity}));
   }
   async effortSave(projectId:string,id:string,minutes:number) {
     const project=this.store.project(projectId),{rpc}=await this.remote(project);
@@ -496,7 +507,8 @@ export class Workspace extends EventEmitter {
     const project=this.store.project(projectId),{rpc}=await this.remote(project);
     const item=this.lessonOptions(projectId).find(o=>o.id===ref.id && o.revision===ref.revision);
     if(!item) throw new Error('建议已更新或已取消共享。');
-    const checkIds=[...new Set(item.keywords.split(/[,，、;；\n]/u).map(k=>k.trim()).filter(k=>k.length>=2 && k.length<=80))].slice(0,30);
+    const checkIds=searchKeywords(item.keywords);
+    if (!checkIds.length) return [];
     return rpc.request('preventionScan',{project,checkIds,confirmed:true},120000);
   }
   private watchAt=0;
@@ -520,17 +532,18 @@ export class Workspace extends EventEmitter {
   private async inspectPrevention(projectId:string) {
     if(this.scanning.has(projectId))return;
     this.scanning.add(projectId);
-    const matches=[];
+    const matches:{id:string;revision:number;paths:string[]}[]=[];
     try{
-      for(const option of this.lessonOptions(projectId)){
+      const {valid,warning}=scannableLessons(this.lessonOptions(projectId));
+      for(const option of valid){
         if(this.closed||!this.preventionWatch(projectId).watching)return;
         const rows=await this.preventionScan(projectId,option);
         if (rows.length)matches.push({id:option.id,revision:option.revision,paths:[...new Set(rows.map(r=>r.path))]});
       }
       if(!this.closed&&this.preventionWatch(projectId).watching)
-        this.watchResults.set(projectId,{time:Date.now(),matches,error:''});
+        this.watchResults.set(projectId,{time:Date.now(),matches,error:warning});
     }catch(e){
-      this.watchResults.set(projectId,{time:Date.now(),matches:[],error:e instanceof Error?e.message:String(e)});
+      this.watchResults.set(projectId,{time:Date.now(),matches,error:e instanceof Error?e.message:String(e)});
     }finally{this.scanning.delete(projectId);}
   }
   private collectAt=0;
@@ -556,7 +569,7 @@ export class Workspace extends EventEmitter {
     for (const {id,finding} of history.evidence) {
       if(seen.get(projectId,id))continue;
       const key=normalizeCause(finding.cause);
-      if (!key||!finding.prevention.trim()||!finding.keywords.trim()) continue;
+      if (!key||!finding.prevention.trim()||!searchKeywords(finding.keywords).length) continue;
       if(known.has(key)){remember.run(projectId,id);continue;}
       this.saveLesson(projectId,{...finding,shared:false,applied:false},[]);
       remember.run(projectId,id);count++; known.add(key);

@@ -9,6 +9,7 @@ import {once} from 'node:events';
 import {test,type TestContext} from 'node:test';
 import {Store} from '../src/core/store.ts';
 import {inspectHost} from '../src/core/ssh.ts';
+import {checkEvidenceURL} from '../src/ui/reviewNotes.ts';
 import {Workspace} from '../src/core/workspace.ts';
 import {defaultBase,defaultHead,endpoint,glabFixture,mrData,mrUrl,repoPath,saveResponses} from './gitlabFixture.ts';
 
@@ -44,6 +45,13 @@ const lookup = 'projects/team%2Fnested%2Frepo/merge_requests?state=opened&scope=
 const statusesEndpoint='projects/9/repository/commits/'+defaultHead+'/statuses?per_page=100';
 const statusPath=statusesEndpoint+'&ref=feature%2Fone';
 const pipelineStatuses=statusPath+'&pipeline_id=17';
+
+test('手动选择检查时只保留可公开的构建路径',()=>{
+  const link='https://ci.example.com/job/unit/18/';
+  assert.equal(checkEvidenceURL(link+'?token=fixture#signature'),link);
+  assert.equal(checkEvidenceURL('https://user:pass@ci.example.com/job/'),'');
+  assert.equal(checkEvidenceURL('invalid?token=fixture'),'');
+});
 const discussionsPath=endpoint+'/discussions?per_page=100';
 const responses = {
   'projects/team%2Fnested%2Frepo':{id:9},
@@ -149,6 +157,7 @@ test('发布按已核对的远端旧值更新分支，保留并发删除、回�
   const bare=join(dir,'remote.git');
   git('clone','-q','--bare',cwd,bare);
   const remote=(...args:string[])=>git('-C',bare,...args);
+  remote('update-ref','refs/heads/main',base);
   const head=()=>remote('for-each-ref','--format=%(objectname)',ref);
   writeFileSync(join(dir,'bridge.sh'),`#!/bin/sh
 set -eu
@@ -166,12 +175,19 @@ esac
 `,{mode:0o700});
   git('config','core.sshCommand','"$HOME/bridge.sh"');
   const origin=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch,target:'main'}});
-  const push=(change:string,existing=true,expected=base)=>{
+  const push=(change:string,existing=true,expected=base,discussion?:object)=>{
     writeFileSync(join(dir,'change'),change);
-    saveResponses(cwd,{...responses,[endpoint]:mrData(expected),[lookup]:[mrData(sha)]});
+    saveResponses(cwd,{...responses,[endpoint]:mrData(expected),[lookup]:[mrData(sha)],[endpoint+'/discussions/thread']:discussion});
     const mr=existing?{url:mrUrl,head:expected,base:defaultBase}:undefined;
-    return inspectHost(project,'gitlab',{action:'releasePush',cwd,ship:{...origin,mr,base:expected,local:branch,commit:sha}});
+    const pending=discussion?[{id:'thread',note:7,last:7,text:'@alice  失败',path:'demo.txt',line:4}]:[];
+    return inspectHost(project,'gitlab',{action:'releasePush',cwd,ship:{...origin,mr,base:expected,local:branch,commit:sha,pending,reply:false}});
   };
+  remote('update-ref',ref,base);
+  const first={id:7,author:{username:'alice'},body:'失败',resolvable:true,resolved:false,position:{new_path:'demo.txt',new_line:4}};
+  for(const notes of [[{...first,body:'撤回'}],[{...first,resolved:true}],[{...first,position:{new_path:'demo.txt',new_line:8}}],[first,{id:8,body:'新增'}]]){
+    await assert.rejects(push('none',true,base,{id:'thread',notes}),/变化|解决|新回复/);
+    assert.equal(head(),base);
+  }
   for(const [change,expected] of [['delete',''],['rewind',ancestor],['create',ancestor],['same',sha]]){
     await t.test(change,async()=>{
       const existing=change==='delete'||change==='rewind';
@@ -195,7 +211,7 @@ esac
 test('讨论已关闭时只确认既有回复，拦截回复之前插入的其他意见',async t=>{
   const {cwd,project}=setup(t);
   const {repo,remoteKey}=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch:'feature/one',target:'main'}});
-  const note={id:'thread',last:7,text:'@alice  失败',replyId:9};
+  const note={id:'thread',note:7,last:7,text:'@alice  失败',replyId:9};
   const ship={repo,remoteKey,branch:'feature/one',target:'main',commit:defaultHead,mr:{url:mrUrl},
     reply:true,resolve:true,pending:[note]};
   const retry=(notes:object[])=>{

@@ -203,6 +203,7 @@ func (sv *server) runEvaluations() {
 }
 func (sv *server) archiveCandidate(r *shipment, tests []string) {
 	if !validFixScope(r.Template.Scope) {
+		r.Detail += " 回放案例未保存。请核对修改范围及 2000 字符限制。"
 		return
 	}
 	c := replayCase{ID: uuid.NewString(), Issue: r.Template.Issue, Acceptance: r.Template.Acceptance, Command: r.Template.Command, Scope: r.Template.Scope,

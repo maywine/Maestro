@@ -128,6 +128,19 @@ export function analyzeCauses(evidence: CauseEvidence[], library: LessonLibrary,
   };
 }
 
+export function searchKeywords(text:string){
+  return [...new Set(text.split(/[,，、;；\n]/u).map(k=>k.trim()).filter(k=>{
+    const length=Array.from(k).length;
+    return length>=2 && length<=80 && !k.includes('\0');
+  }))].slice(0,30);
+}
+
+export function scannableLessons(options:LessonOption[]){
+  const valid=options.filter(item=>searchKeywords(item.keywords).length);
+  const skipped=options.length-valid.length;
+  return {valid,warning:skipped?'已跳过 '+skipped+' 条缺少可搜索关键词的建议。请补充 2 至 80 个字符的关键词。':''};
+}
+
 export function matchLessons(options: LessonOption[], description: string) {
   const text = normalizeCause(description);
   return options.map(lesson=>{

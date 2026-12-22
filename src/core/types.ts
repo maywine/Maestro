@@ -208,6 +208,7 @@ export interface FileChange {
   newText?: string;
 }
 export interface InboxItem {
+  projectId?: string;
   sessionId: string;
   anchor: string;
   title: string;

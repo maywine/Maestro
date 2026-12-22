@@ -12,6 +12,9 @@ test('异常分类包含可执行建议，未知原因保留人工复核',()=>{
 
 test('效率趋势按任务汇总，历史介入和缺省投入不冒充实测数据',()=>{
   const row:Efficiency={id:'one',issue:'demo',phase:'passed',started:1,ended:2,firstPass:true,stopping:false,interventions:0,reworks:0,minutes:null,wait:0,reasons:{}};
+  const copy={...row,service:'A',interventions:1,wait:500,minutes:2};
+  const stats=efficiencySummary([copy,{...copy},{...copy,service:'B'}]);
+  assert.deepEqual([stats.total,stats.interventions,stats.wait,stats.minutes],[2,2,1000,4]);
   assert.deepEqual(efficiencySummary([row,{...row,id:'two',phase:'blocked',interventions:4,wait:1200,minutes:9,reasons:{answer:1,resume:2}}]),
     {total:2,passed:1,zero:1,interventions:4,wait:1200,minutes:9,logged:1,reasons:{answer:1,resume:2,legacy:1}});
 });

@@ -70,7 +70,7 @@ async function run(job: Job) {
     checkOnly:job.mode==='releasePreflight',job:job.ship!.jenkins,commit:job.ship!.commit,trigger:job.mode==='releaseTrigger',
     queueId:job.ship!.jenkinsQueueId,buildNumber:job.ship!.jenkinsBuild
   },60000);
-  if (job.mode==='releaseOrigin' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
+  if (job.mode==='releaseOrigin' || job.mode==='releaseTarget' || job.mode==='releaseValidate' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
     return inspectHost(job.project,'gitlab',{cwd:job.project.cwd,ship:job.ship,action:job.mode},240000);
   if (job.mode === 'fixBatchCheck') return inspectWorktree(job.project,job,31 * 60 * 1000);
   if (job.mode === 'fixBatchDeliver') return inspectWorktree(job.project,job,5 * 60 * 1000);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.ts';
 import type { Lesson, LessonDraft, LessonLibrary, LessonOption, LessonRef } from './causes.ts';
-import { normalizeCause } from './causes.ts';
+import { normalizeCause, searchKeywords } from './causes.ts';
 
 export const lessonSchema = `
   CREATE TABLE IF NOT EXISTS prevention_watch(projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE);
@@ -67,6 +67,7 @@ function checkVersion(store: Store, projectId: string, ref: LessonRef) {
 export function saveLesson(store: Store, projectId: string, draft: LessonDraft, keys: string[]) {
   const cause = field(draft.cause,120), prevention = field(draft.prevention,1000), keywords = field(draft.keywords,240);
   const identity = normalizeCause(cause);
+  if (!searchKeywords(keywords).length) throw new Error('请至少填写一个长度为 2 至 80 个字符的关键词。');
   if (!identity || typeof draft.shared !== 'boolean' || typeof draft.applied !== 'boolean') throw new Error('请检查预防建议的内容。');
   store.project(projectId);
   return store.transaction(()=>{
@@ -82,7 +83,7 @@ export function saveLesson(store: Store, projectId: string, draft: LessonDraft, 
       store.db.prepare('INSERT INTO cause_lessons(id,projectId,identity,cause,prevention,keywords,shared,appliedAt,revision) VALUES(?,?,?,?,?,?,?,?,1)')
         .run(id,projectId,identity,cause,prevention,keywords,Number(draft.shared),appliedAt);
     }
-    assign(store,projectId,keys,id);
+    if (!current) assign(store,projectId,keys,id);
     return id;
   });
 }
