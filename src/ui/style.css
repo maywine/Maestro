@@ -235,6 +235,9 @@ form input.mono,form select.mono { font-size:13px; }
 .quote-links { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
 .tool-entry .quote-button { margin:6px 10px; }
 .quote-button { flex:none; }
+.chat-notice.error { flex-wrap:wrap; }
+.chat-notice.error .plain { flex:1 1 160px; min-width:0; }
+.chat-notice.error .error-actions { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; }
 .dialog .quote-picker { display:block; width:100%; min-height:12em; margin:8px 0; resize:vertical; }
 .chat-notice.notice { color:var(--muted); background:var(--soft); }
 .live-state { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; }

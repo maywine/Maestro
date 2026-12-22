@@ -19,6 +19,7 @@ import { messageReference, quotedReferences, quoteText } from './messageQuote.ts
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { useChatHistory } from './useChatHistory.ts';
+import { chatOutcome } from './chatOutcome.ts';
 import { useQuoteSources, type QuoteSource } from './useQuoteSources.ts';
 import { readAnswers } from '../core/questions.ts';
 import Markdown from 'react-markdown';
@@ -95,13 +96,35 @@ function QuoteLinks({ text, sources, jump }: {
   return <div className="quote-links">{references.map(reference => {
     const source = sources.get(reference)!;
     const label = source.kind === 'assistant' ? '查看原回复' : source.kind === 'error' ? '查看原报错' : '查看工具输出';
-    return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)} onClick={() => jump('message-' + reference, source.id)}>
+    return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)}
+      onMouseDown={event => event.preventDefault()} onClick={() => jump('message-' + reference, source.id)}>
       {label} · {time(source.time)}
     </button>;
   })}</div>;
 }
 
-const Message = memo(function Message({ m, agent, attach, links, children }: {
+function ErrorNotice({ messageId, anchor, outcomeId, quote, children }: {
+  messageId?: number; anchor?: string; outcomeId?: string; quote?: ReactNode; children: ReactNode;
+}) {
+  const [closed, setClosed] = useState(false);
+  return <div data-message-id={messageId} id={anchor} tabIndex={-1} onFocus={event => {
+    if (event.target === event.currentTarget || event.target.id === outcomeId) setClosed(false);
+  }}>
+    <div id={outcomeId} tabIndex={outcomeId ? -1 : undefined}
+      role={closed ? undefined : 'alert'} className={closed ? undefined : 'chat-notice error'}>
+      {!closed && <><CircleAlert size={16} aria-hidden="true"/>{children}</>}
+      <div className="error-actions">
+        {!closed && quote}
+        <button type="button" className="btn small" aria-expanded={!closed} onClick={() => setClosed(!closed)}>
+          {closed ? '查看报错' : '确定'}
+        </button>
+      </div>
+    </div>
+  </div>;
+}
+
+const Message = memo(function Message({ m, agent, attach, links, children, outcomeId }: {
+  outcomeId?: string;
   m: ChatMessage; agent: Agent; attach?: (body: string) => void; links?: ReactNode; children?: ReactNode;
 }) {
   const body = useRef<HTMLDivElement>(null);
@@ -113,8 +136,9 @@ const Message = memo(function Message({ m, agent, attach, links, children }: {
   if (m.kind === 'tool') return <details data-message-id={m.id} id={anchor} tabIndex={-1} className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary>
     <div ref={body}><pre>{m.body || m.label}</pre></div>{quote}</details>;
   if (m.kind === 'notice') return <div data-message-id={m.id} role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
-  if (m.kind === 'error') return <div data-message-id={m.id} id={anchor} tabIndex={-1} role="alert" className="chat-notice error">
-    <CircleAlert size={16}/><div className="plain" ref={body}>{m.body}</div>{m.body && quote}</div>;
+  if (m.kind === 'error') return <ErrorNotice messageId={m.id} anchor={anchor} outcomeId={outcomeId} quote={m.body && quote}>
+    <div className="plain" ref={body}>{m.body || '本轮失败。'}</div>
+  </ErrorNotice>;
   const user = m.kind === 'user';
   const answers = user ? readAnswers(m.body) : [];
   const questionText = m.questions?.map(q => [q.title, ...(q.options || []).map(o => '- ' + o)].join('\n')).join('\n\n');
@@ -198,6 +222,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const { history, error: historyError, retryHistory, loading, nearBottom, pausedForQuestion, scroll, feedContent,
     track, jumpLatest, jumpTo, pauseQuestionFollow, load } = useChatHistory(session, focus, clearFocus);
   const messages = history?.messages ?? [];
+  const outcome = chatOutcome(session, history);
+  const outcomeId = 'outcome-' + session.turn;
   const previousAnswers = useMemo(() => new Map(history?.answers.map(([id, replies]) => [id, new Map(replies)])), [history?.answers]);
   const latestQuestion = history?.question;
   const missingChoices = agent === 'codex' && history?.missingChoices;
@@ -461,7 +487,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
         </div>}
-        {messages.map(m => <Message m={m} agent={agent} key={m.id} attach={savedDraft ? appendToDraft : undefined}
+        {messages.map(m => <Message m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
             onAnswered={onAnswered}
@@ -470,8 +496,11 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
           <ArrowDown/>{loading === 'newer' ? '正在加载…' : '加载后续消息'}
         </button>}
-        {!history?.window.hasNewer && (state === 'unknown' || session.outcome === 'failed') && <div tabIndex={-1} id={'outcome-'+session.turn} className="chat-notice notice"><span>{state==='unknown'?'请在开发机上确认原生任务是否已结束。':messages.findLast(m=>m.kind==='error')?.body || '本轮失败。'}</span>
-          {state==='unknown' && <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>}</div>}
+        {outcome?.kind === 'failed' && outcome.messageId === undefined && <ErrorNotice key={outcomeId} outcomeId={outcomeId}><span>本轮失败。</span></ErrorNotice>}
+        {outcome?.kind === 'unknown' && <div tabIndex={-1} id={outcomeId} className="chat-notice notice">
+          <span>请在开发机上确认原生任务是否已结束。</span>
+          <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>
+        </div>}
         {!history?.window.hasNewer && active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
           {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
       </div>

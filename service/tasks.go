@@ -715,6 +715,9 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 			s.QueuePaused = true
 		}
 		if e.Kind != "" {
+			if e.Kind == "error" {
+				e.Key = s.Turn + "/error"
+			}
 			if err := add(tx, s, e); err != nil {
 				return err
 			}
