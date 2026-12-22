@@ -67,7 +67,8 @@ async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
   if (job.mode==='releaseCommit' || job.mode==='releasePreview' || job.mode==='preventionScan') return inspectWorktree(job.project,job,120000);
   if (job.mode==='releasePreflight'||job.mode==='releaseTrigger' || job.mode==='releaseJenkins') return inspectHost(job.project,'jenkins',{
-    checkOnly:job.mode==='releasePreflight',job:job.ship!.jenkins,commit:job.ship!.commit,trigger:job.mode==='releaseTrigger'
+    checkOnly:job.mode==='releasePreflight',job:job.ship!.jenkins,commit:job.ship!.commit,trigger:job.mode==='releaseTrigger',
+    queueId:job.ship!.jenkinsQueueId,buildNumber:job.ship!.jenkinsBuild
   },60000);
   if (job.mode==='releaseOrigin' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
     return inspectHost(job.project,'gitlab',{cwd:job.project.cwd,ship:job.ship,action:job.mode},240000);

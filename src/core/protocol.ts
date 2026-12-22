@@ -40,7 +40,7 @@ export interface Job {
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string };
   measureUsage?: boolean;
-  ship?: {jenkins:string;commit:string};
+  ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
   mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;

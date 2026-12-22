@@ -3485,17 +3485,27 @@ info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='mai
           web_url='https://gitlab.example.com/team/repo/-/merge_requests/1',source_project_id=9,
           changes_count='1',diff_refs=dict(head_sha=head,base_sha=base),
           head_pipeline=dict(id=11,sha=head,status='success' if fixed else 'failed'))
-notes=[dict(id=5,resolvable=True,resolved=False,body='远端返修样例')]
-if (home/'posted').exists():notes.append(dict(id=6,body='reply'))
+threads={'ab':5,'cd':7}
+def discussion(key):
+    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例')]
+    if (home/('posted-'+key)).exists():notes.append(dict(id=threads[key]+1,body='reply'))
+    if key=='cd' and (home/'new-reply').exists():notes.append(dict(id=10,body='新增意见'))
+    return dict(id=key,notes=notes)
 if '/merge_requests?' in endpoint: result=[]
 elif endpoint.endswith('/notes'):
     assert head in payload['body']
-    (home/'posted').touch()
-    result=dict(id=6)
-elif endpoint.endswith('/discussions/ab'):
-    if method=='PUT':(home/'resolved').touch()
-    result=dict(id='ab',notes=notes)
-elif '/discussions?' in endpoint:result=[] if (home/'resolved').exists() else [dict(id='ab',notes=notes)]
+    key=endpoint.split('/')[-2]
+    (home/('posted-'+key)).touch(exist_ok=False)
+    result=dict(id=threads[key]+1)
+elif '/discussions/' in endpoint:
+    key=endpoint.split('/')[-1]
+    if method=='PUT':
+        if key=='cd' and not (home/'failed-put').exists():
+            (home/'failed-put').touch()
+            sys.exit(1)
+        (home/('resolved-'+key)).touch(exist_ok=False)
+    result=discussion(key)
+elif '/discussions?' in endpoint:result=[discussion(key) for key in threads]
 elif '/diffs?' in endpoint:result=[dict(new_path='demo.txt')]
 elif '/statuses?' in endpoint:result=[]
 elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
@@ -3508,18 +3518,32 @@ print(json.dumps(result))
   assert.equal(preview.repo,'gitlab.example.com/team/repo');
   assert.deepEqual(preview.paths,['demo.txt']);
   const builds:string[]=[];
+  const queueReads:number[]=[];
+  let queued=true;
+  let running=true;
   const ci=createServer((req,res)=>{
     if (req.method==='POST'){
       let data='';
       req.on('data',chunk=>data+=chunk);
       req.on('end',()=>{
         const sha=new URLSearchParams(data).get('GIT_COMMIT')!;
-        builds.push(sha);res.writeHead(201);res.end();
+        builds.push(sha);
+        res.writeHead(201,{Location:base+'/queue/item/'+(100+builds.length)+'/'}).end();
       });
       return;
     }
-    const build={number:builds.length,building:false,result:'SUCCESS',duration:300,actions:[{lastBuiltRevision:{SHA1:builds.at(-1)}}]};
-    res.end(JSON.stringify(req.url?.includes('/job/unit/api/')?{builds:[build]}:build));
+    const queue=req.url?.match(/^\/queue\/item\/(\d+)\/api\//);
+    if(queue){
+      const id=Number(queue[1]);
+      queueReads.push(id);
+      const number=id-100;
+      const executable=number===2 && queued?undefined:{number,url:base+'/job/unit/'+number+'/'};
+      return res.end(JSON.stringify({id,cancelled:false,executable}));
+    }
+    const number=Number(req.url?.match(/^\/job\/unit\/(\d+)\/api\//)?.[1]);
+    if(!number)return res.writeHead(404).end();
+    res.end(JSON.stringify({number,queueId:number+100,building:number===2 && running,result:'SUCCESS',
+      actions:[{lastBuiltRevision:{SHA1:builds[number-1]}}]}));
   });
   ci.listen(0,'127.0.0.1');
   await once(ci,'listening');
@@ -3533,23 +3557,52 @@ print(json.dumps(result))
   await assert.rejects(h.w.shipStart(h.id,id,false,'bad',policy),/发布内容/);
   await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,remoteKey:'bad'}),/仓库/);
   await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,policy);
-  const end=Date.now()+65000;
-  let row;
-  while(Date.now()<end){
-    [row]=await h.w.shipList(h.id);
-    if(row.stopped || row.detail.includes('等待人工确认合并'))break;
-    await sleep(200);
-  }
-  assert.ok(row && !row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
+  const waitForShipment=async(jenkinsState?:string)=>{
+    const end=Date.now()+65000;
+    while(Date.now()<end){
+      const [row]=await h.w.shipList(h.id);
+      if(row.stopped || row.detail.includes('等待人工确认合并') ||
+        (jenkinsState && !row.busy && row.checks?.some(c=>c.name==='Jenkins' && c.state===jenkinsState)))return row;
+      await sleep(200);
+    }
+    assert.fail('等待发布状态超时');
+  };
+  const failed=await waitForShipment();
+  assert.ok(failed.stopped && failed.state==='reply',JSON.stringify(failed));
+  assert.ok(existsSync(join(root,'resolved-ab')) && existsSync(join(root,'posted-cd')));
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  await h.stopService();
+  await h.start();
+  writeFileSync(join(root,'new-reply'),'');
+  await h.w.shipControl(h.id,id,failed.updated,'continue');
+  const changed=await waitForShipment();
+  assert.ok(changed.stopped && changed.state==='reply',JSON.stringify(changed));
+  assert.match(changed.detail,/新回复/);
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  rmSync(join(root,'new-reply'));
+  await h.w.shipControl(h.id,id,changed.updated,'continue');
+  const waiting=await waitForShipment('QUEUED');
+  assert.ok(!waiting.stopped && waiting.detail.includes('等待本次提交'),JSON.stringify(waiting));
+  queued=false;
+  await h.w.shipControl(h.id,id,waiting.updated,'refresh');
+  const active=await waitForShipment('IN_PROGRESS');
+  assert.ok(!active.stopped && active.detail.includes('等待本次提交'),JSON.stringify(active));
+  running=false;
+  await h.w.shipControl(h.id,id,active.updated,'refresh');
+  const row=await waitForShipment();
+  assert.ok(!row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
   assert.equal(row.repairs?.length,1);
   assert.equal(builds.length,2);
+  assert.deepEqual(queueReads,[101,102,102]);
   assert.equal(builds.at(-1),row.commit);
   assert.equal(row.checks?.find(c=>c.name==='Jenkins')?.state,'SUCCESS');
   assert.equal(git('show',row.commit+':demo.txt'),'ci-fixed');
   assert.match(git('show','-s','--format=%B',row.commit!),/Signed-off-by: Fixture/);
   assert.equal(git('status','--porcelain'),'');
-  assert.equal(readFileSync(join(root,'writes'),'utf8').trim().split('\n').length,3);
-  assert.ok(existsSync(join(root,'resolved')));
+  const writes=readFileSync(join(root,'writes'),'utf8').trim().split('\n');
+  assert.deepEqual(writes.map(line=>line.replace(/ projects.*?merge_requests(\/1\/discussions\/)?/,' ').trim()),
+    ['POST','POST ab/notes','PUT ab','POST cd/notes','PUT cd','PUT cd']);
+  assert.ok(existsSync(join(root,'resolved-cd')));
   assert.equal((await h.w.replayCatalog(h.id)).cases.length,1);
   await h.w.shipControl(h.id,id,row.updated,'stop');
   assert.ok((await h.w.shipList(h.id))[0].stopped);

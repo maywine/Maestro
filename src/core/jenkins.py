@@ -6,7 +6,7 @@ import stat
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
@@ -64,23 +64,75 @@ def revisions(data):
     return sorted({sha.lower() for sha in values if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", sha)})
 
 
-def read_build(value):
-    controller, auth = settings()
-    url, number = build_url(controller, value)
-    query = urlencode(dict(tree="number,building,result,duration,actions[lastBuiltRevision[SHA1],parameters[name,value]]"))
-    request = Request(url + "api/json?" + query, headers={"Accept": "application/json"})
+def open_request(request, auth):
     if auth:
         request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
-    opener = build_opener(ProxyHandler({}), LocalController())
-    with opener.open(request, timeout=12) as response:
-        data = json.loads(response.read(2 * 1024 * 1024))
+    return build_opener(ProxyHandler({}), LocalController()).open(request, timeout=15)
+
+
+def read_json(url, tree, auth):
+    request = Request(url + "api/json?" + urlencode(dict(tree=tree)), headers={"Accept": "application/json"})
+    with open_request(request, auth) as response:
+        return json.loads(response.read(2 * 1024 * 1024))
+
+
+def read_build(value, queue_id=None):
+    controller, auth = settings()
+    url, number = build_url(controller, value)
+    data = read_json(url, "number,queueId,building,result,duration,actions[lastBuiltRevision[SHA1],parameters[name,value]]", auth)
     if data.get("number") != number or not isinstance(data.get("building"), bool):
         raise ValueError("Jenkins 返回的构建与请求不一致。")
+    if queue_id is not None and data.get("queueId") != queue_id:
+        raise ValueError("Jenkins 构建与本次队列项不一致，请核对。")
     result = data.get("result")
     if result not in ("SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT", None):
         result = "UNKNOWN"
     return dict(url=url, number=number, state="IN_PROGRESS" if data["building"] else result or "UNKNOWN",
                 duration=data.get("duration"), revisions=revisions(data))
+
+
+def trigger_build(controller, auth, url, sha):
+    request = Request(url + "buildWithParameters", data=urlencode(dict(GIT_COMMIT=sha)).encode())
+    with open_request(request, auth) as response:
+        if response.status not in (200, 201, 202):
+            raise ValueError("构建触发未确认。")
+        location = urlsplit(urljoin(request.full_url, response.headers.get("Location", "")))
+    prefix = controller.path.rstrip("/") + "/queue/item/"
+    match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)/?", location.path)
+    if (not match or location.scheme != controller.scheme or location.netloc.lower() != controller.netloc.lower()
+            or location.query or location.fragment):
+        raise ValueError("未能确认 Jenkins 队列项，请核对构建记录后再操作。")
+    return dict(queueId=int(match.group(1)))
+
+
+def queued_build(controller, auth, url, sha, queue_id, number):
+    if type(queue_id) is not int or queue_id <= 0:
+        raise ValueError("Jenkins 队列编号无效。")
+    if number is None:
+        queue_url = controller.geturl().rstrip("/") + "/queue/item/" + str(queue_id) + "/"
+        try:
+            item = read_json(queue_url, "id,cancelled,task[url],executable[number,url]", auth)
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            raise ValueError("Jenkins 队列项不可用，请核对本次构建。")
+        task_url = (item.get("task") or {}).get("url")
+        if item.get("id") != queue_id or (task_url and task_url.rstrip("/") != url.rstrip("/")):
+            raise ValueError("Jenkins 队列项与任务不一致，请核对。")
+        if item.get("cancelled"):
+            raise ValueError("Jenkins 队列项已取消，请核对。")
+        executable = item.get("executable")
+        if not executable:
+            return dict(state="QUEUED", queueId=queue_id, url=queue_url)
+        number = executable["number"]
+        if executable.get("url") and executable["url"].rstrip("/") != url + str(number):
+            raise ValueError("Jenkins 队列项的构建地址与任务不一致，请核对。")
+    if type(number) is not int or number <= 0:
+        raise ValueError("Jenkins 构建编号无效。")
+    build = read_build(url + str(number), queue_id)
+    if build["revisions"] != [sha] and (build["revisions"] or build["state"] != "IN_PROGRESS"):
+        raise ValueError("无法确认 Jenkins 构建对应本次提交，请核对。")
+    return dict(**build, queueId=queue_id)
 
 
 def monitor(payload):
@@ -92,18 +144,11 @@ def monitor(payload):
     sha = payload["commit"]
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
         raise ValueError("缺少待核对提交。")
-    trigger = payload["trigger"]
-    request = Request(url + ("buildWithParameters" if trigger else "api/json?" + urlencode(dict(
-        tree="builds[number,building,result,actions[lastBuiltRevision[SHA1],parameters[name,value]]]{0,30}"))),
-        data=urlencode(dict(GIT_COMMIT=sha)).encode() if trigger else None)
-    if auth:
-        request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
-    with build_opener(ProxyHandler({}), LocalController()).open(request, timeout=15) as response:
-        if trigger:
-            if response.status not in (200,201,202):
-                raise ValueError("构建触发未确认。")
-            return {}
-        data = json.loads(response.read(2 * 1024 * 1024))
+    if payload["trigger"]:
+        return trigger_build(controller, auth, url, sha)
+    if "queueId" in payload:
+        return queued_build(controller, auth, url, sha, payload["queueId"], payload.get("buildNumber"))
+    data = read_json(url, "builds[number,building,result,actions[lastBuiltRevision[SHA1],parameters[name,value]]]{0,30}", auth)
     for item in data["builds"]:
         if revisions(item) == [sha]:
             build = read_build(url + str(item["number"]))

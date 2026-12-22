@@ -138,6 +138,12 @@ def version(item, host, path, number):
     return dict(url=url, base=base, head=head)
 
 
+def discussion_text(notes):
+    body = "\n".join("@" + (note.get("author") or {}).get("username", "?") + "  " + note["body"]
+                     for note in notes if not note.get("system"))
+    return body if len(body) <= 4000 else body[:3950] + "\n…请打开原讨论查看全文。"
+
+
 def discussions(rows, head):
     result = []
     for row in rows:
@@ -147,13 +153,11 @@ def discussions(rows, head):
             continue
         first = unresolved[0]
         position = first.get("position") or {}
-        body = "\n".join("@" + (note.get("author") or {}).get("username", "?") + "  " + note["body"]
-                         for note in notes)
         result.append(dict(id=str(row["id"]), note=first["id"], last=row["notes"][-1]["id"],
                            path=position.get("new_path") or position.get("old_path") or "",
                            line=position.get("new_line") or position.get("old_line"),
                            previous=bool(position.get("head_sha") and position["head_sha"] != head),
-                           text=body if len(body) <= 4000 else body[:3950] + "\n…请打开原讨论查看全文。"))
+                           text=discussion_text(notes)))
     return result
 
 
@@ -290,9 +294,11 @@ def release(payload):
         if prior != sha:
             if value_parent(sha) != spec["base"] or origin_identity() != (repo, key):
                 raise ValueError("提交基准或仓库地址已改变。")
-            pushed = subprocess.run(["git", "push", "--no-follow-tags", "--recurse-submodules=no",
-                                     "origin", sha + ":" + ref], capture_output=True, timeout=60)
-            if pushed.returncode:
+            lease = "--force-with-lease=" + ref + ":" + prior
+            pushed = subprocess.run(["git", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+                                     lease, "origin", sha + ":" + ref], capture_output=True, timeout=60)
+            flag = b" " if number else b"*"
+            if pushed.returncode or not any(line.startswith(flag + b"\t") for line in pushed.stdout.splitlines()):
                 raise ValueError("推送未确认，请先核对远程分支。")
         if not number:
             query = urlencode(dict(state="opened", scope="all", source_branch=branch, per_page=100))
@@ -310,27 +316,35 @@ def release(payload):
         return dict(url=url)
     identity = validate_mr(host, path, number, branch, target, sha)
     if action == "releaseReply":
-        posted_ids = []
-        for note in spec.get("pending") or []:
-            ident = quote(note["id"], safe="")
-            if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
-                raise ValueError("讨论编号无效。")
-            discussion = endpoint + "/discussions/" + ident
-            current = api(host, discussion)
-            unresolved = discussions([current], sha) if current.get("id") == note["id"] else []
-            if (not unresolved or unresolved[0]["text"] != note["text"]
-                    or current["notes"][-1]["id"] != note["last"]):
-                raise ValueError("讨论有新回复，已停止自动处理。")
-            validate_mr(host, path, number, branch, target, sha)
-            posted = api(host, discussion + "/notes", method="POST", body=dict(body="已提交修复 " + sha + "，本地验收和独立审阅已通过，请复核。"))
-            posted_ids.append(posted["id"])
-            if spec["resolve"]:
-                current = api(host, discussion)
-                if current["notes"][-1]["id"] != posted["id"]:
-                    raise ValueError("讨论有新回复，未关闭。")
-                validate_mr(host, path, number, branch, target, sha)
-                api(host, discussion, method="PUT", body=dict(resolved=True))
-        return dict(posted=posted_ids)
+        if not spec.get("reply") or not spec.get("pending"):
+            raise ValueError("没有已授权的待回复讨论。")
+        note = spec["pending"][0]
+        ident = note["id"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
+            raise ValueError("讨论编号无效。")
+        discussion = endpoint + "/discussions/" + ident
+        current = api(host, discussion)
+        notes = current["notes"]
+        reply_id = note.get("replyId")
+        if reply_id:
+            if not spec["resolve"] or not notes or notes[-1]["id"] != reply_id:
+                raise ValueError("讨论有新回复或原回复已变化，未关闭。")
+            notes = notes[:-1]
+        if (current.get("id") != ident or not notes or notes[-1]["id"] != note["last"]
+                or discussion_text(notes) != note["text"]):
+            raise ValueError("讨论有新回复或内容已变化，已停止自动处理。")
+        states = [n["resolved"] for n in notes if n.get("resolvable") and not n.get("system")]
+        if not any(state is False for state in states):
+            if reply_id and states and all(state is True for state in states):
+                return dict(replyId=reply_id, resolved=True)
+            raise ValueError("讨论已解决或状态不明，请核对。")
+        validate_mr(host, path, number, branch, target, sha)
+        if reply_id:
+            api(host, discussion, method="PUT", body=dict(resolved=True))
+            return dict(replyId=reply_id, resolved=True)
+        posted = api(host, discussion + "/notes", method="POST",
+                     body=dict(body="已提交修复 " + sha + "，本地验收和独立审阅已通过，请复核。"))
+        return dict(replyId=posted["id"])
     info = load(dict(reference=url))
     if info["head"] != sha or info["state"] != "OPEN" or info["target"] != target or info["source"] != branch:
         raise ValueError("读取时 MR 发生变化。")
@@ -355,7 +369,7 @@ def release(payload):
 def value_parent(sha):
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
         raise ValueError("提交号无效。")
-    return git("show", "-s", "--format=%P", sha)
+    return git("--no-replace-objects", "show", "-s", "--format=%P", sha)
 
 
 try:

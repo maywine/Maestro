@@ -39,6 +39,7 @@ type shipPolicy struct {
 type shipNote struct {
 	ID       string `json:"id"`
 	Last     int64  `json:"last"`
+	ReplyID  int64  `json:"replyId,omitempty"`
 	Text     string `json:"text,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Previous bool   `json:"previous,omitempty"`
@@ -73,6 +74,9 @@ type shipment struct {
 	History  []string          `json:"history"`
 	Project  project           `json:"project"`
 	Template fixSpec           `json:"template"`
+
+	JenkinsQueueID int64 `json:"jenkinsQueueId,omitempty"`
+	JenkinsBuild   int64 `json:"jenkinsBuild,omitempty"`
 }
 
 func shipSource(tx *sql.Tx, p params) (shipment, error) {
@@ -395,6 +399,8 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, err
 		}
 		r.MR = gitLabVersion{URL: info.URL, Head: r.Commit}
+		r.Checks = nil
+		r.JenkinsQueueID, r.JenkinsBuild = 0, 0
 		r.State = "poll"
 		r.Detail = "已推送 " + r.Commit
 		if r.Trigger {
@@ -404,24 +410,51 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		}
 		return 0, nil
 	case "trigger":
-		if err := call("releaseTrigger", &struct{}{}); err != nil {
+		var info struct{ QueueID int64 }
+		if err := call("releaseTrigger", &info); err != nil {
 			return 0, err
 		}
+		if info.QueueID <= 0 {
+			return 0, errors.New("未能确认 Jenkins 队列项，请核对构建记录。")
+		}
+		r.JenkinsQueueID = info.QueueID
 		r.State = "poll"
-		r.Detail = "已请求 Jenkins 构建。"
+		r.Detail = fmt.Sprintf("已请求 Jenkins 构建，队列编号 %d。", info.QueueID)
 		if r.Reply && len(r.Pending) > 0 {
 			r.State = "reply"
 		}
 		return 0, nil
 	case "reply":
-		var replies struct{ Posted []int64 }
-		if err := call("releaseReply", &replies); err != nil {
+		if !r.Reply || len(r.Pending) == 0 {
+			return 0, errors.New("没有已授权的待回复讨论。")
+		}
+		note := &r.Pending[0]
+		var result struct {
+			ReplyID  int64
+			Resolved bool
+		}
+		if err := call("releaseReply", &result); err != nil {
 			return 0, err
 		}
-		r.Handled = append(r.Handled, replies.Posted...)
-		r.Pending = nil
-		r.State = "poll"
-		r.Detail = "已回复本轮处理的讨论。"
+		if note.ReplyID == 0 {
+			if result.ReplyID <= 0 || result.Resolved {
+				return 0, errors.New("无法确认讨论回复编号，请核对。")
+			}
+			note.ReplyID = result.ReplyID
+			r.Handled = append(r.Handled, result.ReplyID)
+			if r.Resolve {
+				r.Detail = "已回复讨论 " + note.ID + "，等待核对并标记为已解决。"
+				return 0, nil
+			}
+		} else if !result.Resolved || result.ReplyID != note.ReplyID {
+			return 0, errors.New("无法确认讨论已解决，请核对。")
+		}
+		r.Pending = r.Pending[1:]
+		r.Detail = "已处理讨论 " + note.ID + "。"
+		if len(r.Pending) == 0 {
+			r.State = "poll"
+			r.Detail = "已回复本轮处理的讨论。"
+		}
 		return 0, nil
 	case "poll":
 		var result struct {
@@ -442,12 +475,26 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, errors.New(strings.Join(result.Warnings, " "))
 		}
 		if r.Jenkins != "" {
-			var status checkStatus
+			if r.Trigger && r.JenkinsQueueID <= 0 {
+				return 0, errors.New("缺少本次 Jenkins 队列编号，请核对构建记录。")
+			}
+			var status struct {
+				checkStatus
+				QueueID int64
+				Number  int64
+			}
 			if err := call("releaseJenkins", &status); err != nil {
 				return 0, err
 			}
+			if r.Trigger {
+				if status.QueueID != r.JenkinsQueueID || r.JenkinsBuild > 0 && status.Number != r.JenkinsBuild ||
+					status.State != "QUEUED" && status.Number <= 0 {
+					return 0, errors.New("无法确认 Jenkins 队列和构建编号，请核对。")
+				}
+				r.JenkinsBuild = status.Number
+			}
 			status.Name = "Jenkins"
-			r.Checks = append(r.Checks, status)
+			r.Checks = append(r.Checks, status.checkStatus)
 		}
 		var reasons []string
 		var pending []shipNote

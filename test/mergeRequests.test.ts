@@ -7,8 +7,9 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {test,type TestContext} from 'node:test';
 import {Store} from '../src/core/store.ts';
+import {inspectHost} from '../src/core/ssh.ts';
 import {Workspace} from '../src/core/workspace.ts';
-import {defaultHead,endpoint,glabFixture,mrData,mrUrl,repoPath,saveResponses} from './gitlabFixture.ts';
+import {defaultBase,defaultHead,endpoint,glabFixture,mrData,mrUrl,repoPath,saveResponses} from './gitlabFixture.ts';
 
 function setup(t: TestContext) {
   const dir=mkdtempSync(join(tmpdir(),'maestro-glab-'));
@@ -35,7 +36,7 @@ exec sh -c "$cmd"
   });
   const projectId=w.addProject({name:'test',target:'dev',cwd});
   const id=w.createSession({projectId,agent:'codex'});
-  return {w,id,cwd,dir};
+  return {w,id,cwd,dir,project:w.store.project(projectId)};
 }
 
 const lookup = 'projects/team%2Fnested%2Frepo/merge_requests?state=opened&scope=all&source_branch=feature%2Fone&per_page=100';
@@ -55,6 +56,82 @@ const responses = {
   [statusPath]:[{name:'jenkins',sha:defaultHead,status:'failed',target_url:'https://ci.example.com/job/test/11/'},
     {name:'other',sha:'c'.repeat(40),status:'success'}],
 };
+
+test('发布按已核对的远端旧值更新分支，保留并发删除、回退和同名新分支',async t=>{
+  const {cwd,dir,project}=setup(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const commit=(title:string)=>{
+    git('-c','user.name=Fixture','-c','user.email=test@invalid','commit','--allow-empty','-qm',title);
+    return git('rev-parse','HEAD');
+  };
+  const ancestor=commit('ancestor');
+  const base=commit('base');
+  const sha=commit('fix');
+  const branch='feature/one';
+  const ref='refs/heads/'+branch;
+  const bare=join(dir,'remote.git');
+  git('clone','-q','--bare',cwd,bare);
+  const remote=(...args:string[])=>git('-C',bare,...args);
+  const head=()=>remote('for-each-ref','--format=%(objectname)',ref);
+  writeFileSync(join(dir,'bridge.sh'),`#!/bin/sh
+set -eu
+case "$*" in
+  *git-upload-pack*) exec git-upload-pack "$HOME/remote.git";;
+  *git-receive-pack*)
+    case "$(cat "$HOME/change")" in
+      delete) git -C "$HOME/remote.git" update-ref -d ${ref};;
+      rewind|create) git -C "$HOME/remote.git" update-ref ${ref} ${ancestor};;
+      same) git -C "$HOME/remote.git" update-ref ${ref} ${sha};;
+    esac
+    exec git-receive-pack "$HOME/remote.git";;
+  *) exit 1;;
+esac
+`,{mode:0o700});
+  git('config','core.sshCommand','"$HOME/bridge.sh"');
+  const origin=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch,target:'main'}});
+  const push=(change:string,existing=true,expected=base)=>{
+    writeFileSync(join(dir,'change'),change);
+    saveResponses(cwd,{...responses,[endpoint]:mrData(expected),[lookup]:[mrData(sha)]});
+    const mr=existing?{url:mrUrl,head:expected,base:defaultBase}:undefined;
+    return inspectHost(project,'gitlab',{action:'releasePush',cwd,ship:{...origin,mr,base:expected,local:branch,commit:sha}});
+  };
+  for(const [change,expected] of [['delete',''],['rewind',ancestor],['create',ancestor],['same',sha]]){
+    await t.test(change,async()=>{
+      const existing=change==='delete'||change==='rewind';
+      if(existing) remote('update-ref',ref,base);
+      else remote('update-ref','-d',ref);
+      await assert.rejects(push(change,existing),/推送未确认/);
+      assert.equal(head(),expected);
+    });
+  }
+  remote('update-ref',ref,ancestor);
+  await assert.rejects(push('none',true,ancestor),/提交基准/);
+  assert.equal(head(),ancestor);
+  remote('update-ref',ref,base);
+  assert.equal((await push('none')).url,mrUrl);
+  assert.equal(head(),sha);
+  remote('update-ref','-d',ref);
+  assert.equal((await push('none',false)).url,mrUrl);
+  assert.equal(head(),sha);
+});
+
+test('讨论已关闭时只确认既有回复，拦截回复之前插入的其他意见',async t=>{
+  const {cwd,project}=setup(t);
+  const {repo,remoteKey}=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch:'feature/one',target:'main'}});
+  const note={id:'thread',last:7,text:'@alice  失败',replyId:9};
+  const ship={repo,remoteKey,branch:'feature/one',target:'main',commit:defaultHead,mr:{url:mrUrl},
+    reply:true,resolve:true,pending:[note]};
+  const retry=(notes:object[])=>{
+    saveResponses(cwd,{...responses,[endpoint+'/discussions/thread']:{id:note.id,notes}});
+    return inspectHost(project,'gitlab',{action:'releaseReply',cwd,ship});
+  };
+  const first={id:7,author:{username:'alice'},body:'失败',resolvable:true,resolved:false};
+  const posted={id:9,body:'已提交'};
+  await assert.rejects(retry([first,{id:8,body:'其他意见'},posted]),/新回复/);
+  await assert.rejects(retry([{...first,body:'更新要求'},posted]),/内容已变化/);
+  await assert.rejects(retry([first,{...posted,id:10}]),/原回复已变化/);
+  assert.deepEqual(await retry([{...first,resolved:true},posted]),{replyId:9,resolved:true});
+});
 
 test('GitLab 按当前分支和来源项目定位 MR，绑定审阅版本和未解决讨论',async t=>{
   const {w,id,cwd}=setup(t);
@@ -149,4 +226,65 @@ test('Jenkins 仅读取配置的构建，拒绝跨站、重定向和不明确的
     await assert.rejects(w.jenkinsBuild(id,link));
   }
   assert.equal(calls.length,3);
+});
+
+test('Jenkins 主动触发后只接受本次队列的构建，仅监控时仍按提交查找',async t=>{
+  const {dir,project}=setup(t);
+  const calls:string[]=[];
+  let location='/ci/queue/item/77/';
+  let executable=false;
+  let cancelled=false;
+  const actions=[{lastBuiltRevision:{SHA1:defaultHead}}];
+  const old={number:20,queueId:70,building:false,result:'FAILURE',actions};
+  const current={number:21,queueId:77,building:true,result:'SUCCESS',actions};
+  const server=createServer((req,res)=>{
+    const path=req.url!.split('?')[0];
+    calls.push(path);
+    if(req.method==='POST')return res.writeHead(201,location?{Location:location}:{}).end();
+    if(path==='/ci/queue/item/77/api/json')return res.end(JSON.stringify({
+      id:77,cancelled,task:{url:job},executable:executable?{number:21,url:job+'21/'}:undefined,
+    }));
+    if(path==='/ci/job/unit/api/json')return res.end(JSON.stringify({builds:[old]}));
+    if(path==='/ci/job/unit/20/api/json')return res.end(JSON.stringify(old));
+    if(path==='/ci/job/unit/21/api/json')return res.end(JSON.stringify(current));
+    res.writeHead(404).end();
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.close();});
+  const address=server.address();
+  assert.ok(address && typeof address==='object');
+  const root='http://127.0.0.1:'+address.port+'/ci';
+  const job=root+'/job/unit/';
+  writeFileSync(join(dir,'controller'),root);
+  const monitor=(trigger:boolean,queueId?:number,buildNumber?:number)=>
+    inspectHost(project,'jenkins',{job,commit:defaultHead,trigger,queueId,buildNumber});
+  const {queueId}=await monitor(true);
+  assert.equal(queueId,77);
+  for(const result of ['FAILURE','SUCCESS']){
+    old.result=result;
+    assert.equal((await monitor(false,queueId)).state,'QUEUED');
+  }
+  assert.ok(!calls.includes('/ci/job/unit/api/json'));
+  cancelled=true;
+  await assert.rejects(monitor(false,queueId),/取消/);
+  cancelled=false;
+  executable=true;
+  const active=await monitor(false,queueId);
+  assert.equal(active.state,'IN_PROGRESS');
+  assert.equal(active.number,21);
+  current.building=false;
+  calls.length=0;
+  assert.equal((await monitor(false,queueId,active.number)).state,'SUCCESS');
+  assert.deepEqual(calls,['/ci/job/unit/21/api/json']);
+  current.queueId=70;
+  await assert.rejects(monitor(false,queueId,21),/队列/);
+  current.queueId=77;
+  current.actions=[{lastBuiltRevision:{SHA1:defaultBase}}];
+  await assert.rejects(monitor(false,queueId,21),/提交/);
+  old.result='FAILURE';
+  assert.equal((await monitor(false)).state,'FAILURE');
+  for(location of ['',root+'/other/queue/item/77/','https://example.com/ci/queue/item/77/']){
+    await assert.rejects(monitor(true),/队列/);
+  }
 });
