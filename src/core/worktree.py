@@ -68,9 +68,25 @@ def check_project_commands(root):
                     raise ValueError("工作树中仍有项目命令正在运行。")
 
 
+def check_index(root):
+    setting = git(root, "config", "--bool", "--get", "core.ignoreStat", check=False)
+    if setting.returncode != 1 and (setting.returncode != 0 or setting.stdout.strip() != b"false"):
+        raise ValueError("无法可靠核对文件修改，请检查 Git 的 core.ignoreStat 设置。")
+    entries = git(root, "ls-files", "-v", "-z").stdout.split(b"\0")
+    for entry in entries:
+        if entry and not entry.startswith(b"H "):
+            raise ValueError("Git 索引可能隐藏修改，请检查 assume-unchanged、skip-worktree 或冲突文件 " + os.fsdecode(entry[2:]))
+
+
+def candidate_diff(root, *options):
+    return git(root, "-c", "core.fsmonitor=false", "-c", "core.fileMode=true", "diff", "--no-renames",
+               "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", *options, "HEAD", "--").stdout
+
+
 def fingerprint(root, target, scope, paths=None, capture=None, required=()):
-    changes = set(git(root, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
-    staged = set(git(root, "diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD").stdout.split(b"\0"))
+    check_index(root)
+    changes = set(candidate_diff(root, "--name-only", "-z").split(b"\0"))
+    staged = set(candidate_diff(root, "--cached", "--name-only", "-z").split(b"\0"))
     if not staged.issubset(changes):
         raise ValueError("暂存区包含工作树中未体现的改动，请人工核对。")
     changes.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"))
@@ -179,9 +195,9 @@ def scratch_path(root, name):
 
 
 def apply_candidate(candidate, scratch):
-    patch = git(candidate, "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD").stdout
+    patch = candidate_diff(candidate, "--binary", "--src-prefix=a/", "--dst-prefix=b/")
     if patch:
-        subprocess.run(["git", "-C", str(scratch), "apply", "--whitespace=nowarn", "-"],
+        subprocess.run(["git", "-C", str(scratch), "apply", "-p1", "--whitespace=nowarn", "-"],
                        input=patch, stderr=subprocess.PIPE, stdout=subprocess.PIPE, check=True)
     for name in git(candidate, "ls-files", "-z", "--others", "--exclude-standard").stdout.split(b"\0"):
         if not name:
@@ -485,6 +501,41 @@ def check_batch(request, cwd):
             return integration_check(request, cwd, Path(directory).resolve(), lock.fileno())
 
 
+def verify_release_tree(cwd, head, tree, capture, paths):
+    changes = git(cwd, "--no-replace-objects", "diff-tree", "-r", "--raw", "--no-abbrev", "-z",
+                  "--no-renames", "--no-relative", "--ignore-submodules=none", head, tree, "--").stdout
+    entries = iter(changes.split(b"\0"))
+    actual = {}
+    for meta in entries:
+        if meta:
+            _, mode, _, blob, _ = meta.split()
+            actual[os.fsdecode(next(entries))] = (mode, blob)
+    if set(actual) != set(paths):
+        raise ValueError("发布文件与验收记录不一致，请核对变更路径。")
+    for name in paths:
+        source = capture / name
+        mode, blob = actual[name]
+        if source.is_file():
+            expected_mode = b"100755" if source.stat().st_mode & 0o100 else b"100644"
+            expected_blob = git(cwd, "hash-object", "--no-filters", "--", str(source)).stdout.strip()
+            if mode == expected_mode and blob == expected_blob:
+                continue
+        elif mode == b"000000":
+            continue
+        raise ValueError("发布内容与验收记录不一致，请检查文件模式和 Git 过滤器 " + name)
+
+
+def verified_commit_tree(cwd, sha, head, title):
+    info = value(cwd, "--no-replace-objects", "show", "-s", "--no-notes", "--no-show-signature",
+                 "--format=%T%x00%P%x00%cn <%ce>%x00%B", sha, "--").split("\0")
+    if len(info) != 4:
+        raise ValueError("无法读取发布提交。")
+    tree, parents, committer, message = info
+    if parents != head or message != title.rstrip(" \t") + "\n\nSigned-off-by: " + committer:
+        raise ValueError("发布提交的父提交、提交说明或签署信息不一致，请人工核对。")
+    return tree
+
+
 def release_commit(request, cwd):
     plan = request["ship"]
     head = plan["base"]
@@ -505,8 +556,16 @@ def release_commit(request, cwd):
         if request["mode"] == "releasePreview":
             return dict(paths=paths[:200], count=len(paths))
         branch = "maestro-release/" + str(uuid.UUID(plan["snapshot"]["id"]))
-        if value(cwd, "show-ref", "--verify", "--hash", "refs/heads/" + branch):
-            raise ValueError("发布分支已存在，请检查此前的提交。")
+        tests = [str(Path(name).relative_to(prefix or ".")) for name in paths
+                 if (capture / name).is_file() and re.search(r"(^|/)(test_[^/]+|[^/]+(_test\.go|\.(test|spec)\.[^/]+))$", name)]
+        ref = "refs/heads/" + branch
+        existing = value(cwd, "show-ref", "--verify", "--hash", ref)
+        if existing:
+            tree = verified_commit_tree(cwd, existing, head, plan["title"])
+            verify_release_tree(cwd, head, tree, capture, paths)
+            if value(cwd, "symbolic-ref", "-q", ref) or value(cwd, "show-ref", "--verify", "--hash", ref) != existing:
+                raise ValueError("发布分支已改变，请核对本地提交。")
+            return dict(commit=existing, local=branch, tests=tests)
         stage = capture.parent / "checkout"
         git(cwd, "worktree", "add", "-q", "--detach", str(stage), head)
         try:
@@ -518,33 +577,16 @@ def release_commit(request, cwd):
                 else:
                     dest.unlink()
             git(stage, "add", "-A", "--", ".")
-            changed = set(git(stage, "diff", "--cached", "--name-only", "--no-renames", "-z", head).stdout.split(b"\0"))
-            changed.discard(b"")
-            if changed != {os.fsencode(name) for name in paths}:
-                raise ValueError("暂存的路径与验收记录不一致。")
-            index = dict()
-            for row in git(stage, "ls-files", "-s", "-z").stdout.split(b"\0"):
-                if row:
-                    meta, path = row.split(b"\t", 1)
-                    index[path] = meta.split()[:2]
-            for name in paths:
-                source = capture / name
-                expected = None
-                if source.exists():
-                    mode = b"100755" if source.stat().st_mode & 0o100 else b"100644"
-                    expected = [mode, git(stage, "hash-object", "--no-filters", "--", str(source)).stdout.strip()]
-                if index.get(os.fsencode(name)) != expected:
-                    raise ValueError("Git 过滤器或文件模式改变了验收内容，请人工核对。")
-            tree = value(stage, "write-tree")
+            check_index(stage)
+            tree = git(stage, "write-tree").stdout.decode().strip()
+            verify_release_tree(stage, head, tree, capture, paths)
             committed = git(stage, "commit", "-s", "-m", plan["title"], check=False)
             if committed.returncode:
                 raise ValueError("提交失败，请检查开发机的 Git 身份、签名和提交钩子。")
             sha = value(stage, "rev-parse", "HEAD")
-            if not tree or value(stage, "rev-parse", "HEAD^{tree}") != tree or value(stage, "show", "-s", "--format=%P") != head:
+            if verified_commit_tree(stage, sha, head, plan["title"]) != tree:
                 raise ValueError("提交内容或父提交发生变化，已停止发布。")
             git(cwd, "branch", "--no-track", branch, sha)
-            tests = [str(Path(name).relative_to(prefix or ".")) for name in paths
-                     if (capture / name).is_file() and re.search(r"(^|/)(test_[^/]+|[^/]+(_test\.go|\.(test|spec)\.[^/]+))$", name)]
             return dict(commit=sha, local=branch, tests=tests)
         finally:
             git(cwd, "worktree", "remove", "--force", str(stage))

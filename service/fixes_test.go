@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestFixPromptsKeepDecisionsAcrossRework(t *testing.T) {
+	f := &fixRun{}
+	f.begin("decision")
+	f.end("保留原始记录")
+	f.begin("checking")
+	f.end("旧验收输出")
+	f.begin("decision")
+	f.end("只显示当前版本")
+	for _, phase := range []string{"implementing", "reviewing", "implementing"} {
+		f.begin(phase)
+		prompt := f.prompt("本轮记录")
+		if !strings.Contains(prompt, "保留原始记录\n只显示当前版本") || strings.Count(prompt, "只显示当前版本") != 1 ||
+			strings.Contains(prompt, "旧验收输出") || !strings.Contains(prompt, "本轮记录") {
+			t.Fatalf("unexpected %s context %q", phase, prompt)
+		}
+		f.end("完成")
+	}
+}
+
 func TestFixVerdictRequiresSeparateFinalLine(t *testing.T) {
 	for _, text := range []string{
 		"", "MAESTRO_PASS", "说明 MAESTRO_PASS", "评审\nMAESTRO_PASS\nMAESTRO_REWORK", "评审\nMAESTRO_PASS\n补充",

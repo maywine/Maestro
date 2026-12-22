@@ -286,6 +286,12 @@ def validate_mr(host, path, number, branch, target, sha):
     return identity
 
 
+def reply_author_id(note):
+    author = note.get("author")
+    ident = author.get("id") if isinstance(author, dict) else None
+    return ident if type(ident) is int and ident > 0 else 0
+
+
 def verify_discussion(host, endpoint, expected):
     ident = expected["id"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
@@ -296,6 +302,10 @@ def verify_discussion(host, endpoint, expected):
     if expected.get("replyId"):
         if not notes or notes[-1]["id"] != expected["replyId"]:
             raise ValueError("讨论有新回复或原回复已变化，未关闭。")
+        reply = notes[-1]
+        if (not expected.get("replyBody") or reply.get("body") != expected["replyBody"]
+                or not expected.get("replyAuthorId") or reply_author_id(reply) != expected["replyAuthorId"]):
+            raise ValueError("原回复正文或作者已变化，或缺少核对记录，未关闭讨论。")
         notes = notes[:-1]
     if (current.get("id") != ident or not notes or notes[-1]["id"] != expected["last"]
             or discussion_text(notes) != expected["text"]):
@@ -424,9 +434,10 @@ def release(payload):
         if reply_id:
             api(host, discussion, method="PUT", body=dict(resolved=True))
             return dict(replyId=reply_id, resolved=True)
-        posted = api(host, discussion + "/notes", method="POST",
-                     body=dict(body="已提交修复 " + sha + "，本地验收和独立审阅已通过，请复核。"))
-        return dict(replyId=posted["id"])
+        body = "已提交修复 " + sha + "，本地验收和独立审阅已通过，请复核。"
+        posted = api(host, discussion + "/notes", method="POST", body=dict(body=body))
+        return dict(replyId=posted["id"], replyBody=body if posted.get("body") == body else "",
+                    replyAuthorId=reply_author_id(posted))
     info = load(dict(reference=url))
     if info["head"] != sha or info["state"] != "OPEN" or info["target"] != target or info["source"] != branch:
         raise ValueError("读取时 MR 发生变化。")

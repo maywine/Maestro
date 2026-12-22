@@ -37,14 +37,16 @@ type shipPolicy struct {
 	Archive   bool   `json:"archive"`
 }
 type shipNote struct {
-	ID       string `json:"id"`
-	Note     int64  `json:"note"`
-	Line     int    `json:"line,omitempty"`
-	Last     int64  `json:"last"`
-	ReplyID  int64  `json:"replyId,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Previous bool   `json:"previous,omitempty"`
+	ID            string `json:"id"`
+	Note          int64  `json:"note"`
+	Line          int    `json:"line,omitempty"`
+	Last          int64  `json:"last"`
+	ReplyID       int64  `json:"replyId,omitempty"`
+	ReplyBody     string `json:"replyBody,omitempty"`
+	ReplyAuthorID int64  `json:"replyAuthorId,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Path          string `json:"path,omitempty"`
+	Previous      bool   `json:"previous,omitempty"`
 }
 type checkStatus struct {
 	Name     string `json:"name"`
@@ -526,8 +528,10 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		}
 		note := &r.Pending[0]
 		var result struct {
-			ReplyID  int64
-			Resolved bool
+			ReplyID       int64
+			ReplyBody     string
+			ReplyAuthorID int64
+			Resolved      bool
 		}
 		if err := call("releaseReply", &result); err != nil {
 			return 0, err
@@ -537,8 +541,13 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 				return 0, errors.New("无法确认讨论回复编号，请核对。")
 			}
 			note.ReplyID = result.ReplyID
+			note.ReplyBody = result.ReplyBody
+			note.ReplyAuthorID = result.ReplyAuthorID
 			r.Handled = append(r.Handled, result.ReplyID)
 			if r.Resolve {
+				if note.ReplyBody == "" || note.ReplyAuthorID <= 0 {
+					return 0, errors.New("已发送回复，但无法确认正文或作者，请手动核对讨论。")
+				}
 				r.Detail = "已回复讨论 " + note.ID + "，等待核对并标记为已解决。"
 				return 0, nil
 			}
