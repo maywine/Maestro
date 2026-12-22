@@ -2607,6 +2607,12 @@ test('开发机删除检查实时状态，离线副本和迟到的请求不能�
   assert.ok(h.w.index().deletedDrafts.includes(id));
 });
 
+function interceptGit(t:TestContext,body:string) {
+  const git=execFileSync('sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  script('git',body+'\nexec '+quote(git)+' "$@"');
+  t.after(()=>rmSync(join(dir,'git'),{force:true}));
+}
+
 async function fixProject(t: TestContext, command: string) {
   const h = await setup(t);
   const cwd = h.project.cwd;
@@ -2620,6 +2626,24 @@ async function fixProject(t: TestContext, command: string) {
   const fix = {issue:'TEST-1', agent:'codex' as const, command, limit:2, scope:'demo.txt', acceptance:'回归测试通过'};
   const id = randomUUID();
   return {h, action, fix, id};
+}
+
+for(const retry of [false,true]){
+  test('工作树在两次验收间变化时不执行'+(retry?'临时故障重试':'第二级命令'),async t=>{
+    interceptGit(t,`if test "$3 $4" = "rev-parse --show-prefix" && test -f "$HOME/first-check"; then
+      echo modified > "$(cat "$HOME/first-check")/demo.txt"
+      rm "$HOME/first-check"
+    fi`);
+    const record='touch "$HOME/next-command"';
+    const command='if test -f "$HOME/checked"; then '+record+'; else touch "$HOME/checked"; pwd > "$HOME/first-check"; exit '+(retry?75:0)+'; fi';
+    const {h,id,fix,action}=await fixProject(t,command);
+    const extra=retry?undefined:h.w.saveAction(h.id,{id:'',name:'第二级',command:record}).find(a=>a.name==='第二级');
+    await h.w.fixStart(h.id,id,{...fix,retryInfra:retry,extra:extra?.command},action.id,[],extra?.id);
+    const blocked=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='blocked' && row;});
+    assert.match(blocked.steps.at(-1)?.detail||'',/变化/);
+    assert.equal(readFileSync(join(blocked.tree!.cwd,'demo.txt'),'utf8'),'modified\n');
+    assert.ok(!existsSync(join(h.project.cwd,'..','next-command')));
+  });
 }
 
 test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
@@ -2752,6 +2776,35 @@ test('修复和审阅保留各自的审批，报告统计人工介入次数', as
   });
   assert.equal(passed.interventions,2);
   assert.equal(passed.firstPass,true);
+});
+
+test('跨仓库 MR 在提交前拒绝推送授权，仍可仅本地提交',async t=>{
+  const {h,id,fix,action}=await fixProject(t,'true');
+  const cwd=h.project.cwd;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Test');
+  git('config','user.email','test@invalid');
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const head=git('rev-parse','HEAD');
+  const local={...mrData(head),target_project_id:9};
+  const responses={'projects/team%2Fnested%2Frepo':{id:9},[endpoint]:local};
+  saveResponses(cwd,responses);
+  await h.w.fixStart(h.id,id,{...fix,gitlab:{url:mrUrl,head,base:defaultBase}},action.id);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const allowed=await h.w.shipPreview(h.id,id,false);
+  assert.ok(allowed.remoteKey);
+  saveResponses(cwd,{...responses,[endpoint]:{...local,source_project_id:11}});
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.repo,'');
+  assert.equal(preview.remoteKey,'');
+  assert.match(preview.pushDisabledReason||'',/跨仓库/);
+  await assert.rejects(h.w.shipStart(h.id,id,false,allowed.snapshot.fingerprint,{...allowed,push:true}),/跨仓库/);
+  assert.deepEqual(await h.w.shipList(h.id),[]);
+  assert.equal(git('branch','--list','maestro-release/*'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,push:false});
+  await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+  assert.ok(git('branch','--list','maestro-release/*'));
+  await assert.rejects(h.w.shipStart(h.id,id,false,allowed.snapshot.fingerprint,{...allowed,push:true}),/跨仓库/);
 });
 
 test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变化的版本', async t => {
@@ -3330,6 +3383,48 @@ test('集成验收只自动处理全批通过的修复，阻塞项关闭后仍�
   assert.equal(partial.checkSize,2);
   assert.equal(partial.total,3);
 });
+
+test('交付工作树移动失败后回收分支，可用相同编号重试',async t=>{
+  interceptGit(t,`if test "$3 $4" = "worktree move" && ! test -f "$HOME/move-failed"; then
+    basename "$6" > "$HOME/move-failed"
+    echo "move failed" >&2
+    exit 1
+  fi`);
+  const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const check=await until(async()=>{const item=(await report()).checks?.[0];return item?.delivery?.state==='failed' && item;});
+  assert.match(check.delivery!.detail!,/move failed/);
+  const treeId=readFileSync(join(h.project.cwd,'..','move-failed'),'utf8').trim();
+  assert.equal(git('branch','--list','maestro/'+treeId),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+  assert.equal(await h.w.fixBatchDeliver(h.id,id,check.id,check.fingerprint!),treeId);
+  const ready=await until(async()=>{const item=(await report()).checks![0].delivery!;return item.state!=='creating' && item;});
+  assert.equal(ready.state,'ready',JSON.stringify(ready));
+  assert.equal(ready.tree!.id,treeId);
+});
+
+for(const length of [3300,4100]){
+  test('批量交付归档保留每个任务的完整验收条件 '+length,async t=>{
+    const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+    git('config','user.name','Test');
+    git('config','user.email','test@invalid');
+    for(const item of plan.items)item.acceptance+='条件开始'+'验'.repeat(length)+'条件结束';
+    const expected=plan.items.map(item=>item.issue+' '+item.acceptance).join('\n');
+    await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+    const check=await until(async()=>{const item=(await report()).checks?.[0];return item?.delivery?.state==='ready' && item;});
+    const preview=await h.w.shipPreview(h.id,check.id,true);
+    await h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,push:false,archive:true});
+    await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+    const [saved]=(await h.w.replayCatalog(h.id)).cases;
+    assert.equal(saved.acceptance.length,expected.length);
+    assert.equal(saved.acceptance,expected);
+    if(length===4100){
+      const trial={cases:[saved.id],variants:[{agent:plan.agent,model:'',effort:''}],limit:0};
+      await assert.rejects(h.w.replayStart(h.id,randomUUID(),trial),/验收条件.*8000/);
+      assert.equal((await h.w.replayCatalog(h.id)).batches.length,0);
+    }
+  });
+}
 
 test('交付工作树在全批集成验收通过后离线创建，支持会话审阅和复核，重复请求不会覆盖文件',async t=>{
   const previousPath=process.env.PATH;

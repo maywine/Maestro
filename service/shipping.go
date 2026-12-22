@@ -75,8 +75,9 @@ type shipment struct {
 	Project  project           `json:"project"`
 	Template fixSpec           `json:"template"`
 
-	JenkinsQueueID int64 `json:"jenkinsQueueId,omitempty"`
-	JenkinsBuild   int64 `json:"jenkinsBuild,omitempty"`
+	JenkinsQueueID     int64  `json:"jenkinsQueueId,omitempty"`
+	JenkinsBuild       int64  `json:"jenkinsBuild,omitempty"`
+	PushDisabledReason string `json:"pushDisabledReason,omitempty"`
 }
 
 func shipSource(tx *sql.Tx, p params) (shipment, error) {
@@ -111,7 +112,7 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 				goals = append(goals, item.Issue+" "+item.Acceptance)
 			}
 		}
-		r.Template = fixSpec{Agent: f.Agent, Limit: f.Limit, Command: f.Command, Scope: strings.Join(scopes, "\n"), Issue: name, Acceptance: clipFixText(strings.Join(goals, "\n"))}
+		r.Template = fixSpec{Agent: f.Agent, Limit: f.Limit, Command: f.Command, Scope: strings.Join(scopes, "\n"), Issue: name, Acceptance: strings.Join(goals, "\n")}
 	} else {
 		f, err := readFix(tx.QueryRow("SELECT data,interventions,stopping FROM fix_runs WHERE cwd=? AND id=?", p.Project.Cwd, p.ID))
 		if err != nil || f.Replay.Batch != "" {
@@ -237,6 +238,9 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		if err = sv.shipInspect(ctx, r, "releaseOrigin", &r); err != nil {
 			return nil, err
 		}
+		if r.PushDisabledReason != "" {
+			return nil, errors.New(r.PushDisabledReason)
+		}
 		if policy.RemoteKey == "" || policy.RemoteKey != r.RemoteKey || policy.Repo != r.Repo || policy.Branch != r.Branch || !validFixText(policy.Target, 240) || r.MR.URL != "" && r.Target != policy.Target {
 			return nil, errors.New("请重新核对仓库和分支。")
 		}
@@ -262,6 +266,7 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		if err == nil {
 			if prior.Project.Cwd == r.Project.Cwd && prior.State == "done" && !prior.Push && r.Push && prior.Title == r.Title && prior.Snapshot == r.Snapshot && prior.Commit != "" {
 				prior.shipPolicy = r.shipPolicy
+				prior.Template = r.Template
 				prior.State = "push"
 				prior.Detail = "已授权推送原本地提交。"
 				prior.Updated = time.Now().UnixMilli()
@@ -541,7 +546,12 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		spec := r.Template
 		spec.GitLab = r.MR
 		feedback := "请核实并修复以下 CI 或审阅问题。无法确认时暂停，不得修改外部系统。\n" + strings.Join(reasons, "\n") + "\n原始条件\n" + spec.Acceptance
-		if !validFixText(feedback, 8000) || strings.Contains(feedback, "…请打开原讨论查看全文。") {
+		if !validFixText(feedback, maxFixAcceptance) {
+			r.Stopped = true
+			r.Detail = fmt.Sprintf("远端反馈和原始验收条件合计超过 %d 字符，已暂停自动返修。请拆分任务后重试。", maxFixAcceptance)
+			return 0, nil
+		}
+		if strings.Contains(feedback, "…请打开原讨论查看全文。") {
 			r.Stopped = true
 			r.Detail = "远端信息过长，需人工核对完整讨论。"
 			return 0, nil

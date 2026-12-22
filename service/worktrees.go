@@ -9,6 +9,8 @@ import (
 )
 
 type treeRequest struct {
+	ExpectedFingerprint string `json:"expectedFingerprint,omitempty"`
+
 	TestPath string        `json:"testPath,omitempty"`
 	Replay   replaySource  `json:"replay,omitzero"`
 	GitLab   gitLabVersion `json:"gitlab,omitzero"`

@@ -89,6 +89,8 @@ type fixRun struct {
 
 var fixIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+const maxFixAcceptance = 8000
+
 func validFixText(text string, max int) bool {
 	return strings.TrimSpace(text) != "" && !strings.ContainsRune(text, 0) && len([]rune(text)) <= max
 }
@@ -106,7 +108,7 @@ func validFixScope(scope string) bool {
 }
 
 func (spec *fixSpec) valid() bool {
-	return spec != nil && (spec.TestPath == "" && !spec.Regression || spec.Regression && spec.TestPath != "." && !strings.Contains(spec.TestPath, "\n") && validFixScope(spec.TestPath)) && (spec.Extra == "" || validFixText(spec.Extra, 16000)) && validFixText(spec.Issue, 500) && validFixText(spec.Acceptance, 8000) &&
+	return spec != nil && (spec.TestPath == "" && !spec.Regression || spec.Regression && spec.TestPath != "." && !strings.Contains(spec.TestPath, "\n") && validFixScope(spec.TestPath)) && (spec.Extra == "" || validFixText(spec.Extra, 16000)) && validFixText(spec.Issue, 500) && validFixText(spec.Acceptance, maxFixAcceptance) &&
 		validFixScope(spec.Scope) && validFixText(spec.Command, 16000) &&
 		(spec.Agent == "codex" || spec.Agent == "agy") && spec.Limit >= 0 && spec.Limit <= 5
 }
@@ -512,8 +514,14 @@ func runsCheck(phase string) bool {
 }
 
 func (sv *server) inspectFix(f *fixRun) (fixInspection, error) {
+	return sv.inspectFixAt(f, "")
+}
+
+func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspection, error) {
 	var result fixInspection
-	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: &treeRequest{Base: f.BaseBranch, Head: f.BaseHead, Scope: f.Scope, TestPath: f.TestPath, GitLab: f.GitLab, Replay: f.Replay.replaySource}}}
+	tree := &treeRequest{Base: f.BaseBranch, Head: f.BaseHead, Scope: f.Scope, TestPath: f.TestPath,
+		GitLab: f.GitLab, Replay: f.Replay.replaySource, ExpectedFingerprint: expectedFingerprint}
+	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: tree}}
 	if runsCheck(f.Phase) {
 		request.Message.Text = f.Command
 	}
@@ -773,6 +781,9 @@ func (sv *server) executeFix(f *fixRun) error {
 				return err
 			}
 			checkContinuation := func() error {
+				if check.Fingerprint == "" {
+					return errors.New("缺少上一次验收的工作树指纹，已暂停后续命令。")
+				}
 				var stopping bool
 				if err := sv.j.QueryRow("SELECT stopping FROM fix_runs WHERE id=?", f.ID).Scan(&stopping); err != nil {
 					return err
@@ -787,7 +798,7 @@ func (sv *server) executeFix(f *fixRun) error {
 					return err
 				}
 				prior := check
-				check, err = sv.inspectFix(f)
+				check, err = sv.inspectFixAt(f, prior.Fingerprint)
 				if err != nil {
 					return err
 				}
@@ -802,7 +813,7 @@ func (sv *server) executeFix(f *fixRun) error {
 				}
 				second := *f
 				second.Command = f.Extra
-				extra, err := sv.inspectFix(&second)
+				extra, err := sv.inspectFixAt(&second, check.Fingerprint)
 				if err != nil {
 					return err
 				}

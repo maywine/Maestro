@@ -269,6 +269,35 @@ test('GitLab 跨仓库 MR 按目标项目读取讨论、按源项目读取提交
   assert.deepEqual(mr.paths,['other.ts']);
 });
 
+test('跨仓库 MR 从目标项目读取父项目流水线，拒绝无关项目和跨仓库推送',async t=>{
+  const {w,id,cwd,project}=setup(t);
+  execFileSync('git',['-C',cwd,'remote','add','upstream','https://gitlab.example.com/team/base.git']);
+  const target=endpoint.replace('team%2Fnested%2Frepo','team%2Fbase');
+  const url=mrUrl.replace(repoPath,'team/base');
+  const targetStatuses=pipelineStatuses.replace('projects/9/','projects/10/');
+  const data=(projectId:number)=>({...responses,[pipelineStatuses]:[],
+    [target]:{...mrData(),web_url:url,target_project_id:10,head_pipeline:{...mrData().head_pipeline,project_id:projectId,status:'failed'}},
+    [targetStatuses]:[{name:'parent-unit',ref:'feature/one',sha:defaultHead,status:'failed',pipeline_id:17},
+      {name:'other',ref:'feature/one',sha:defaultHead,status:'failed',pipeline_id:17,project_id:91}],
+    [target+'/discussions?per_page=100']:[],[target+'/diffs?per_page=100']:[{new_path:'other.ts'}]});
+  const query={provider:'gitlab' as const,reference:url};
+  saveResponses(cwd,data(10));
+  const mr=await w.pullRequest(id,query);
+  assert.deepEqual(mr?.checks.map(c=>c.name),['GitLab 流水线 #17','parent-unit']);
+  assert.deepEqual(mr?.warnings,[]);
+  saveResponses(cwd,data(91));
+  const unknown=await w.pullRequest(id,query);
+  assert.deepEqual(unknown?.checks,[]);
+  assert.match(unknown?.warnings?.[0]||'',/项目/);
+  execFileSync('git',['-C',cwd,'remote','remove','upstream']);
+  const preview=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch:'topic',target:'main',base:defaultHead,mr:{url}}});
+  assert.equal(preview.remoteKey,'');
+  assert.match(preview.pushDisabledReason,/跨仓库/);
+  const requests=readFileSync(join(cwd,'.git/requests'),'utf8');
+  assert.ok(requests.includes(targetStatuses));
+  assert.doesNotMatch(requests,/projects\/(9|91)\/repository\/commits/);
+});
+
 test('Jenkins 仅读取配置的构建，拒绝跨站、重定向和不明确的构建号，不返回凭据',async t=>{
   const {dir,w,id}=setup(t);
   const calls:string[]=[];

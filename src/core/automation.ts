@@ -5,6 +5,7 @@ export interface ShipPolicy {
   push:boolean; jenkins:string; trigger:boolean; review:boolean; reply:boolean; resolve:boolean; limit:number; archive:boolean;
 }
 export interface Shipment extends ShipPolicy {
+  pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;
   snapshot:{id:string;scope:string;fingerprint:string}; template:{command:string;scope:string;extra?:string};

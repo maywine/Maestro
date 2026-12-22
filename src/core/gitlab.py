@@ -166,15 +166,20 @@ def check_state(value):
             "CREATED": "QUEUED", "MANUAL": "ACTION_REQUIRED"}.get(value.upper(), value.upper())
 
 
+def target_project_id(mr):
+    return mr.get("target_project_id") or mr.get("project_id")
+
+
 def check_scope(mr):
     pipeline = mr.get("head_pipeline") or mr.get("pipeline") or {}
-    return (mr.get("source_project_id"), mr["source_branch"], mr["target_branch"],
+    return (mr.get("source_project_id"), target_project_id(mr), mr["source_branch"], mr["target_branch"],
             *(pipeline.get(key) for key in ("id", "project_id", "sha", "ref", "tag", "status")))
 
 
 def commit_checks(host, mr, head, warnings):
     checks = []
     source_id = mr.get("source_project_id")
+    project_id = source_id
     branch = mr["source_branch"]
     query = dict(per_page=100, ref=branch)
     pipeline = mr.get("head_pipeline") or mr.get("pipeline")
@@ -188,22 +193,30 @@ def commit_checks(host, mr, head, warnings):
             warnings.append("无法确认当前 MR 的流水线或分支，请核对。")
             return checks
         else:
+            project_id = pipeline.get("project_id", source_id)
+            if (type(project_id) is not int or project_id <= 0
+                    or project_id not in (source_id, target_project_id(mr))):
+                warnings.append("流水线所属项目与 MR 源项目或目标项目不符，请核对。")
+                return checks
             query.update(ref=ref, pipeline_id=pipeline_id)
             checks.append(dict(name="GitLab 流水线 #" + str(pipeline_id),
                                state=check_state(pipeline["status"]), url=web_url(pipeline.get("web_url"))))
-    if not source_id:
+    if not project_id:
         warnings.append("源项目不可用，无法读取提交检查。")
         return checks
     try:
-        endpoint = "projects/" + str(int(source_id)) + "/repository/commits/" + head + "/statuses?"
+        endpoint = "projects/" + str(int(project_id)) + "/repository/commits/" + head + "/statuses?"
         for status in api(host, endpoint + urlencode(query), True):
             if status.get("sha") != head or status.get("ref") not in (branch, query["ref"]):
+                continue
+            if status.get("project_id", project_id) != project_id:
                 continue
             if "pipeline_id" in query:
                 if "pipeline_id" in status and status["pipeline_id"] != query["pipeline_id"]:
                     continue
                 nested = status.get("pipeline") or {}
-                if "id" in nested and nested["id"] != query["pipeline_id"]:
+                if (nested.get("id", query["pipeline_id"]) != query["pipeline_id"]
+                        or nested.get("project_id", project_id) != project_id):
                     continue
             checks.append(dict(name=status["name"], state=check_state(status["status"]),
                                url=web_url(status.get("target_url")), optional=bool(status.get("allow_failure"))))
@@ -281,10 +294,20 @@ def release(payload):
     if action == "releaseOrigin":
         info = dict(repo=repo, remoteKey=key, target=spec["target"], branch=spec["branch"])
         if url and repo:
-            row = load(dict(reference=url))
-            if row["head"] != spec["base"] or row["state"] != "OPEN":
+            local_only = dict(info, repo="", remoteKey="", pushDisabledReason="跨仓库 MR 不支持自动推送。仅可在本地提交。")
+            parsed = urlsplit(web_url(url))
+            if parsed.netloc.lower() + parsed.path.partition("/-/merge_requests/")[0] != repo:
+                return local_only
+            host, path, number = locate(url)
+            project = "projects/" + quote(path, safe="")
+            row = api(host, project + "/merge_requests/" + str(number))
+            identity = version(row, host, path, number)
+            target_id = target_project_id(row) or api(host, project)["id"]
+            if not row.get("source_project_id") or row["source_project_id"] != target_id:
+                return local_only
+            if identity["head"] != spec["base"] or row["state"] != "opened":
                 raise ValueError("来源 MR 版本已变更，请重新核对。")
-            info.update(branch=row["source"], target=row["target"])
+            info.update(branch=row["source_branch"], target=row["target_branch"])
         return info
     if not repo or repo != spec["repo"] or key != spec["remoteKey"]:
         raise ValueError("origin 地址已变化或推送地址不唯一，请停止并核对。")

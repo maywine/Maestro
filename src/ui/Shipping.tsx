@@ -19,10 +19,15 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
   if (!draft) return <div><ErrorLine>{error}</ErrorLine>{!error&&<p role="status">核对工作树和来源版本…</p>}
     <button className="btn small" onClick={cancel}>返回</button></div>;
   const {title,repo,branch,target,remoteKey,push,limit,review,reply,resolve,archive,jenkins,trigger}=draft;
+  const pushDisabled=draft.pushDisabledReason||(!repo?'未识别唯一的 GitLab origin，仅支持本地提交':'');
+  if(local&&pushDisabled)return <div>
+    <p className="fix-note" role="status">{pushDisabled} 已保留原本地提交。</p>
+    <button type="button" className="btn small" onClick={cancel}>返回</button>
+  </div>;
   const patch=(diff:Partial<ShipPolicy>)=>set({...draft,...diff});
   return <form className="ship-plan project-tools" onSubmit={async event=>{
     event.preventDefault();
-    if(busy)return;
+    if(busy||push&&pushDisabled)return;
     wait(true);fail('');
     const policy={title:title.trim(),repo,remoteKey,branch,target:target.trim(),push,limit:push?limit:0,review:push&&limit>0&&review,
       reply:push&&limit>0&&review&&reply,resolve:push&&limit>0&&review&&reply&&resolve,archive,jenkins:push?jenkins.trim():'',trigger:push&&trigger};
@@ -36,8 +41,8 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
       <label>提交说明{draft.mr?.url?'':'与新 MR 标题'}<input required readOnly={!!local} maxLength={160} value={title} onChange={e=>patch({title:e.target.value})}/></label>
       <p className="fix-note">{local?'推送此前已签署的本地提交 '+local.commit:'在独立发布分支执行 git commit -s，保留原工作树。每个来源只创建一条发布记录。'}</p>
       <label className="lesson-option"><input type="checkbox" disabled={!!local} checked={archive} onChange={e=>patch({archive:e.target.checked})}/>提交后自动保存回放案例，预期旧版本退出码为 1</label>
-      <label className="lesson-option"><input type="checkbox" disabled={!repo||!!local} checked={push} onChange={e=>patch({push:e.target.checked})}/>
-        {repo?'推送至 '+repo+' 并'+(draft.mr?.url?'更新现有 MR':'创建 GitLab MR'):'未识别唯一的 GitLab origin，仅支持本地提交'}</label>
+      <label className="lesson-option"><input type="checkbox" disabled={!!pushDisabled||!!local} checked={push} onChange={e=>patch({push:e.target.checked})}/>
+        {pushDisabled||'推送至 '+repo+' 并'+(draft.mr?.url?'更新现有 MR':'创建 GitLab MR')}</label>
       {push && <div className="ship-remote">
         <p>{draft.mr?.url}</p><p>推送分支 <code>{branch}</code></p>
         <label>目标分支<input required readOnly={!!draft.mr?.url} maxLength={240} value={target} onChange={e=>patch({target:e.target.value})}/></label>
@@ -55,7 +60,7 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
       </div>}
       <ErrorLine>{error}</ErrorLine>
       <div className="tool-buttons">
-        <button className="btn primary" disabled={!title.trim()||push&&!repo}>{push?'授权提交、推送并跟踪':'确认仅本地提交'}</button>
+        <button className="btn primary" disabled={!title.trim()||push&&!!pushDisabled}>{push?'授权提交、推送并跟踪':'确认仅本地提交'}</button>
         <button type="button" className="btn" onClick={cancel}>取消</button>
       </div>
     </fieldset>

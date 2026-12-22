@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
 	"regexp"
@@ -300,6 +301,9 @@ func (sv *server) startReplay(p params) (string, error) {
 			}
 			if err = json.Unmarshal(data, &c); err != nil {
 				return err
+			}
+			if !validFixText(c.Acceptance, maxFixAcceptance) {
+				return fmt.Errorf("案例「%s」的验收条件必须为 1 至 %d 个字符。请拆分案例后再回放。", c.Issue, maxFixAcceptance)
 			}
 			for slot, v := range p.ReplayPlan.Variants {
 				f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: c.trial(p.ID, slot, v, p.ReplayPlan.Limit)}

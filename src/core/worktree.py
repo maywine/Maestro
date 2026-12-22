@@ -296,6 +296,8 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         test_path = request["tree"].get("testPath")
         paths = [] if test_path else None
         before = fingerprint(root, target, scope, paths)
+        if request["tree"].get("expectedFingerprint", before) != before:
+            raise ValueError("两次验收之间工作树内容发生变化，未执行后续命令。")
         if test_path:
             test = target / test_path
             if (str(test.relative_to(root)) not in paths or test.resolve() != test
@@ -424,15 +426,17 @@ def verify_delivery(request, cwd):
 
 def publish_delivery(request, cwd, prefix, scratch, paths):
     root, branch = delivery_location(request)
+    ref = "refs/heads/" + branch
     head = request["tree"]["head"]
     root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.parent.resolve() != root.parent or os.path.lexists(root):
         raise ValueError("交付目录已存在或位置异常，未写入任何文件。")
-    if value(cwd, "show-ref", "--verify", "--hash", "refs/heads/" + branch):
+    if value(cwd, "show-ref", "--verify", "--hash", ref):
         raise ValueError("交付分支已存在，请核对原工作树。")
     with tempfile.TemporaryDirectory(dir=root.parent, prefix=".delivery-") as area:
         stage = Path(area) / "worktree"
         git(cwd, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(stage), head)
+        created_branch = False
         try:
             if not (stage / prefix).is_dir() or (stage / prefix).resolve() != stage / prefix:
                 raise ValueError("无法确认交付目录。")
@@ -448,12 +452,17 @@ def publish_delivery(request, cwd, prefix, scratch, paths):
             if fingerprint(stage, stage, ".") != request["key"]:
                 raise ValueError("交付工作树与集成验收内容不一致，请核对 Git 忽略规则和文件权限。")
             git(stage, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--no-track", "-b", branch)
+            created_branch = True
             if os.path.lexists(root):
                 raise ValueError("交付目录已存在，请核对工作树。")
             git(cwd, "worktree", "move", str(stage), str(root))
         finally:
             if stage.exists():
+                owned = (created_branch and value(stage, "symbolic-ref", "-q", "HEAD") == ref
+                         and value(stage, "rev-parse", "--verify", "HEAD") == head)
                 git(cwd, "worktree", "remove", "--force", str(stage))
+                if owned:
+                    git(cwd, "update-ref", "--no-deref", "-d", ref, head)
     return verify_delivery(request, cwd)
 
 
