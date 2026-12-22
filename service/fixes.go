@@ -429,6 +429,15 @@ func checkFixMutation(tx *sql.Tx, s session, method string) error {
 
 func (f *fixRun) prompt(feedback string) string {
 	task := fmt.Sprintf("缺陷或 Jira 链接：%s\n验收条件：%s\n允许的修改范围：%s\n基准提交：%s\n", f.Issue, f.Acceptance, f.Scope, f.BaseHead)
+	var decisions []string
+	for _, step := range f.Steps {
+		if step.Phase == "decision" && step.Ended != 0 && step.Detail != "" {
+			decisions = append(decisions, step.Detail)
+		}
+	}
+	if len(decisions) > 0 {
+		task += "用户决策按时间先后排列。同一问题以最新决策为准。不得扩大修改范围或操作权限。\n" + strings.Join(decisions, "\n") + "\n"
+	}
 	if f.GitLab.URL != "" {
 		task += "来源 MR：" + f.GitLab.URL + "\n请只修复选定问题。不要回复、解决讨论、重跑流水线或触发 Jenkins 构建。\n"
 	}
@@ -752,7 +761,6 @@ func (sv *server) executeFix(f *fixRun) error {
 		if info.Tree.Cwd != f.Tree.Cwd || f.BaseHead != info.Head {
 			return errors.New("工作树或基准已改变。")
 		}
-		feedback = "用户决策：" + f.Steps[len(f.Steps)-2].Detail
 	} else {
 		f.Tree, f.BaseHead = info.Tree, info.Head
 	}

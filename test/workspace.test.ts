@@ -2696,6 +2696,13 @@ test('返修达到上限后进入待处理，人工决策仅执行一次',async 
   });
   assert.equal(passed.interventions,1);
   assert.equal(passed.reworks,0);
+  for(const remoteId of [passed.main!,passed.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remoteId);
+    await h.w.update(session.id);
+    const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+    assert.match(prompt,/已核对，修复测试失败/);
+    assert.doesNotMatch(prompt,/重复提交/);
+  }
   await h.matches(main.id,() => !h.w.index().inbox.some(item => item.anchor==='fix-'+id));
 });
 
@@ -3612,6 +3619,34 @@ test('交付工作树不为集成验收失败的结果创建分支',async t=>{
   assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
 });
 
+test('发布分支创建后清理失败，重启后复用已签署提交',async t=>{
+  interceptGit(t,`if test "$3 $4" = "worktree remove" && ! test -e "$HOME/cleanup-failed"; then
+    touch "$HOME/cleanup-failed"
+    echo "cleanup failed" >&2
+    exit 1
+  fi`);
+  const {h,fix,id,action}=await fixProject(t,'true');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Fixture');
+  git('config','user.email','test@invalid');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const preview=await h.w.shipPreview(h.id,id,false);
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false});
+  const stopped=await until(async()=>{const [row]=await h.w.shipList(h.id);return row.stopped&&row;});
+  assert.equal(stopped.state,'commit');
+  assert.match(stopped.detail,/cleanup failed/);
+  const commit=git('rev-parse','refs/heads/'+preview.branch);
+  await h.stopService();
+  await h.start();
+  await h.w.shipControl(h.id,id,stopped.updated,'continue');
+  const final=await until(async()=>{const [row]=await h.w.shipList(h.id);return (row.stopped||row.state==='done')&&row;});
+  assert.equal(final.state,'done',final.detail);
+  assert.equal(final.commit,commit);
+  assert.equal(git('rev-parse','refs/heads/'+preview.branch),commit);
+  assert.equal((await h.w.replayCatalog(h.id)).cases[0].fixed,commit);
+});
+
 test('发布链路在隔离远端签署提交、创建 MR、按 CI 与讨论自动返修并复核新版本',async t=>{
   const {h,fix,id,action}=await fixProject(t,'true');
   const root=join(h.project.cwd,'..');
@@ -3654,15 +3689,15 @@ threads={'ab':5,'cd':7}
 def discussion(key):
     notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例',
                 position=dict(new_path='demo.txt',new_line=threads[key]+10))]
-    if (home/('posted-'+key)).exists():notes.append(dict(id=threads[key]+1,body='reply'))
+    if (home/('posted-'+key)).exists():notes.append(json.loads((home/('posted-'+key)).read_text()))
     if key=='cd' and (home/'new-reply').exists():notes.append(dict(id=10,body='新增意见'))
     return dict(id=key,notes=notes)
 if '/merge_requests?' in endpoint: result=[]
 elif endpoint.endswith('/notes'):
     assert head in payload['body']
     key=endpoint.split('/')[-2]
-    (home/('posted-'+key)).touch(exist_ok=False)
-    result=dict(id=threads[key]+1)
+    result=dict(id=threads[key]+1,body=payload['body'],author=dict(id=18,username='fixture'))
+    with (home/('posted-'+key)).open('x') as posted:json.dump(result,posted)
 elif '/discussions/' in endpoint:
     key=endpoint.split('/')[-1]
     if method=='PUT':
@@ -3786,7 +3821,16 @@ print(json.dumps(result))
   assert.match(changed.detail,/新回复/);
   assert.ok(!existsSync(join(root,'resolved-cd')));
   rmSync(join(root,'new-reply'));
+  const replyPath=join(root,'posted-cd');
+  const originalReply=JSON.parse(readFileSync(replyPath,'utf8'));
+  writeFileSync(replyPath,JSON.stringify({...originalReply,body:'仍未修复，请勿关闭'}));
   await h.w.shipControl(h.id,id,changed.updated,'continue');
+  const edited=await waitForShipment('QUEUED');
+  assert.ok(edited.stopped && edited.state==='reply',JSON.stringify(edited));
+  assert.match(edited.detail,/回复.*变化/);
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  writeFileSync(replyPath,JSON.stringify(originalReply));
+  await h.w.shipControl(h.id,id,edited.updated,'continue');
   const waiting=await waitForShipment('QUEUED');
   assert.ok(!waiting.stopped && waiting.detail.includes('等待本次提交'),JSON.stringify(waiting));
   queued=false;

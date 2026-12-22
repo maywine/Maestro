@@ -211,7 +211,7 @@ esac
 test('讨论已关闭时只确认既有回复，拦截回复之前插入的其他意见',async t=>{
   const {cwd,project}=setup(t);
   const {repo,remoteKey}=await inspectHost(project,'gitlab',{action:'releaseOrigin',cwd,ship:{branch:'feature/one',target:'main'}});
-  const note={id:'thread',note:7,last:7,text:'@alice  失败',replyId:9};
+  const note={id:'thread',note:7,last:7,text:'@alice  失败',replyId:9,replyBody:'已提交',replyAuthorId:18};
   const ship={repo,remoteKey,branch:'feature/one',target:'main',commit:defaultHead,mr:{url:mrUrl},
     reply:true,resolve:true,pending:[note]};
   const retry=(notes:object[])=>{
@@ -219,11 +219,17 @@ test('讨论已关闭时只确认既有回复，拦截回复之前插入的其�
     return inspectHost(project,'gitlab',{action:'releaseReply',cwd,ship});
   };
   const first={id:7,author:{username:'alice'},body:'失败',resolvable:true,resolved:false};
-  const posted={id:9,body:'已提交'};
+  const posted={id:9,body:'已提交',author:{id:18}};
   await assert.rejects(retry([first,{id:8,body:'其他意见'},posted]),/新回复/);
   await assert.rejects(retry([{...first,body:'更新要求'},posted]),/内容已变化/);
   await assert.rejects(retry([first,{...posted,id:10}]),/原回复已变化/);
+  await assert.rejects(retry([first,{...posted,body:'未修复'}]),/回复.*变化/);
+  await assert.rejects(retry([first,{...posted,author:{id:19}}]),/回复.*变化/);
+  await assert.rejects(retry([first,{...posted,author:undefined}]),/回复.*变化/);
   assert.deepEqual(await retry([{...first,resolved:true},posted]),{replyId:9,resolved:true});
+  note.replyBody='';
+  note.replyAuthorId=0;
+  await assert.rejects(retry([first,posted]),/缺少核对记录/);
 });
 
 test('GitLab 按当前分支和来源项目定位 MR，绑定审阅版本和未解决讨论',async t=>{
