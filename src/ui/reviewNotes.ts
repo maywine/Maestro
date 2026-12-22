@@ -1,6 +1,16 @@
 import { filePatch, numberedDiff, type DiffLine } from '../core/diffs.ts';
 import type { FileChange, Message } from '../core/types.ts';
 
+export function checkEvidenceURL(value:string) {
+  try {
+    const url=new URL(value);
+    if (!['https:','http:'].includes(url.protocol) || url.username || url.password) return '';
+    return url.origin+url.pathname;
+  } catch {
+    return '';
+  }
+}
+
 type ReviewLine = DiffLine & { messageId?: number; patchNumber?: number };
 export type SelectedLine = ReviewLine & { index: number };
 export type ReviewNote = { path: string; source: string; comment: string; lines: SelectedLine[] };

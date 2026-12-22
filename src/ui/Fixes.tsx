@@ -251,7 +251,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
       })}/> : selected ? <>
         <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{operations ? '返回交付与效率' : batchId !== undefined ? '返回批次' : causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
         {run?.batch && batchId === undefined && !causes && <button className="btn small" onClick={() => {
-          setBatchId(run.batch); overview();
+          setOperations(false); setBatchId(run.batch); overview();
         }}>查看所在批次</button>}
         {run ? <FixReport projectId={project.id} key={run.id} run={run} busy={busy} visit={id => act(() => visit(id))} decide={(key,answer) => act(async () => {
           await api.fixDecision(project.id,run.id,run.steps.length,key,answer);

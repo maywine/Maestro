@@ -488,6 +488,16 @@ def check_batch(request, cwd):
 def release_commit(request, cwd):
     plan = request["ship"]
     head = plan["base"]
+    if request["mode"] == "releasePreview" and plan.get("commit"):
+        commit = plan["commit"]
+        branch = "maestro-release/" + str(uuid.UUID(plan["snapshot"]["id"]))
+        if (plan.get("local") != branch
+                or value(cwd, "show-ref", "--verify", "--hash", "refs/heads/" + branch) != commit
+                or value(cwd, "--no-replace-objects", "show", "-s", "--format=%P", commit) != head):
+            raise ValueError("已签署的本地提交、发布分支或父提交已改变，请核对。")
+        raw = git(cwd, "--no-replace-objects", "diff", "--name-only", "--no-renames", "-z", head, commit, "--").stdout
+        paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
+        return dict(paths=paths[:200], count=len(paths))
     prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     with tempfile.TemporaryDirectory(prefix="maestro-release-") as directory:
         capture = Path(directory).resolve() / "capture"

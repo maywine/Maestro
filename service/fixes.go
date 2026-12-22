@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS fix_runs(
  phase TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS fix_projects ON fix_runs(cwd);
+CREATE INDEX IF NOT EXISTS blocked_fixes ON fix_runs(phase) WHERE phase='blocked';
 `
 
 type gitLabVersion struct {
@@ -297,6 +298,15 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 		case "resume":
 			if f.Tree == nil || !validFixText(p.Answer, 2000) {
 				return errors.New("请检查工作树和继续执行的说明")
+			}
+			if f.Replay.Batch != "" {
+				busy, err := replayBusy(tx, f.Replay.Batch)
+				if err != nil {
+					return err
+				}
+				if busy {
+					return errors.New("同批次已有回放正在执行，请稍后再试。")
+				}
 			}
 			for _, id := range []string{f.Main, f.Reviewer} {
 				s, err := load(tx, id)
@@ -587,7 +597,7 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			f.conclude("blocked", "已按要求暂停。")
 			return f.save(tx)
 		}
-		if phase == "implementing" && (f.Phase == "checking" || f.Phase == "reviewing") {
+		if phase == "implementing" && (f.Phase == "checking" || f.Phase == "verifying") {
 			f.Reworks++
 		}
 		f.begin(phase)
@@ -657,6 +667,9 @@ func (sv *server) fixAgentResult(f *fixRun, j job) (string, error) {
 }
 
 func (sv *server) driveFix(f fixRun) {
+	if f.Replay.Batch != "" {
+		defer sv.dispatchReplay(f.Replay.Batch)
+	}
 	if f.Batch != "" {
 		defer sv.dispatchBatch(f.Batch)
 	}
@@ -745,6 +758,7 @@ func (sv *server) executeFix(f *fixRun) error {
 	}
 	f.end(f.Tree.Cwd)
 	phase := "implementing"
+	reviewRework := false
 	var fingerprint, implementation string
 	for {
 		next, done, err := sv.startFixStage(f, phase, feedback)
@@ -767,11 +781,13 @@ func (sv *server) executeFix(f *fixRun) error {
 				implementation = summary
 				phase = "checking"
 				continue
-			case phase == "reviewing" && verdict == "MAESTRO_PASS":
+			case phase == "reviewing" && (verdict == "MAESTRO_PASS" || verdict == "MAESTRO_REWORK"):
+				reviewRework = verdict == "MAESTRO_REWORK"
+				if reviewRework {
+					feedback = "审阅要求返修：\n" + summary
+				}
 				phase = "verifying"
 				continue
-			case phase == "reviewing" && verdict == "MAESTRO_REWORK":
-				feedback = "审阅要求返修：\n" + summary
 			default:
 				return errors.New("缺少明确的执行结论，请核对会话。")
 			}
@@ -852,7 +868,10 @@ func (sv *server) executeFix(f *fixRun) error {
 				f.fixChanges = check.fixChanges
 			}
 			f.end("工作树与验收版本一致。")
-			return nil
+			if !reviewRework {
+				return nil
+			}
+			reviewRework = false
 		}
 		if f.Phase == "checking" && f.last().ExitCode != nil {
 			switch *f.last().ExitCode {

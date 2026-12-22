@@ -211,7 +211,7 @@ export function Causes({project,close,back,report,visit}: {
         {lesson?.appliedAt && <p className="ci-warning">{new Date(lesson.appliedAt).toLocaleDateString()} 标记已落实 · 此后新增 {group.afterPrevention} 个缺陷</p>}
         {lesson?.shared && <p className="fix-note">此桌面上的其他项目可选用</p>}
         <div className="tool-buttons">
-          <button className="btn small" onClick={()=>setEditor({lesson,finding,keys:incidents.map(i=>i.key)})}>{lesson?'编辑建议':'核对并保存建议'}</button>
+          <button className="btn small" onClick={()=>setEditor({lesson,finding,keys:lesson?[]:incidents.map(i=>i.key)})}>{lesson?'编辑建议':'核对并保存建议'}</button>
           {!!incidents.length && <button className="btn small" onClick={()=>{
             clear();choose(incidents.map(i=>i.key));
           }}>选择本组</button>}

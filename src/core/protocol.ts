@@ -41,7 +41,7 @@ export interface Job {
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string; expectedFingerprint?: string };
   measureUsage?: boolean;
   ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
-  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -264,7 +264,7 @@ export interface RpcResults {
   evaluationSave: boolean;
   fixStartAdvanced: string;
   replayCompare: string;
-  sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[] };
+  sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };
   deleteSession: boolean;
   treeClean: TreeInspection;
   treeInspect: TreeInspection;

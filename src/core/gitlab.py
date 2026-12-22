@@ -286,6 +286,42 @@ def validate_mr(host, path, number, branch, target, sha):
     return identity
 
 
+def verify_discussion(host, endpoint, expected):
+    ident = expected["id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
+        raise ValueError("讨论编号无效。")
+    discussion = endpoint + "/discussions/" + ident
+    current = api(host, discussion)
+    notes = current["notes"]
+    if expected.get("replyId"):
+        if not notes or notes[-1]["id"] != expected["replyId"]:
+            raise ValueError("讨论有新回复或原回复已变化，未关闭。")
+        notes = notes[:-1]
+    if (current.get("id") != ident or not notes or notes[-1]["id"] != expected["last"]
+            or discussion_text(notes) != expected["text"]):
+        raise ValueError("讨论有新回复或内容已变化，已停止自动处理。")
+    original = next((n for n in notes if n["id"] == expected.get("note") and n.get("resolvable") and not n.get("system")), None)
+    if not original:
+        raise ValueError("无法确认原始评论，请重新核对讨论。")
+    position = original.get("position") or {}
+    if ((position.get("new_path") or position.get("old_path") or "") != expected.get("path", "")
+            or (position.get("new_line") or position.get("old_line")) != expected.get("line")):
+        raise ValueError("原始评论位置已变化，请重新核对讨论。")
+    if original.get("resolved") is False:
+        return discussion, False
+    if expected.get("replyId") and all(n.get("resolved") is True for n in notes if n.get("resolvable") and not n.get("system")):
+        return discussion, True
+    raise ValueError("讨论已解决或状态不明，请核对。")
+
+
+def check_target(target):
+    ref = "refs/heads/" + target
+    result = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", ref],
+                            capture_output=True, timeout=25)
+    if result.returncode or not any(line.endswith(b"\t" + ref.encode()) for line in result.stdout.splitlines()):
+        raise ValueError("无法确认远端目标分支存在，请检查分支名称和连接。")
+
+
 def release(payload):
     action, spec = payload["action"], payload["ship"]
     repo, key = origin_identity()
@@ -313,7 +349,7 @@ def release(payload):
         raise ValueError("origin 地址已变化或推送地址不唯一，请停止并核对。")
     host, path = repo.split("/", 1)
     project = "projects/" + quote(path, safe="")
-    branch, target, sha = spec["branch"], spec["target"], spec["commit"]
+    branch, target, sha = spec["branch"], spec["target"], spec.get("commit")
     for ref in (branch, target):
         if not ref or ref.startswith("-") or subprocess.run(["git", "check-ref-format", "refs/heads/" + ref]).returncode:
             raise ValueError("分支名无效。")
@@ -325,6 +361,10 @@ def release(payload):
         if (mr_host, mr_path) != (host, path):
             raise ValueError("自动发布仅支持 origin 同仓库 MR。")
     endpoint = project + "/merge_requests/" + str(number)
+    if action in ("releaseTarget", "releasePush"):
+        check_target(target)
+    if action == "releaseTarget":
+        return {}
     if action == "releasePush":
         project_info = api(host, project)
         if git("rev-parse", "--verify", "refs/heads/" + spec["local"]) != sha:
@@ -342,6 +382,8 @@ def release(payload):
                 raise ValueError("远端 MR 已更新，请重新核对。")
         elif prior and prior != sha:
             raise ValueError("远端已有同名分支，请检查。")
+        for note in spec.get("pending") or []:
+            verify_discussion(host, endpoint, note)
         if prior != sha:
             if value_parent(sha) != spec["base"] or origin_identity() != (repo, key):
                 raise ValueError("提交基准或仓库地址已改变。")
@@ -366,29 +408,18 @@ def release(payload):
                 raise ValueError("MR 链接无法确认。")
         return dict(url=url)
     identity = validate_mr(host, path, number, branch, target, sha)
+    if action == "releaseValidate":
+        return identity
     if action == "releaseReply":
         if not spec.get("reply") or not spec.get("pending"):
             raise ValueError("没有已授权的待回复讨论。")
         note = spec["pending"][0]
-        ident = note["id"]
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", ident):
-            raise ValueError("讨论编号无效。")
-        discussion = endpoint + "/discussions/" + ident
-        current = api(host, discussion)
-        notes = current["notes"]
         reply_id = note.get("replyId")
-        if reply_id:
-            if not spec["resolve"] or not notes or notes[-1]["id"] != reply_id:
-                raise ValueError("讨论有新回复或原回复已变化，未关闭。")
-            notes = notes[:-1]
-        if (current.get("id") != ident or not notes or notes[-1]["id"] != note["last"]
-                or discussion_text(notes) != note["text"]):
-            raise ValueError("讨论有新回复或内容已变化，已停止自动处理。")
-        states = [n["resolved"] for n in notes if n.get("resolvable") and not n.get("system")]
-        if not any(state is False for state in states):
-            if reply_id and states and all(state is True for state in states):
-                return dict(replyId=reply_id, resolved=True)
-            raise ValueError("讨论已解决或状态不明，请核对。")
+        if reply_id and not spec["resolve"]:
+            raise ValueError("未授权关闭讨论。")
+        discussion, resolved = verify_discussion(host, endpoint, note)
+        if resolved:
+            return dict(replyId=reply_id, resolved=True)
         validate_mr(host, path, number, branch, target, sha)
         if reply_id:
             api(host, discussion, method="PUT", body=dict(resolved=True))

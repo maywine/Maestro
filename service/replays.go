@@ -274,7 +274,6 @@ func (sv *server) startReplay(p params) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var pending []fixRun
 	err = sv.j.transact(func(tx *sql.Tx) error {
 		var same bool
 		err := tx.QueryRow("SELECT cwd=? AND plan=? FROM replay_batches WHERE id=?", p.Project.Cwd, plan, p.ID).Scan(&same)
@@ -314,44 +313,47 @@ func (sv *server) startReplay(p params) (string, error) {
 				if _, err = tx.Exec("INSERT INTO replay_members(run,batch) VALUES(?,?)", f.ID, p.ID); err != nil {
 					return err
 				}
-				pending = append(pending, f)
 			}
 		}
 		return nil
 	})
-	if err == nil && len(pending) > 0 {
-		go func() {
-			for _, f := range pending {
-				started, err := sv.claimReplay(&f)
-				if err != nil {
-					log.Printf("启动回放失败: %v", err)
-					return
-				}
-				if started {
-					sv.driveFix(f)
-				}
-			}
-		}()
+	if err == nil {
+		go sv.dispatchReplay(p.ID)
 	}
 	return p.ID, err
 }
 
-func (sv *server) claimReplay(f *fixRun) (bool, error) {
-	started := false
+func replayBusy(tx *sql.Tx, batch string) (bool, error) {
+	var busy bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM replay_members m JOIN fix_runs f ON m.run=f.id
+ WHERE m.batch=? AND f.phase NOT IN ('queued','passed','closed','blocked'))`, batch).Scan(&busy)
+	return busy, err
+}
+
+func (sv *server) dispatchReplay(batch string) {
+	var f fixRun
 	err := sv.j.transact(func(tx *sql.Tx) error {
-		var phase string
-		if err := tx.QueryRow("SELECT phase FROM fix_runs WHERE id=?", f.ID).Scan(&phase); err != nil {
+		busy, err := replayBusy(tx, batch)
+		if err != nil || busy {
 			return err
 		}
-		if phase != "queued" {
+		f, err = readFix(tx.QueryRow(`SELECT f.data,f.interventions,f.stopping FROM replay_members m JOIN fix_runs f ON m.run=f.id
+ WHERE m.batch=? AND f.phase='queued' ORDER BY m.rowid LIMIT 1`, batch))
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil
+		}
+		if err != nil {
+			return err
 		}
 		f.end("")
 		f.begin("reproducing")
-		started = true
 		return f.save(tx)
 	})
-	return started, err
+	if err != nil {
+		log.Printf("启动回放失败: %v", err)
+	} else if f.ID != "" {
+		go sv.driveFix(f)
+	}
 }
 
 func (sv *server) cancelQueuedReplays(cwd, batch string) error {

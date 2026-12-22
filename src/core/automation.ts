@@ -5,6 +5,7 @@ export interface ShipPolicy {
   push:boolean; jenkins:string; trigger:boolean; review:boolean; reply:boolean; resolve:boolean; limit:number; archive:boolean;
 }
 export interface Shipment extends ShipPolicy {
+  canPublishCommit?:boolean;
   pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;
@@ -12,6 +13,7 @@ export interface Shipment extends ShipPolicy {
   checks:{name:string;url:string;state:string}[] | null; repairs:string[] | null; history:string[] | null;
 }
 export interface Efficiency extends FixSummary {
+  service?:string;
   reworks:number; reason?:string; decision?:string; wait:number; minutes:number|null; reasons:Record<string,number>;
 }
 export interface Evaluation {batch:string;hours:number;due:number;latest:string;detail:string}
@@ -30,6 +32,14 @@ export function classify(reason:string) {
 }
 
 export function efficiencySummary(rows:Efficiency[]) {
+  const seen=new Set<string>();
+  rows=rows.filter(row=>{
+    if (!row.service) return true;
+    const key=JSON.stringify([row.service,row.id]);
+    if(seen.has(key))return false;
+    seen.add(key);
+    return true;
+  });
   const passed=rows.filter(row=>row.phase==='passed');
   const logged=rows.filter(row=>row.minutes!=null);
   const reasons:Record<string,number>={};

@@ -38,6 +38,8 @@ type shipPolicy struct {
 }
 type shipNote struct {
 	ID       string `json:"id"`
+	Note     int64  `json:"note"`
+	Line     int    `json:"line,omitempty"`
 	Last     int64  `json:"last"`
 	ReplyID  int64  `json:"replyId,omitempty"`
 	Text     string `json:"text,omitempty"`
@@ -52,6 +54,8 @@ type checkStatus struct {
 }
 type shipment struct {
 	shipPolicy
+	newRepair *fixRun
+
 	ID       string            `json:"id"`
 	Base     string            `json:"base"`
 	Snapshot integrationSource `json:"snapshot"`
@@ -78,6 +82,7 @@ type shipment struct {
 	JenkinsQueueID     int64  `json:"jenkinsQueueId,omitempty"`
 	JenkinsBuild       int64  `json:"jenkinsBuild,omitempty"`
 	PushDisabledReason string `json:"pushDisabledReason,omitempty"`
+	CanPublishCommit   bool   `json:"canPublishCommit,omitempty"`
 }
 
 func shipSource(tx *sql.Tx, p params) (shipment, error) {
@@ -106,9 +111,15 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		r.Project = f.Project
 		r.Snapshot = integrationSource{ID: location.ID, Scope: ".", Fingerprint: result.Fingerprint}
 		var scopes, goals []string
+		seen := make(map[string]bool)
 		for _, item := range runs {
 			if slices.Contains(ids, item.ID) {
-				scopes = append(scopes, item.Scope)
+				for path := range strings.SplitSeq(item.Scope, "\n") {
+					if !seen[path] {
+						scopes = append(scopes, path)
+						seen[path] = true
+					}
+				}
 				goals = append(goals, item.Issue+" "+item.Acceptance)
 			}
 		}
@@ -155,11 +166,19 @@ func readShip(row fixScanner) (shipment, error) {
 	return r, err
 }
 func (r shipment) view() shipment {
+	r.CanPublishCommit = r.canPublishCommit()
 	r.Pending = nil
 	r.Project = project{}
 	r.Template = fixSpec{Scope: r.Template.Scope, Command: r.Template.Command, Extra: r.Template.Extra}
 	return r
 }
+func (r shipment) canPublishCommit() bool {
+	if r.Busy || r.Commit == "" || r.Repair != "" {
+		return false
+	}
+	return !r.Push && r.State == "done" || r.Push && r.MR.URL == "" && r.Stopped && (r.State == "push" || r.State == "done")
+}
+
 func (sv *server) shipRequest(ctx context.Context, method string, p params) (any, error) {
 	if !filepath.IsAbs(p.Project.Cwd) {
 		return nil, errors.New("项目目录无效。")
@@ -211,16 +230,31 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		return true, err
 	}
 	var r shipment
-	err := sv.j.transact(func(tx *sql.Tx) error { var err error; r, err = shipSource(tx, p); return err })
+	err := sv.j.transact(func(tx *sql.Tx) error {
+		prior, err := readShip(tx.QueryRow("SELECT data,busy,stopped FROM shipments WHERE id=? AND cwd=?", p.ID, p.Project.Cwd))
+		if err == nil && prior.canPublishCommit() {
+			r = prior
+			r.Branch = "maestro-release/" + prior.Snapshot.ID
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		r, err = shipSource(tx, p)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if method == "shipPreview" {
+	if method == "shipPreview" || r.Commit != "" {
 		if err = sv.shipInspect(ctx, r, "releasePreview", &r); err != nil {
 			return nil, err
 		}
+	}
+	if method == "shipPreview" {
 		if err = sv.shipInspect(ctx, r, "releaseOrigin", &r); err != nil {
-			return nil, err
+			r.Repo, r.RemoteKey, r.Push = "", "", false
+			r.PushDisabledReason = "远端核对失败，仅支持本地提交。" + clipFixText(err.Error())
 		}
 		return r.view(), nil
 	}
@@ -233,6 +267,9 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		if err != nil || j.User != nil || j.Hostname() == "" || j.RawQuery != "" || j.Fragment != "" || (j.Scheme != "https" && j.Scheme != "http") || !strings.Contains(j.Path, "/job/") {
 			return nil, errors.New("请提供无凭据和查询参数的 Jenkins 任务地址。")
 		}
+	}
+	if policy.Archive && r.Commit == "" && !validFixScope(r.Template.Scope) {
+		return nil, errors.New("合并后的修改范围无效或超过 2000 个字符，无法归档。请拆分交付或取消保存回放案例。")
 	}
 	if policy.Push {
 		if err = sv.shipInspect(ctx, r, "releaseOrigin", &r); err != nil {
@@ -249,11 +286,17 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		}
 	}
 	r.shipPolicy = *policy
+	if r.Push {
+		if err := sv.shipInspect(ctx, r, "releaseTarget", &struct{}{}); err != nil {
+			return nil, err
+		}
+	}
 	if r.Push && r.Jenkins != "" {
 		if err := sv.shipInspect(ctx, r, "releasePreflight", &struct{}{}); err != nil {
 			return nil, err
 		}
 	}
+	previousUpdated := r.Updated
 	r.State = "commit"
 	r.Detail = "已授权，等待核对验收内容。"
 	r.Updated = time.Now().UnixMilli()
@@ -264,10 +307,12 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 	err = sv.j.transact(func(tx *sql.Tx) error {
 		prior, err := readShip(tx.QueryRow("SELECT data,busy,stopped FROM shipments WHERE id=?", p.ID))
 		if err == nil {
-			if prior.Project.Cwd == r.Project.Cwd && prior.State == "done" && !prior.Push && r.Push && prior.Title == r.Title && prior.Snapshot == r.Snapshot && prior.Commit != "" {
+			if prior.Project.Cwd == r.Project.Cwd && prior.canPublishCommit() && r.Push && prior.Title == r.Title && prior.Snapshot == r.Snapshot && prior.Commit == r.Commit && prior.Updated == previousUpdated && prior.Archive == r.Archive {
 				prior.shipPolicy = r.shipPolicy
 				prior.Template = r.Template
 				prior.State = "push"
+				prior.Stopped = false
+				prior.Errors = 0
 				prior.Detail = "已授权推送原本地提交。"
 				prior.Updated = time.Now().UnixMilli()
 				payload, err := json.Marshal(prior)
@@ -358,17 +403,60 @@ func (sv *server) stepShip(id string) {
 	if r.State == "done" {
 		due = 0
 	}
-	data, err := json.Marshal(r)
-	if err == nil {
-		_, err = sv.j.Exec("UPDATE shipments SET data=?,busy=0,stopped=stopped OR ?,due=? WHERE id=?", data, r.Stopped, due, id)
-	}
-	if err != nil {
+	if err := sv.j.saveShipStep(&r, due); err != nil {
+		_, _ = sv.j.Exec("UPDATE shipments SET busy=0,stopped=1 WHERE id=? AND busy=1", id)
 		log.Printf("保存发布记录失败 %v", err)
 		return
+	}
+	if r.newRepair != nil {
+		go sv.driveFix(*r.newRepair)
 	}
 	if !r.Stopped && wait == 0 && due != 0 {
 		go sv.stepShip(id)
 	}
+}
+
+func (j *journal) saveShipStep(r *shipment, due int64) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return j.transact(func(tx *sql.Tx) error {
+		if r.newRepair != nil {
+			if err := r.newRepair.insert(tx); err != nil {
+				return err
+			}
+		}
+		result, err := tx.Exec("UPDATE shipments SET data=?,busy=0,stopped=stopped OR ?,due=? WHERE id=? AND busy=1 AND (stopped=0 OR ?)", data, r.Stopped, due, r.ID, r.newRepair == nil)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("发布任务已暂停或状态已改变。")
+		}
+		return nil
+	})
+}
+
+func shippingChecks(checks []checkStatus) ([]string, bool, error) {
+	var reasons []string
+	running, required := false, 0
+	for _, c := range checks {
+		if c.Optional || c.State == "SKIPPED" {
+			continue
+		}
+		required++
+		switch c.State {
+		case "SUCCESS":
+		case "FAILURE", "FAILED", "UNSTABLE":
+			reasons = append(reasons, c.Name+" "+c.State+" "+c.URL)
+		case "QUEUED", "IN_PROGRESS", "PENDING", "PREPARING", "CREATED", "RUNNING", "SCHEDULED", "WAITING_FOR_RESOURCE", "WAITING_FOR_CALLBACK":
+			running = true
+		default:
+			return nil, false, fmt.Errorf("需核对检查 %s 的状态 %s", c.Name, c.State)
+		}
+	}
+	return reasons, required == 0 || running, nil
 }
 
 func (sv *server) advanceShip(r *shipment) (int, error) {
@@ -415,6 +503,9 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		}
 		return 0, nil
 	case "trigger":
+		if err := call("releaseValidate", &struct{}{}); err != nil {
+			return 0, err
+		}
 		var info struct{ QueueID int64 }
 		if err := call("releaseTrigger", &info); err != nil {
 			return 0, err
@@ -501,24 +592,13 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			status.Name = "Jenkins"
 			r.Checks = append(r.Checks, status.checkStatus)
 		}
-		var reasons []string
-		var pending []shipNote
-		running, required := false, 0
-		for _, c := range r.Checks {
-			if c.Optional || c.State == "SKIPPED" {
-				continue
-			}
-			required++
-			switch c.State {
-			case "SUCCESS":
-			case "FAILURE", "FAILED", "UNSTABLE":
-				reasons = append(reasons, c.Name+" "+c.State+" "+c.URL)
-			case "QUEUED", "IN_PROGRESS", "PENDING", "PREPARING", "CREATED", "RUNNING":
-				running = true
-			default:
-				return 0, fmt.Errorf("需核对检查 %s 的状态 %s", c.Name, c.State)
-			}
+		reasons, waiting, err := shippingChecks(r.Checks)
+		if err != nil {
+			return 0, err
 		}
+		var pending []shipNote
+		seenNotes := make(map[int64]bool)
+		seenThreads := make(map[string]bool)
 		for _, n := range result.Threads {
 			if n.Previous || slices.Contains(r.Handled, n.Last) {
 				continue
@@ -526,14 +606,27 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			if !r.Review {
 				continue
 			}
+			if n.ID == "" || n.Note <= 0 || n.Last <= 0 || n.Line < 0 || seenNotes[n.Note] || seenThreads[n.ID] {
+				r.Stopped = true
+				r.Detail = "无法唯一确认讨论和原始评论，请核对。"
+				return 0, nil
+			}
+			seenNotes[n.Note], seenThreads[n.ID] = true, true
+			location := n.Path
+			if location == "" {
+				location = "一般讨论"
+			}
+			if n.Line > 0 {
+				location += fmt.Sprintf(":%d", n.Line)
+			}
 			pending = append(pending, n)
-			reasons = append(reasons, fmt.Sprintf("讨论 %s %s", n.Path, n.Text))
+			reasons = append(reasons, fmt.Sprintf("讨论 %s · %s · %s#note_%d\n%s", n.ID, location, r.MR.URL, n.Note, n.Text))
 		}
 		if len(reasons) == 0 {
 			r.Detail = "检查通过，等待人工确认合并。持续跟踪中。"
 			if len(result.Threads) > 0 {
 				r.Detail = "请核对未解决讨论。"
-			} else if required == 0 || running {
+			} else if waiting {
 				r.Detail = "等待本次提交的检查结果。"
 			}
 			return 60, nil
@@ -559,9 +652,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		spec.Acceptance = feedback
 		f := fixRun{ID: uuid.NewString(), Project: r.Project, fixSpec: spec}
 		f.begin("preparing")
-		if err := sv.j.transact(f.insert); err != nil {
-			return 0, err
-		}
+		r.newRepair = &f
 		r.Pending = pending
 		for _, n := range pending {
 			r.Handled = append(r.Handled, n.Last)
@@ -570,7 +661,6 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		r.Repairs = append(r.Repairs, f.ID)
 		r.State = "repair"
 		r.Detail = "已创建独立返修任务。"
-		go sv.driveFix(f)
 		return 5, nil
 	case "repair":
 		f, err := readFix(sv.j.QueryRow("SELECT data,interventions,stopping FROM fix_runs WHERE id=? AND cwd=?", r.Repair, r.Project.Cwd))

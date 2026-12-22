@@ -3,6 +3,7 @@ import { GitMerge, RefreshCw } from 'lucide-react';
 import type { JenkinsBuild, ReviewProvider, ReviewQuery } from '../core/projectTools.ts';
 import type { MergeFix } from './Fixes.tsx';
 import { api, ErrorLine, explain } from './shared.tsx';
+import { checkEvidenceURL } from './reviewNotes.ts';
 
 const checkStates: Record<string, string> = {
   OPEN: '开放',
@@ -19,6 +20,9 @@ const checkStates: Record<string, string> = {
   PENDING: '等待中',
   IN_PROGRESS: '运行中',
   QUEUED: '已排队',
+  SCHEDULED: '等待定时执行',
+  WAITING_FOR_RESOURCE: '等待资源',
+  WAITING_FOR_CALLBACK: '等待回调',
   CANCELLED: '已取消',
   TIMED_OUT: '已超时',
   NEUTRAL: '中立',
@@ -82,7 +86,7 @@ function Jenkins({id, head, suggestion, select}: {
       <p>{!build.revisions.length ? '构建没有可核对的提交。' : build.revisions.map(sha => <code key={sha}>{sha} </code>)}</p>
       {head && (matched ? <label className="ci-choice"><input type="checkbox" checked={included} onChange={e => {
         include(e.target.checked);
-        select(e.target.checked ? 'Jenkins #' + build.number + ' ' + stateName(build.state) + ' ' + build.url : '');
+        select(e.target.checked ? 'Jenkins #' + build.number + ' ' + stateName(build.state) + ' ' + checkEvidenceURL(build.url) : '');
       }}/>提交一致，选用此构建结果</label> : <p className="ci-warning">无法确认此构建对应当前提交，已排除该结果。</p>)}
     </div>}
   </details>;
@@ -107,12 +111,12 @@ function BranchChecks({id, result, attach, fixMerge}: Pick<ReviewProps,'id' | 'a
     {gitlab && result.state === 'OPEN' && <p className="ci-note">勾选检查或讨论，加入会话草稿或新建修复任务。</p>}
     {result.checks.length ? result.checks.map((check,i) =>
       <div className="ci-check" key={i}>
-        {choice('check'+i, [check.name,stateName(check.state),check.url].filter(Boolean).join(' · '), '选择检查 ' + check.name)}
+        {choice('check'+i, [check.name,stateName(check.state),checkEvidenceURL(check.url)].filter(Boolean).join(' · '), '选择检查 ' + check.name)}
         <span><ExternalLink url={check.url} text={check.name}/>{check.optional && '（允许失败）'}</span>
         <strong data-state={check.state}>{stateName(check.state)}</strong>
         {/\/job\/.+\/\d+(?:\/|$)/u.test(check.url) && <button className="btn small" onClick={() => {
           setJenkins('');
-          suggest(value => ({url:check.url,revision:value.revision + 1}));
+          suggest(value => ({url:checkEvidenceURL(check.url),revision:value.revision + 1}));
         }}>核对构建</button>}
       </div>) : <p className="ci-note">没有可显示的提交检查。</p>}
     <Jenkins key={suggestion.revision} id={id} head={result.head} suggestion={suggestion.url} select={setJenkins}/>
