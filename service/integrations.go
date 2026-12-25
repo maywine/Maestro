@@ -195,7 +195,8 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 			if len(selected) != len(runs) {
 				return nil
 			}
-			result, err := tx.Exec("UPDATE fix_integrations SET state='running',started=? WHERE id=? AND batch=? AND state='waiting'", now, p.Operation, p.ID)
+			result, err := tx.Exec(`UPDATE fix_integrations SET state='running',started=? WHERE id=? AND batch=? AND state='waiting'
+ AND NOT EXISTS (SELECT 1 FROM fix_integrations WHERE batch=? AND state='running')`, now, p.Operation, p.ID, p.ID)
 			if err != nil {
 				return err
 			}
@@ -225,7 +226,7 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 			if unfinished {
 				return errors.New("请等待批次中运行和排队的修复结束。")
 			}
-			if len(selected) == len(runs) {
+			if !slices.ContainsFunc(runs, func(f fixRun) bool { return f.Phase != "passed" }) {
 				var scheduled bool
 				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM fix_integrations WHERE batch=? AND state='waiting')", p.ID).Scan(&scheduled); err != nil {
 					return err
@@ -245,12 +246,12 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 		return nil
 	})
 	if err == nil && work.Mode != "" {
-		go sv.runIntegration(p.Operation, work)
+		go sv.runIntegration(p.Operation, work, automatic)
 	}
 	return p.Operation, err
 }
 
-func (sv *server) runIntegration(id string, work job) {
+func (sv *server) runIntegration(id string, work job, automatic bool) {
 	raw, err := sv.inspect(context.Background(), work)
 	var result integrationResult
 	if err == nil {
@@ -293,6 +294,9 @@ func (sv *server) runIntegration(id string, work job) {
 	}
 	if err == nil && deliver {
 		sv.runDelivery(id)
+	}
+	if err == nil && !automatic {
+		sv.triggerIntegration(work.ID)
 	}
 	if err != nil {
 		log.Printf("保存集成验收 %s 失败: %v", id, err)

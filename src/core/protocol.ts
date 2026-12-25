@@ -40,6 +40,7 @@ export interface Job {
   id?: string;
   tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string; expectedFingerprint?: string };
   measureUsage?: boolean;
+  literalPrompt?: boolean;
   ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
   mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
@@ -59,6 +60,7 @@ export interface Job {
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
   measureUsage?: boolean;
+  literalPrompt?: boolean;
   project: AgentProject;
   session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];

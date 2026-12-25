@@ -23,21 +23,28 @@ func waitsForSteerReceipt(method string) bool {
 	return method == "steer" || method == "promoteQueued" || method == "codexCommand" || method == "answerQuestion"
 }
 
+func (sv *server) lockAgyOpening(ctx context.Context, id string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		wait, busy := sv.agyOpening.LoadOrStore(id, done)
+		if !busy {
+			return func() { sv.agyOpening.Delete(id); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait.(chan struct{}):
+		}
+	}
+}
+
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
 	if p.Agent == "agy" && (method == "deleteSession" || method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
-		done := make(chan struct{})
-		for {
-			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
-			if !busy {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-wait.(chan struct{}):
-			}
+		unlock, err := sv.lockAgyOpening(ctx, p.ID)
+		if err != nil {
+			return nil, err
 		}
-		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
+		defer unlock()
 	}
 	switch method {
 	case "shipPreview", "shipList", "shipStart", "shipControl":

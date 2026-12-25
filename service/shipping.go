@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,8 @@ type checkStatus struct {
 type shipment struct {
 	shipPolicy
 	newRepair *fixRun
+	newCase   *replayCase
+	Decisions []string `json:"decisions,omitempty"`
 
 	ID       string            `json:"id"`
 	Base     string            `json:"base"`
@@ -123,6 +126,9 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 					}
 				}
 				goals = append(goals, item.Issue+" "+item.Acceptance)
+				for _, decision := range item.decisions() {
+					r.Decisions = append(r.Decisions, item.Issue+" · "+decision)
+				}
 			}
 		}
 		r.Template = fixSpec{Agent: f.Agent, Limit: f.Limit, Command: f.Command, Scope: strings.Join(scopes, "\n"), Issue: name, Acceptance: strings.Join(goals, "\n")}
@@ -140,6 +146,7 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		r.MR = f.GitLab
 		r.Project = f.Project
 		r.Template = f.fixSpec
+		r.Decisions = f.decisions()
 	}
 	r.Title = "fix: " + strings.Join(strings.Fields(r.Template.Issue), " ")
 	if title := []rune(r.Title); len(title) > 120 {
@@ -170,6 +177,7 @@ func readShip(row fixScanner) (shipment, error) {
 func (r shipment) view() shipment {
 	r.CanPublishCommit = r.canPublishCommit()
 	r.Pending = nil
+	r.Decisions = nil
 	r.Project = project{}
 	r.Template = fixSpec{Scope: r.Template.Scope, Command: r.Template.Command, Extra: r.Template.Extra}
 	return r
@@ -424,6 +432,15 @@ func (j *journal) saveShipStep(r *shipment, due int64) error {
 		return err
 	}
 	return j.transact(func(tx *sql.Tx) error {
+		if c := r.newCase; c != nil {
+			encoded, err := json.Marshal(c)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO replay_cases(id,cwd,data) VALUES(?,?,?)", c.ID, r.Project.Cwd, encoded); err != nil {
+				return err
+			}
+		}
 		if r.newRepair != nil {
 			if err := r.newRepair.insert(tx); err != nil {
 				return err
@@ -438,6 +455,24 @@ func (j *journal) saveShipStep(r *shipment, due int64) error {
 		}
 		return nil
 	})
+}
+
+func earlierJenkinsBuild(job, link string, number int64) bool {
+	base, err := url.Parse(job)
+	if err != nil || base.Host == "" {
+		return false
+	}
+	build, err := url.Parse(link)
+	if err != nil || build.Scheme != base.Scheme || !strings.EqualFold(build.Host, base.Host) {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(build.EscapedPath(), strings.TrimRight(base.EscapedPath(), "/")+"/")
+	if !ok {
+		return false
+	}
+	id, _, _ := strings.Cut(suffix, "/")
+	n, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && n > 0 && n < number
 }
 
 func shippingChecks(checks []checkStatus) ([]string, bool, error) {
@@ -485,7 +520,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			r.State = "push"
 		}
 		if r.Archive && r.Repair == "" {
-			sv.archiveCandidate(r, info.Tests)
+			r.archiveCandidate(info.Tests)
 		}
 		return 0, nil
 	case "push":
@@ -597,9 +632,16 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 					return 0, errors.New("无法确认 Jenkins 队列和构建编号，请核对。")
 				}
 				r.JenkinsBuild = status.Number
+				r.Checks = slices.DeleteFunc(r.Checks, func(check checkStatus) bool {
+					return earlierJenkinsBuild(r.Jenkins, check.URL, status.Number)
+				})
 			}
 			status.Name = "Jenkins"
 			r.Checks = append(r.Checks, status.checkStatus)
+			if r.Trigger && (status.State == "QUEUED" || status.State == "IN_PROGRESS") {
+				r.Detail = "等待本次提交的 Jenkins 构建完成。"
+				return 60, nil
+			}
 		}
 		reasons, waiting, err := shippingChecks(r.Checks)
 		if err != nil {
@@ -659,7 +701,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, nil
 		}
 		spec.Acceptance = feedback
-		f := fixRun{ID: uuid.NewString(), Project: r.Project, fixSpec: spec}
+		f := fixRun{ID: uuid.NewString(), Project: r.Project, fixSpec: spec, InheritedDecisions: r.Decisions}
 		f.begin("preparing")
 		r.newRepair = &f
 		r.Pending = pending
@@ -694,6 +736,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, err
 		}
 		r.Base = f.BaseHead
+		r.Decisions = f.decisions()
 		r.State = "commit"
 		r.Detail = "返修和独立审阅已通过。"
 		return 0, nil

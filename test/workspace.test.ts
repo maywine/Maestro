@@ -2648,6 +2648,40 @@ for(const retry of [false,true]){
   });
 }
 
+test('自动审阅等待 agy 命令读取完成并沿用同一个原生会话',async t=>{
+  const {h,id,fix,action}=await fixProject(t,'touch .maestro-fixture-hold-catalog; for i in $(seq 1 150); do test -e .maestro-fixture-catalog-open && exit 0; sleep 0.05; done; exit 1');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  const checking=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='checking'&&row;});
+  const cwd=checking.tree!.cwd;
+  const hold=join(cwd,'.maestro-fixture-hold-catalog');
+  const marker=join(cwd,'.maestro-fixture-catalog-open');
+  await until(()=>existsSync(hold));
+  const client=h.connect();
+  t.after(()=>client.close());
+  const commands=client.request('commands',{id:checking.reviewer!,agent:'agy',project:{...h.project,cwd}});
+  await until(()=>existsSync(marker));
+  const native=readFileSync(marker,'utf8');
+  await sleep(400);
+  rmSync(hold);
+  assert.equal((await commands).nativeId,native);
+  const final=await until(async()=>{const row=await h.w.fixReport(h.id,id);return (row.phase==='passed'||row.phase==='blocked')&&row;});
+  assert.equal(final.phase,'passed',JSON.stringify(final.steps));
+  const session=await h.w.viewHostSession(h.project.target,final.reviewer!);
+  await h.w.update(session.id);
+  assert.equal((await h.matches(session.id,s=>s.outcome==='completed'&&s.nativeId)),native);
+  assert.equal(readdirSync(cwd).filter(name=>name.startsWith('.maestro-fixture-agy-')).length,1);
+  assert.ok(h.w.store.history(session.id).messages.some(m=>m.body.includes('MAESTRO_PASS')));
+});
+
+test('自动审阅将验收输出中的技能名作为普通文本',async t=>{
+  const {h,id,fix,action}=await fixProject(t,"echo 'log $demo'");
+  await h.w.fixStart(h.id,id,{...fix,agent:'agy'},action.id);
+  const run=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='passed'&&row;});
+  const parts=JSON.parse(readFileSync(join(run.tree!.cwd,'.maestro-fixture-input'),'utf8'));
+  assert.deepEqual(parts.map((part:{type:string})=>part.type),['text']);
+  assert.match(parts[0].text,/log \$demo/);
+});
+
 test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
   const {h, action, fix, id} = await fixProject(t, 'echo checking; test "$(cat demo.txt)" != first');
   fix.acceptance = '要求复审';
@@ -3649,7 +3683,8 @@ test('发布分支创建后清理失败，重启后复用已签署提交',async 
 });
 
 test('发布链路在隔离远端签署提交、创建 MR、按 CI 与讨论自动返修并复核新版本',async t=>{
-  const {h,fix,id,action}=await fixProject(t,'true');
+  const {h,fix,id,action}=await fixProject(t,'test "$(cat demo.txt)" != first');
+  fix.limit=0;
   const root=join(h.project.cwd,'..');
   const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
   git('config','user.name','Fixture');
@@ -3688,7 +3723,7 @@ info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='sta
           head_pipeline=dict(id=11,sha=head,status='success' if fixed else 'failed'))
 threads={'ab':5,'cd':7}
 def discussion(key):
-    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例',
+    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例 $demo',
                 position=dict(new_path='demo.txt',new_line=threads[key]+10))]
     if (home/('posted-'+key)).exists():notes.append(json.loads((home/('posted-'+key)).read_text()))
     if key=='cd' and (home/'new-reply').exists():notes.append(dict(id=10,body='新增意见'))
@@ -3713,6 +3748,8 @@ elif '/statuses?' in endpoint:
     result=[dict(name='unit',sha=head,ref=ref,pipeline_id=11,status='success' if fixed else 'failed'),
             dict(name='deploy',sha=head,ref=ref,pipeline_id=11,status='skipped')]
     if fixed:
+        ci=json.loads((home/'.config/maestro/jenkins.json').read_text())['url']
+        result.append(dict(name='old-build',sha=head,ref=ref,pipeline_id=11,status='failed',target_url=ci+'/job/unit/1/console'))
         result.extend([dict(name='other-branch',sha=head,ref='other',pipeline_id=12,status='failed'),
                        dict(name='old-pipeline',sha=head,ref=ref,pipeline_id=10,status='failed')])
 elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
@@ -3722,6 +3759,8 @@ else:
 print(json.dumps(result))
 `);
   await h.w.fixStart(h.id,id,fix,action.id);
+  const decision=await until(async()=>{const run=await h.w.fixReport(h.id,id);return run.phase==='blocked'&&run;});
+  await h.w.fixDecision(h.id,id,decision.steps.length,'resume','必须保留既有排序');
   await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
   const preview=await h.w.shipPreview(h.id,id,false);
   assert.equal(preview.repo,'gitlab.example.com/team/repo');
@@ -3844,6 +3883,15 @@ print(json.dumps(result))
   assert.ok(!row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
   assert.equal(row.repairs?.length,1);
   const repair=await h.w.fixReport(h.id,row.repairs![0]);
+  for(const remoteId of [repair.main!,repair.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remoteId);
+    await h.w.update(session.id);
+    const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+    assert.equal(prompt.match(/必须保留既有排序/g)?.length,1);
+  }
+  const input=JSON.parse(readFileSync(join(repair.tree!.cwd,'.maestro-fixture-input'),'utf8'));
+  assert.deepEqual(input.map((part:{type:string})=>part.type),['text']);
+  assert.match(input[0].text,/远端返修样例 \$demo/);
   assert.match(repair.acceptance,/unit FAILURE/);
   assert.match(repair.acceptance,/demo.txt:15 .*#note_5/);
   assert.match(repair.acceptance,/demo.txt:17 .*#note_7/);

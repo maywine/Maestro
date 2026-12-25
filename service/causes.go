@@ -270,6 +270,7 @@ func (sv *server) causeRequest(ctx context.Context, method string, p params) (an
 			return err
 		}
 		next.CauseSources = p.CauseIDs
+		next.LiteralPrompt = true
 		if err = recordState(tx, &s); err != nil {
 			return err
 		}

@@ -336,6 +336,12 @@ for await (const line of jsonLines(process.stdin)) {
       writeFileSync(join(cwd, '.opening-session'), nativeId);
       await new Promise(resolve => setTimeout(resolve, 250));
     }
+    if (method === 'session/new' && existsSync(join(cwd,'.maestro-fixture-hold-catalog'))) {
+      writeFileSync(join(cwd,'.maestro-fixture-catalog-open'), nativeId);
+      const deadline=Date.now()+8000;
+      while (existsSync(join(cwd,'.maestro-fixture-hold-catalog')) && Date.now()<deadline)
+        await new Promise(resolve => setTimeout(resolve,25));
+    }
     if (method === 'session/load')
       for (const t of history.turns)
         for (const item of t.items) {
@@ -478,6 +484,8 @@ for await (const line of jsonLines(process.stdin)) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
+    if (agent==='codex' && text.includes('$demo') && (text.startsWith('调查并修复缺陷') || text.startsWith('独立审阅缺陷修复')))
+      writeFileSync(join(cwd,'.maestro-fixture-input'),JSON.stringify(parts));
     if (text === '比较两张图片') {
       const formats = parts.filter(part => part.type === 'image')
         .map(part => agent === 'agy' ? part.mimeType : part.url?.slice(5).split(';')[0]);

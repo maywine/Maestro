@@ -324,12 +324,18 @@ def verify_discussion(host, endpoint, expected):
     raise ValueError("讨论已解决或状态不明，请核对。")
 
 
-def check_target(target):
+def check_target(target, base):
     ref = "refs/heads/" + target
     result = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", ref],
                             capture_output=True, timeout=25)
-    if result.returncode or not any(line.endswith(b"\t" + ref.encode()) for line in result.stdout.splitlines()):
+    heads = [line.split(b"\t")[0].decode() for line in result.stdout.splitlines() if line.endswith(b"\t" + ref.encode())]
+    if result.returncode or len(heads) != 1 or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", heads[0]):
         raise ValueError("无法确认远端目标分支存在，请检查分支名称和连接。")
+    if base is not None:
+        if (not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base)
+                or subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, heads[0]],
+                                  capture_output=True, timeout=25).returncode):
+            raise ValueError("无法确认修复基准属于远端目标分支的历史。请取回最新目标分支并核对本地提交。")
 
 
 def release(payload):
@@ -372,7 +378,7 @@ def release(payload):
             raise ValueError("自动发布仅支持 origin 同仓库 MR。")
     endpoint = project + "/merge_requests/" + str(number)
     if action in ("releaseTarget", "releasePush"):
-        check_target(target)
+        check_target(target, None if number else spec.get("base") or "")
     if action == "releaseTarget":
         return {}
     if action == "releasePush":
@@ -398,7 +404,7 @@ def release(payload):
             if value_parent(sha) != spec["base"] or origin_identity() != (repo, key):
                 raise ValueError("提交基准或仓库地址已改变。")
             lease = "--force-with-lease=" + ref + ":" + prior
-            pushed = subprocess.run(["git", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+            pushed = subprocess.run(["git", "-c", "push.pushOption=", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                                      lease, "origin", sha + ":" + ref], capture_output=True, timeout=60)
             flag = b" " if number else b"*"
             if pushed.returncode or not any(line.startswith(flag + b"\t") for line in pushed.stdout.splitlines()):

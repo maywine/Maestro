@@ -175,33 +175,51 @@ func (sv *server) insightsRequest(ctx context.Context, method string, p params) 
 	return nil, errors.New("未知的统计操作。")
 }
 func (sv *server) runEvaluations() {
+	id, err := sv.j.scheduleEvaluation()
+	if err == nil {
+		go sv.dispatchReplay(id)
+	}
+}
+
+func (j *journal) scheduleEvaluation() (string, error) {
 	var plan replayPlan
 	var project project
-	var batch, id string
-	err := sv.j.transact(func(tx *sql.Tx) error {
+	var batch, id, cwd string
+	var due int64
+	err := j.transact(func(tx *sql.Tx) error {
 		var raw, data []byte
 		var hours int
 		now := time.Now()
-		err := tx.QueryRow(`SELECT e.project,e.batch,e.hours,b.plan FROM evaluations e JOIN replay_batches b ON b.id=e.batch AND b.cwd=e.cwd WHERE e.due<=? AND NOT EXISTS(
- SELECT 1 FROM replay_members m JOIN fix_runs f ON m.run=f.id WHERE f.cwd=e.cwd AND f.phase NOT IN ('closed','passed')) ORDER BY e.due LIMIT 1`, now.UnixMilli()).Scan(&raw, &batch, &hours, &data)
+		err := tx.QueryRow(`SELECT e.cwd,e.project,e.batch,e.hours,e.due,b.plan FROM evaluations e JOIN replay_batches b ON b.id=e.batch AND b.cwd=e.cwd WHERE e.due<=? AND NOT EXISTS(
+ SELECT 1 FROM replay_members m JOIN fix_runs f ON m.run=f.id WHERE f.cwd=e.cwd AND f.phase NOT IN ('closed','passed')) ORDER BY e.detail!='',e.due LIMIT 1`, now.UnixMilli()).Scan(&cwd, &raw, &batch, &hours, &due, &data)
 		if err != nil {
 			return err
 		}
-		if json.Unmarshal(raw, &project) != nil || json.Unmarshal(data, &plan) != nil {
+		if json.Unmarshal(raw, &project) != nil || project.Cwd != cwd || json.Unmarshal(data, &plan) != nil {
 			return errors.New("评估数据无效")
 		}
 		id = uuid.NewString()
-		_, err = tx.Exec("UPDATE evaluations SET due=?,latest=?,detail='' WHERE cwd=?", now.Add(time.Duration(hours)*time.Hour).UnixMilli(), id, project.Cwd)
-		return err
+		if err := insertReplay(tx, params{Project: project, ID: id, ReplayPlan: &plan, Confirmed: true}); err != nil {
+			return err
+		}
+		updated, err := tx.Exec("UPDATE evaluations SET due=?,latest=?,detail='' WHERE cwd=? AND batch=? AND due=?", now.Add(time.Duration(hours)*time.Hour).UnixMilli(), id, cwd, batch, due)
+		if err != nil {
+			return err
+		}
+		if n, err := updated.RowsAffected(); err != nil || n != 1 {
+			return errors.New("评估计划已变化。")
+		}
+		return nil
 	})
 	if err != nil {
-		return
+		if cwd != "" {
+			j.Exec("UPDATE evaluations SET detail=? WHERE cwd=? AND batch=? AND due=? AND detail!=?", err.Error(), cwd, batch, due, err.Error())
+		}
+		return "", err
 	}
-	if _, err := sv.startReplay(params{Project: project, ID: id, ReplayPlan: &plan, Confirmed: true}); err != nil {
-		sv.j.Exec("UPDATE evaluations SET detail=?,latest='' WHERE latest=?", err.Error(), id)
-	}
+	return id, nil
 }
-func (sv *server) archiveCandidate(r *shipment, tests []string) {
+func (r *shipment) archiveCandidate(tests []string) {
 	if !validFixScope(r.Template.Scope) {
 		r.Detail += " 回放案例未保存。请核对修改范围及 2000 字符限制。"
 		return
@@ -211,13 +229,6 @@ func (sv *server) archiveCandidate(r *shipment, tests []string) {
 	if joined := strings.Join(tests, "\n"); validFixScope(joined) {
 		c.Tests = joined
 	}
-	data, err := json.Marshal(c)
-	if err == nil {
-		_, err = sv.j.Exec("INSERT INTO replay_cases(id,cwd,data) VALUES(?,?,?)", c.ID, r.Project.Cwd, data)
-	}
-	if err == nil {
-		r.Detail += " 已保存回放案例。"
-	} else {
-		r.Detail += " 回放案例未保存。"
-	}
+	r.newCase = &c
+	r.Detail += " 已保存回放案例。"
 }

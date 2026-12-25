@@ -58,9 +58,6 @@ def revisions(data):
         if not action:
             continue
         values.add((action.get("lastBuiltRevision") or {}).get("SHA1"))
-        for item in action.get("parameters") or []:
-            if item.get("name") in ("GIT_COMMIT", "gitlabMergeRequestLastCommit", "gitlabAfter", "ghprbActualCommit", "sha1"):
-                values.add(item.get("value"))
     return sorted({sha.lower() for sha in values if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", sha)})
 
 
@@ -79,7 +76,7 @@ def read_json(url, tree, auth):
 def read_build(value, queue_id=None):
     controller, auth = settings()
     url, number = build_url(controller, value)
-    data = read_json(url, "number,queueId,building,result,duration,actions[lastBuiltRevision[SHA1],parameters[name,value]]", auth)
+    data = read_json(url, "number,queueId,building,result,duration,actions[lastBuiltRevision[SHA1]]", auth)
     if data.get("number") != number or not isinstance(data.get("building"), bool):
         raise ValueError("Jenkins 返回的构建与请求不一致。")
     if queue_id is not None and data.get("queueId") != queue_id:
@@ -148,7 +145,7 @@ def monitor(payload):
         return trigger_build(controller, auth, url, sha)
     if "queueId" in payload:
         return queued_build(controller, auth, url, sha, payload["queueId"], payload.get("buildNumber"))
-    data = read_json(url, "builds[number,building,result,actions[lastBuiltRevision[SHA1],parameters[name,value]]]{0,30}", auth)
+    data = read_json(url, "builds[number,building,result,actions[lastBuiltRevision[SHA1]]]{0,30}", auth)
     for item in data["builds"]:
         if revisions(item) == [sha]:
             build = read_build(url + str(item["number"]))

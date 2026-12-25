@@ -77,8 +77,19 @@ func (sv *server) commandCatalog(ctx context.Context, p params) (json.RawMessage
 		return nil, errors.New("原生会话 ID 不匹配")
 	}
 	if fresh || s.Native == "" {
-		s.Native = result.Native
-		err = sv.j.transact(func(tx *sql.Tx) error { return save(tx, &s) })
+		err = sv.j.transact(func(tx *sql.Tx) error {
+			current, err := load(tx, s.ID)
+			if fresh && errors.Is(err, sql.ErrNoRows) {
+				current = s
+			} else if err != nil {
+				return err
+			} else if current.Agent != s.Agent || current.Project.Cwd != s.Project.Cwd || current.Native != "" ||
+				current.Turn != s.Turn || current.State != s.State || current.Seq != s.Seq {
+				return errors.New("会话已变化，请重新读取 agy 命令。")
+			}
+			current.Native = result.Native
+			return save(tx, &current)
+		})
 	}
 	return data, err
 }

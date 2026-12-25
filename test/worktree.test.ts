@@ -24,7 +24,7 @@ function project(t:TestContext) {
   git('init','-q','-b','main');
   git('config','user.name','Fixture');
   git('config','user.email','test@invalid');
-  for(const name of ['a','b','src/a'])writeFileSync(join(cwd,name),'old\n');
+  for(const name of ['a','b','src/a','lines'])writeFileSync(join(cwd,name),name==='lines'?'one\nold\nthree\n':'old\n');
   git('add','.');
   git('commit','-qm','base');
   const head=git('rev-parse','HEAD');
@@ -112,4 +112,29 @@ test('回放补丁不受 diff.noprefix 和自定义前缀影响',t=>{
   git('config','diff.srcPrefix','old/dir/');
   git('config','diff.dstPrefix','new/dir/');
   assert.equal(verify().exitCode,0);
+});
+
+test('回放单行修改不继承 diff.context=0',t=>{
+  const {git,root,head,check}=project(t);
+  writeFileSync(join(root,'lines'),'one\nfixed\nthree\n');
+  git('config','diff.context','0');
+  assert.equal(check('lines','test "$(sed -n 2p lines)" = fixed',{before:head}).exitCode,0);
+});
+
+test('回放和发布在检出钩子失败时清除临时工作树登记',t=>{
+  const {git,root,cwd,head,check,release}=project(t);
+  writeFileSync(join(root,'a'),'fixed\n');
+  const {fingerprint}=check('a','true');
+  const list=()=>git('worktree','list','--porcelain');
+  const before=list();
+  const hook=join(cwd,'.git','hooks','post-checkout');
+  writeFileSync(hook,'#!/bin/sh\necho checkout-failed >&2\nexit 1\n',{mode:0o700});
+  for(const run of [()=>check('a','true',{before:head}),()=>release(fingerprint)]){
+    assert.throws(run,/checkout-failed/);
+    assert.equal(list(),before);
+  }
+  rmSync(hook);
+  assert.equal(check('a','true',{before:head}).exitCode,0);
+  assert.ok(release(fingerprint).commit);
+  assert.equal(list(),before);
 });
