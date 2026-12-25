@@ -114,7 +114,22 @@ export interface CheckComparison {
   failures: {case:string; reason:string; category:'new'|'existing'|'changed'|'absent'}[];
   metrics: {name:string;unit:string;before:number;after:number;direction:'lower'|'higher';tolerance:number;regressed:boolean}[];
 }
+export interface VerificationStage {
+  name:string;
+  command:string;
+  mode:'compare'|'candidate';
+  metrics?:string;
+}
+export interface StageRun {
+  name:string;
+  parent?:CheckEvidence;
+  baseline?:CheckEvidence;
+  candidate?:CheckEvidence;
+  analysis?:CheckComparison;
+  mrComparison?:CheckComparison;
+}
 export interface VerificationPlan {
+  stages?: VerificationStage[];
   metrics?:string;
   kind: WorkKind;
   repository: string;
@@ -189,6 +204,7 @@ export interface FixRun extends FixInput {
   plan?: VerificationPlan;
   approved?: boolean;
   awaitingLab?: boolean;
+  stageRuns?:StageRun[];
   parentCheck?:CheckEvidence;
   mrComparison?:CheckComparison;
   analysis?:CheckComparison;
@@ -206,7 +222,7 @@ export interface FixRun extends FixInput {
   tokens?: number;
   id: string;
   phase: FixPhase;
-  steps: {phase: FixPhase; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
+  steps: {phase: FixPhase; stage?:string; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
   interventions: number;
   stopping: boolean;
   reworks: number;

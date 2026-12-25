@@ -6,6 +6,7 @@ export interface ShipPolicy {
 }
 export interface Shipment extends ShipPolicy {
   canPublishCommit?:boolean;
+  recheck?:import('./types.ts').VerificationPlan;
   needsLab?:boolean;
   pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;

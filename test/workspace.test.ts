@@ -4291,3 +4291,44 @@ test('回归对照真实 MR 第一父提交，性能退化时即使两版退出�
   assert.match(r.steps.at(-1)!.detail||'',/性能退化/);
   assert.ok(!r.steps.some(s=>s.phase==='reviewing'));
 });
+
+test('分阶段验收逐项对照并绑定指纹，交叉审阅和远端返修保留阶段',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,autoFix('分阶段验收'));
+  const wait=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return (r.phase==='blocked'||r.phase==='passed')&&r;});
+  const p=await wait();
+  assert.equal(p.plan?.stages?.length,2);
+  const first=p.plan!.stages![0];
+  await assert.rejects(h.w.fixDecision(h.id,id,p.steps.length,'approve','',{...p.plan!,stages:[first,first]}),/唯一/);
+  await h.w.fixDecision(h.id,id,p.steps.length,'approve','',p.plan);
+  const r=await wait();
+  assert.equal(r.phase,'passed',JSON.stringify(r.steps));
+  const [compare,staticCheck]=r.stageRuns!;
+  assert.equal(compare.baseline?.output,'original');
+  assert.equal(compare.candidate?.output,'first');
+  assert.equal(staticCheck.baseline,undefined);
+  assert.equal(staticCheck.candidate?.output,'verified');
+  assert.equal(staticCheck.candidate?.fingerprint,r.localCheck?.fingerprint);
+  assert.deepEqual(r.steps.filter(s=>s.stage).map(s=>s.stage),['比较','比较','静态检查']);
+  const session=await h.w.viewHostSession(h.project.target,r.reviewer!);
+  await h.w.update(session.id);
+  assert.match(h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body,/阶段 静态检查[\s\S]*verified/);
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.deepEqual(preview.recheck?.stages,p.plan?.stages);
+});
+
+test('分阶段验收失败立即阻止后续命令和审阅，不沿用旧轮次的通过结果',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,{...autoFix('分阶段验收'),limit:0});
+  const wait=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  const p=await wait();
+  const stages=p.plan!.stages!;
+  stages[0].command='grep -q original demo.txt';
+  stages[1].command='touch "$HOME/forbidden"';
+  await h.w.fixDecision(h.id,id,p.steps.length,'approve','',p.plan);
+  const r=await wait();
+  assert.ok(!existsSync(join(h.project.cwd,'..','forbidden')));
+  assert.equal(r.stageRuns?.[0].candidate?.exitCode,1);
+  assert.equal(r.stageRuns?.[1].candidate,undefined);
+  assert.ok(!r.steps.some(s=>s.phase==='reviewing'));
+});

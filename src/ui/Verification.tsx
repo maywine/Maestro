@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CheckComparison, CheckEvidence, FixRun, Project, VerificationPlan } from '../core/types.ts';
+import type { CheckComparison, CheckEvidence, FixRun, VerificationStage, Project, VerificationPlan } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
@@ -65,6 +65,10 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
 }){
   const [projects,setProjects]=useState<Project[]>([]);
   const plan=run.plan;
+  const [stages,setStages]=useState<VerificationStage[]>(()=>plan?.stages||[]);
+  function updateStage(index:number,patch:Partial<VerificationStage>){
+    setStages(items=>items.map((s,i)=>i===index?{...s,...patch}:s));
+  }
   const cross=plan&&plan.repository!=='current';
   const [error,setError]=useState('');
   useEffect(()=>{
@@ -95,7 +99,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       e.preventDefault();
       const data=new FormData(e.currentTarget);
       const field=(key:string)=>String(data.get(key)||'').trim();
-      authorize('approve',{...plan,acceptance:field('criteria'),scope:field('scope'),command:String(data.get('command')),
+      authorize('approve',{...plan,stages,acceptance:field('criteria'),scope:field('scope'),command:String(data.get('command')),
         metrics:field('metrics'),failure:field('failure'),tests:field('tests')});
     }}>
       <label>验收标准<textarea required name="criteria" defaultValue={plan.acceptance} maxLength={4000}/></label>
@@ -109,6 +113,31 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
         <label>指标名、单位、方向和容许退化百分比<textarea name="metrics" className="mono" maxLength={2000} defaultValue={plan.metrics} placeholder="recovery s lower 10"/></label>
         <small>每行一项。lower 越低越好，higher 越高越好。命令按行输出 MAESTRO_METRIC recovery 0.21 s。多次采样比较中位数。</small>
       </details>}
+      <section className="verify-stages" aria-label="后续检查">
+        <h4>后续检查 · {stages.length}</h4>
+        {stages.map((stage,i)=><fieldset key={i} disabled={busy} className="verify-options">
+          <legend>第 {i+2} 阶段</legend>
+          <div className="fix-pair">
+            <label>名称<input required maxLength={64} value={stage.name} onChange={e=>updateStage(i,{name:e.target.value})}/></label>
+            <label>运行版本<select value={stage.mode} onChange={e=>updateStage(i,{mode:e.target.value as VerificationStage['mode'],metrics:''})}>
+              <option value="compare">{fix?'修复前后对照':run.gitlab?'父提交与 MR':'当前基准'}</option>
+              {fix&&<option value="candidate">只检查修复版</option>}
+            </select></label>
+          </div>
+          <label>检查命令<textarea className="mono" required maxLength={16000} value={stage.command} onChange={e=>updateStage(i,{command:e.target.value})}/></label>
+          {stage.mode==='compare'&&(fix||run.gitlab)&&<label>性能指标（可选）<textarea className="mono" value={stage.metrics||''} maxLength={2000} onChange={e=>updateStage(i,{metrics:e.target.value})}/></label>}
+          <div className="tool-buttons">
+            <button type="button" className="btn small" disabled={i===0} onClick={()=>{
+              const next=stages.slice();
+              [next[i-1],next[i]]=[next[i],next[i-1]];
+              setStages(next);
+            }}>上移</button>
+            <button type="button" className="btn small" onClick={()=>setStages(stages.filter((_,j)=>j!==i))}>移除阶段</button>
+          </div>
+        </fieldset>)}
+        <button type="button" className="btn small" disabled={busy||stages.length>=7} onClick={()=>setStages([...stages,{name:'',command:'',mode:'compare'}])}>添加检查阶段</button>
+        <p className="fix-note">每条命令都在独立目录中运行。任一必需检查失败，后续检查将等待复测。</p>
+      </section>
       {fix&&<details open={!!(plan.tests||plan.failure)}>
         <summary>基准对照</summary>
         <label>预期失败特征（可选）<input name="failure" defaultValue={plan.failure} maxLength={500}/></label>
@@ -131,6 +160,19 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       local.exitCode===0?'基准失败，修复后通过。':'两版均失败，请核对失败归因。'}</p>}
     <Evidence label="基准" check={base}/>
     {fix&&<Evidence label="修复后" check={local}/>}
+    {run.approved&&plan.stages?.map((stage,i)=>{
+      const row=run.stageRuns?.[i];
+      const check=fix?row?.candidate:row?.baseline;
+      return <section className="verify-options" key={stage.name}>
+        <h4>{i+2} · {stage.name} · {check?'退出码 '+check.exitCode:'待验证'}</h4>
+        <pre>{stage.command}</pre>
+        <Evidence label="第一父提交" check={row?.parent}/>
+        <Evidence label="基准" check={row?.baseline}/>
+        <Evidence label="修复后" check={row?.candidate}/>
+        <Comparison label="父提交与 MR" diff={row?.mrComparison}/>
+        <Comparison label="修复前后" diff={row?.analysis}/>
+      </section>;
+    })}
     <Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>
     {run.awaitingLab&&run.phase==='blocked'&&<LabAuthorization {...{projectId,run,busy,authorize,settings}}/>}
     {run.approved&&['passed','blocked','closed'].includes(run.phase)&&<details><summary>回归报告</summary>
@@ -139,7 +181,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
         plan.external&&'实机要求 '+plan.external, run.planning?.environment&&'目标环境 '+run.planning.environment,
         run.labCheck&&'实机命令 '+run.labCheck.command,
         ...run.steps.filter(s=>['parent','baseline','checking','lab','reviewing'].includes(s.phase))
-          .map(step=>[phases[step.phase],step.exitCode!=null?'退出码 '+step.exitCode:'',step.detail].filter(Boolean).join(' '))].filter(Boolean).join('\n')}</pre>
+          .map(step=>[phases[step.phase],step.stage,step.exitCode!=null?'退出码 '+step.exitCode:'',step.detail].filter(Boolean).join(' '))].filter(Boolean).join('\n')}</pre>
     </details>}
   </section>;
 }

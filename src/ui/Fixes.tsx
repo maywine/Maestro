@@ -169,7 +169,7 @@ function FixReport({ projectId,run, busy, visit, decide, authorize, settings, re
       {run.steps.map((step,i) => <li key={i}>
         <details>
           <summary>
-            <span>{phases[step.phase]}{step.exitCode !== undefined && <b data-failed={step.exitCode !== (step.phase === 'reproducing' ? run.replay?.expected : 0)}> · 退出码 {step.exitCode}</b>}</span>
+            <span>{phases[step.phase]}{step.stage&&" · "+step.stage}{step.exitCode !== undefined && <b data-failed={step.exitCode !== (step.phase === 'reproducing' ? run.replay?.expected : 0)}> · 退出码 {step.exitCode}</b>}</span>
             <small>{step.ended ? elapsed(step.started,step.ended) : '进行中'}</small>
           </summary>
           <small>{new Date(step.started).toLocaleString()}</small>

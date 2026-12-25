@@ -59,6 +59,7 @@ type fixSpec struct {
 }
 
 type fixStep struct {
+	Stage       string `json:"stage,omitempty"`
 	Phase       string `json:"phase"`
 	Started     int64  `json:"started"`
 	Ended       int64  `json:"ended,omitempty"`
@@ -68,6 +69,8 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	StageRuns    []stageRun `json:"stageRuns,omitempty"`
+	stageName    string
 	ParentCheck  *checkEvidence    `json:"parentCheck,omitempty"`
 	MRComparison *checkComparison  `json:"mrComparison,omitempty"`
 	Analysis     *checkComparison  `json:"analysis,omitempty"`
@@ -355,6 +358,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("修复开始后不能替换授权方案。")
 				}
 				f.fixSpec = *f.Request
+				f.StageRuns = nil
 				f.ParentCheck, f.MRComparison, f.Analysis = nil, nil, nil
 				f.Planning.AutoRun = false
 				f.Plan, f.Baseline, f.LocalCheck, f.LabCheck = nil, nil, nil, nil
@@ -713,6 +717,14 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			f.Reworks++
 		}
 		f.begin(phase)
+		f.last().Stage = f.stageName
+		if phase == "implementing" && f.Plan != nil {
+			f.LocalCheck, f.Analysis, f.LabCheck = nil, nil, nil
+			for i := range f.StageRuns {
+				f.StageRuns[i].Analysis = nil
+				f.StageRuns[i].Candidate = nil
+			}
+		}
 		if phase == "implementing" || phase == "reviewing" || phase == "planning" {
 			id := f.Main
 			if phase == "reviewing" {
@@ -989,6 +1001,7 @@ func (sv *server) executeFix(f *fixRun) error {
 				return errors.New("验收结果不完整，请核对命令执行情况。")
 			}
 			feedback = fmt.Sprintf("验收命令退出码 %d\n%s", *check.ExitCode, f.last().Detail)
+			passed := *check.ExitCode == 0
 			if f.Plan != nil {
 				f.LocalCheck = &checkEvidence{f.Command, f.last().Detail, *check.ExitCode, check.Fingerprint}
 				if *check.ExitCode == 0 && noTestsRan(check.Output) {
@@ -998,9 +1011,15 @@ func (sv *server) executeFix(f *fixRun) error {
 				if err := f.assessCandidate(); err != nil {
 					return err
 				}
+				if passed {
+					passed, err = sv.candidateStages(f)
+					if err != nil {
+						return err
+					}
+				}
 				feedback = f.evidence()
 			}
-			if *check.ExitCode == 0 {
+			if passed {
 				if f.needsLab() {
 					return f.requestLab()
 				}

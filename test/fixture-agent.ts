@@ -80,6 +80,7 @@ function finish(stopped = false) {
       kind:readonly?'regression':'fix',repository:text.includes('其他仓库示例')?'another':'current',
       reproduce:'复核原始文件与返回值',acceptance:'校验文件内容和重复操作',
       command:text.includes('echo existing; exit 1')?'echo existing; exit 1':readonly?'cat demo.txt':(tests?'test -f regression.test.ts && ':'')+'cat demo.txt && ! grep -q original demo.txt',
+      stages:text.includes('分阶段验收')?[{name:'比较',mode:'compare',command:'cat demo.txt'},{name:'静态检查',mode:'candidate',command:'echo verified'}]:undefined,
       tests,scope:readonly?'':tests?'demo.txt\nregression.test.ts':'demo.txt',
       external:text.includes('集群回归')?'核对三节点切主和恢复耗时':'',
     });

@@ -19,16 +19,17 @@ type planningOptions struct {
 }
 
 type verificationPlan struct {
-	Metrics    string `json:"metrics,omitempty"`
-	Kind       string `json:"kind"`
-	Repository string `json:"repository"`
-	Reproduce  string `json:"reproduce"`
-	Acceptance string `json:"acceptance"`
-	Scope      string `json:"scope"`
-	Command    string `json:"command"`
-	Tests      string `json:"tests,omitempty"`
-	Failure    string `json:"failure,omitempty"`
-	External   string `json:"external,omitempty"`
+	Stages     []verificationStage `json:"stages,omitempty"`
+	Metrics    string              `json:"metrics,omitempty"`
+	Kind       string              `json:"kind"`
+	Repository string              `json:"repository"`
+	Reproduce  string              `json:"reproduce"`
+	Acceptance string              `json:"acceptance"`
+	Scope      string              `json:"scope"`
+	Command    string              `json:"command"`
+	Tests      string              `json:"tests,omitempty"`
+	Failure    string              `json:"failure,omitempty"`
+	External   string              `json:"external,omitempty"`
 }
 
 type checkEvidence struct {
@@ -89,7 +90,7 @@ func (f *fixRun) planningPrompt() string {
 历史测试入口（仅供参考，不代表授权）%s
 已确认的决策 %s
 检查项目的 AGENTS.md、README、构建脚本、相关测试和 CI。找出真实负责的仓库，给出复现条件、可观察的预期行为、异常和副作用检查。根据本次问题选择最小有效的本地测试命令，必须能在全新检出的目录执行。禁止空检查、跳过失败和无关的格式检查。不要把远端操作或凭据写入命令。需要实机或外部检查时必须单列。不要假定验证通过。
-只返回一个 JSON 对象，不加代码围栏。字段均为字符串。kind 为任务类型。repository 为 current 或其他仓库名称。reproduce 写明复现步骤和定位依据。acceptance 写明每项验收标准和风险。scope 是每行一个项目相对路径，限定最小范围。command 是本地验收命令。failure 是预期复现原缺陷的唯一错误片段，无法预判留空。tests 是需要在基准提交上叠加的新增或修改的回归测试文件，每行一个，已有测试可直接执行则留空。external 写明仍需验证的实机场景和判定方法，无需则留空。涉及性能时用 metrics 列出指标，每行格式为 recovery s lower 10，依次为指标名、单位、lower 越小越好或 higher 越大越好、容许退化百分比。命令必须从真实测量结果逐行打印 MAESTRO_METRIC 指标名 数值 单位。不得伪造数据。只读任务 scope、tests 和 failure 留空。跨仓库时说明依据，不自动切换。`, f.Project.Name, f.Project.Cwd, f.BaseHead, f.mergeContext(), s.Issue, s.Acceptance, s.Planning.Kind, s.Scope, s.Command, s.Planning.Environment, s.Guidance, strings.Join(f.HistoryHints, "\n"), strings.Join(f.decisions(), "\n"))
+只返回一个 JSON 对象，不加代码围栏。除 stages 外字段均为字符串。kind 为任务类型。repository 为 current 或其他仓库名称。reproduce 写明复现步骤和定位依据。acceptance 写明每项验收标准和风险。scope 是每行一个项目相对路径，限定最小范围。command 是第一条本地验收命令。按问题需要用 stages 数组依次添加最多 7 个独立检查，如竞态检测、静态分析、国际化或性能验证。每项用 name、command、mode、metrics，mode 为 compare（两版对照）或 candidate（只在修复后运行，仅限修复任务），不需要性能检查时省略 metrics。每条命令使用独立干净目录。不要重复主命令。failure 是预期复现原缺陷的唯一错误片段，无法预判留空。tests 是需要在基准提交上叠加的新增或修改的回归测试文件，每行一个，已有测试可直接执行则留空。external 写明仍需验证的实机场景和判定方法，无需则留空。涉及性能时用 metrics 列出指标，每行格式为 recovery s lower 10，依次为指标名、单位、lower 越小越好或 higher 越大越好、容许退化百分比。命令必须从真实测量结果逐行打印 MAESTRO_METRIC 指标名 数值 单位。不得伪造数据。只读任务 scope、tests 和 failure 留空。跨仓库时说明依据，不自动切换。`, f.Project.Name, f.Project.Cwd, f.BaseHead, f.mergeContext(), s.Issue, s.Acceptance, s.Planning.Kind, s.Scope, s.Command, s.Planning.Environment, s.Guidance, strings.Join(f.HistoryHints, "\n"), strings.Join(f.decisions(), "\n"))
 }
 
 func parsePlan(text string) (*verificationPlan, error) {
@@ -144,6 +145,9 @@ func (f *fixRun) approvePlan(p *verificationPlan) error {
 	if p.Metrics != "" && f.readOnly() && f.GitLab.Head == "" {
 		return errors.New("只读性能对照需要指定 MR 和父提交。")
 	}
+	if err := p.validateStages(f.GitLab.Head != ""); err != nil {
+		return err
+	}
 	if emptyCheck(p.Command) {
 		return errors.New("请指定能验证问题的命令。空检查无法作为验收证据。")
 	}
@@ -169,6 +173,7 @@ func (f *fixRun) approvePlan(p *verificationPlan) error {
 	}
 	f.Acceptance, f.Scope, f.Command = acceptance, p.Scope, p.Command
 	f.Plan = p
+	f.resetStages()
 	f.Approved = true
 	return nil
 }
@@ -221,13 +226,14 @@ func (sv *server) planTask(f *fixRun) error {
 		f.Plan = nil
 		return errors.New("规划类型与指定任务不一致，请补充说明并重新规划。")
 	}
-	if matchesCommand && f.GitLab.Head == "" && p.Metrics == "" && f.Planning.AutoRun && p.External == "" && p.Tests == "" && f.Planning.Environment == "" {
+	if matchesCommand && len(p.Stages) == 0 && f.GitLab.Head == "" && p.Metrics == "" && f.Planning.AutoRun && p.External == "" && p.Tests == "" && f.Planning.Environment == "" {
 		return f.approvePlan(p)
 	}
 	return errors.New("方案已生成。请核对修改范围和命令，授权后继续。")
 }
 
 func (sv *server) baseline(f *fixRun, expected string) error {
+	f.resetStages()
 	if f.GitLab.Head != "" {
 		if _, _, err := sv.startFixStage(f, "parent", ""); err != nil {
 			return err
@@ -280,7 +286,10 @@ func (sv *server) baseline(f *fixRun, expected string) error {
 	if f.Plan.Tests != "" && *result.ExitCode == 0 {
 		return errors.New("叠加回归用例后基准仍通过，不能证明用例可复现问题。")
 	}
-	return nil
+	if f.readOnly() && *result.ExitCode != 0 {
+		return errors.New("核查命令失败，请查看基准结果。")
+	}
+	return sv.baselineStages(f, expected)
 }
 
 func (f *fixRun) comparison() string {
@@ -323,7 +332,7 @@ func (f *fixRun) evidence() string {
 			lines = append(lines, fmt.Sprintf("%s命令 %s\n退出码 %d\n%s", item.label, c.Command, c.ExitCode, c.Output))
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(append(lines, f.stageEvidence()), "\n")
 }
 
 func (sv *server) runLab(f *fixRun) error {
@@ -374,6 +383,9 @@ func (f *fixRun) integrationCommand() string {
 func (f *fixRun) planContext() string {
 	s := "复现与证据要求：" + f.Plan.Reproduce + "\n"
 	s += "由 Maestro 独立运行以下验收命令。不得替换命令、跳过用例或修改基准。\n" + f.Command + "\n"
+	for _, stage := range f.Plan.Stages {
+		s += fmt.Sprintf("后续检查 %s (%s)\n%s\n%s\n", stage.Name, stage.Mode, stage.Command, stage.Metrics)
+	}
 	if f.Plan.Tests != "" {
 		s += "需要在基准上复现的回归文件：\n" + f.Plan.Tests + "\n"
 	}

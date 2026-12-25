@@ -201,23 +201,28 @@ func (diff *checkComparison) summary() string {
 }
 
 func (f *fixRun) assessCandidate() error {
-	if f.Baseline == nil || f.LocalCheck == nil {
-		return errors.New("缺少基准或本轮验收证据。")
-	}
 	var err error
-	f.Analysis, err = compareChecks(f.Baseline, f.LocalCheck, f.Plan.Metrics)
-	if err != nil {
-		return err
+	f.Analysis, err = assessPair(f.Baseline, f.LocalCheck, f.Plan.Metrics, f.Plan.Tests != "" || f.Plan.Failure != "")
+	return err
+}
+
+func assessPair(before, after *checkEvidence, metrics string, expectedFailure bool) (*checkComparison, error) {
+	if before == nil || after == nil {
+		return nil, errors.New("缺少基准或本轮验收证据。")
 	}
-	if f.LocalCheck.ExitCode != 0 && f.Baseline.ExitCode != 0 && f.Plan.Tests == "" && f.Plan.Failure == "" {
-		for _, item := range f.Analysis.Failures {
+	diff, err := compareChecks(before, after, metrics)
+	if err != nil {
+		return diff, err
+	}
+	if after.ExitCode != 0 && before.ExitCode != 0 && !expectedFailure {
+		for _, item := range diff.Failures {
 			if item.Category == "existing" {
-				return errors.New("基准和修复版本出现相同失败。已记录基准问题，未启动自动返修。")
+				return diff, errors.New("基准和修复版本出现相同失败。已记录基准问题，未启动自动返修。")
 			}
 			if item.Category == "changed" {
-				return errors.New("两版均有失败，无法确认原因。请核对归因后继续。")
+				return diff, errors.New("两版均有失败，无法确认原因。请核对归因后继续。")
 			}
 		}
 	}
-	return nil
+	return diff, nil
 }

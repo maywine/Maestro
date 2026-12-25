@@ -49,7 +49,9 @@ function Plan({projectId,id,delivery,started,cancel,local,previewMR}: {
         <label>目标分支<input required readOnly={!!draft.mr?.url} maxLength={240} value={target} onChange={e=>patch({target:e.target.value})}/></label>
         <label>远端自动返修上限<input disabled={!!draft.needsLab} type="number" min={0} max={5} required value={limit} onChange={e=>patch({limit:Number(e.target.value)})}/></label>
         {draft.needsLab?<small>本次修复需要实机验证。远端只监控检查结果，返修后须重新授权实机操作。</small>:<small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收命令。</small>}
-        <details><summary>核对返修范围与命令</summary><pre>{draft.template.scope}</pre><pre>{draft.template.command}</pre>{draft.template.extra&&<pre>{draft.template.extra}</pre>}</details>
+        <details><summary>核对返修范围与命令</summary><pre>{draft.template.scope}</pre><pre>{draft.template.command}</pre>{draft.template.extra&&<pre>{draft.template.extra}</pre>}
+          {draft.recheck?.metrics&&<pre>{draft.recheck.metrics}</pre>}
+          {draft.recheck?.stages?.map(stage=><pre key={stage.name}>{[stage.name,stage.command,stage.metrics].filter(Boolean).join('\n')}</pre>)}</details>
         <label>Jenkins 任务地址（可选）<input type="url" placeholder="https://ci.example.com/job/test/" value={jenkins} onChange={e=>patch({jenkins:e.target.value,trigger:false})}/></label>
         {jenkins&&<label className="lesson-option"><input type="checkbox" checked={trigger} onChange={e=>patch({trigger:e.target.checked})}/>每次推送后用 GIT_COMMIT 参数触发此任务</label>}
         {limit>0&&<>

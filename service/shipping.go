@@ -56,6 +56,7 @@ type checkStatus struct {
 	Optional bool   `json:"optional"`
 }
 type shipment struct {
+	Recheck *verificationPlan `json:"recheck,omitempty"`
 	shipPolicy
 	newRepair *fixRun
 	newCase   *replayCase
@@ -148,6 +149,9 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		r.MR = f.GitLab
 		r.Project = f.Project
 		r.Template = f.fixSpec
+		if f.Plan != nil && (len(f.Plan.Stages) > 0 || f.Plan.Metrics != "") {
+			r.Recheck = &verificationPlan{Kind: "fix", Repository: "current", Command: f.Command, Scope: f.Scope, Reproduce: f.Plan.Reproduce, Metrics: f.Plan.Metrics, Stages: f.Plan.Stages}
+		}
 		r.NeedsLab = f.needsLab()
 		r.Decisions = f.decisions()
 	}
@@ -708,6 +712,12 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		}
 		spec.Acceptance = feedback
 		f := fixRun{ID: uuid.NewString(), Project: r.Project, fixSpec: spec, InheritedDecisions: r.Decisions}
+		if r.Recheck != nil {
+			f.rememberRequest()
+			f.Plan = r.Recheck
+			f.Approved = true
+			f.resetStages()
+		}
 		f.begin("preparing")
 		r.newRepair = &f
 		r.Pending = pending
