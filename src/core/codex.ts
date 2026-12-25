@@ -7,7 +7,7 @@ import type { CodexStatus, ImageData } from './types.ts';
 import { unsupported } from './rpc.ts';
 import { readGitBranch } from './ssh.ts';
 import { codexModels } from './models.ts';
-import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, runsCodexGoal, sessionCommand, splitInvocation } from './commands.ts';
+import { chooseInvocation, chooseItem, chooseModel, liveSessionCommand, runsCodexGoal, sessionCommand, skillCommand } from './commands.ts';
 
 const choices = [{ id: 'no', label: '拒绝' }, { id: 'yes', label: '允许本次' }];
 
@@ -58,13 +58,14 @@ type CodexInput =
   | { type: 'image'; url: string }
   | { type: 'skill'; name: string; path: string };
 
-function userInput(text: string | undefined, images: ImageData[]) {
+function userInput(text: string | undefined, images: ImageData[], skills: Skill[] = []) {
   const input: CodexInput[] = images.map(img => ({ type: 'image' as const, url: `data:${img.mime};base64,${img.data}` }));
   if (text) input.unshift({ type: 'text', text, text_elements: [] });
+  for (const { name, path } of skills) input.push({ type: 'skill', name, path });
   return input;
 }
 
-export async function codexSkills(rpc: Rpc, cwd: string) {
+export async function codexSkills(rpc: Pick<Rpc, 'request'>, cwd: string) {
   const { data } = await rpc.request('skills/list', { cwds: [cwd] });
   return data.filter(group => data.length === 1 || group.cwd === cwd).flatMap(group => group.skills)
     .filter(s => s.enabled && s.path);
@@ -87,23 +88,33 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
     ctx.setModel(model);
     return { note: '下轮使用模型 ' + model };
   }
-  const skillCommand = command && ['skill', 'skills'].includes(command.name);
-  if (command && !skillCommand) throw new Error('此 Codex 命令尚未接入。输入 / 查看可用命令。');
-  const mentions = new Set(Array.from(text.matchAll(/(?:^|[\s(（，,])\$([\p{L}\p{N}_:-]+(?:\.[\p{L}\p{N}_:-]+)*)/gu), m => m[1]));
-  if (!skillCommand && !mentions.size) return { text };
+  return skillInput(ctx, rpc, text, false);
+}
+
+async function skillInput(ctx: AgentContext, rpc: Pick<Rpc, 'request'>, text: string, live: boolean) {
+  const command = sessionCommand(text);
+  const invocation = skillCommand(command);
+  if (command && !invocation) throw new Error('此 Codex 命令尚未接入。输入 / 查看可用命令。');
+  if (live && invocation && !invocation.name) throw new Error('请先选择要追加的技能。');
+  const mentions = invocation ? [invocation.name] :
+    Array.from(text.matchAll(/(?:^|[\s(（，,。；：、\p{Script=Han}])\$([\p{L}\p{N}_:-]+(?:\.[\p{L}\p{N}_:-]+)*)/gu), m => m[1]);
+  if (!mentions.length) return { text };
   const skills = await codexSkills(rpc, ctx.project.cwd);
-  if (skillCommand) {
-    const { name, task } = splitInvocation(command.args);
+  if (invocation && !live) {
+    const { name, task } = invocation;
     const selection = await chooseInvocation(ctx, skills, name, task, '$', '选择 Codex 技能');
     return selection ? { text: selection.text, skills: [selection.picked] } : { note: '已停止。' };
   }
   const selected = [];
-  for (const name of mentions) {
-    if (!skills.some(s => s.name === name)) continue;
-    const skill = await chooseItem(ctx, skills, name, '$', '选择同名技能');
+  for (const name of new Set(mentions)) {
+    const matches = skills.filter(s => s.name === name);
+    if (!matches.length && !invocation) continue;
+    if (live && matches.length > 1) throw new Error('有多个名为 ' + name + ' 的技能。请使用「下一轮发送」选择具体技能。');
+    const skill = matches.length === 1 ? matches[0] : await chooseItem(ctx, matches, name, '$', '选择同名技能');
     if (!skill) return { note: '已停止。' };
     selected.push(skill);
   }
+  if (invocation) text = '$' + invocation.name + (invocation.task ? ' ' + invocation.task : '');
   return { text, skills: selected };
 }
 
@@ -308,18 +319,21 @@ export async function runCodex(ctx: AgentContext) {
   readWeeklyLimit(rpc, 0).then(weekly => {
     if (weekly && weeklyRevision === revision) updateStatus({ weekly });
   }).catch(() => {});
+  const liveRpc: Pick<Rpc, 'request'> = { request: (method, params) => rpc.request(method, params, 15000, 'reject') };
   if (!invocation.compact) ctx.setSteer(async (expectedTurnId, operation, message) => {
     if (!accepting || expectedTurnId !== turnId) throw new Error('轮次已变化。');
+    const prompt = await skillInput(ctx, liveRpc, message.text, true);
+    if (!accepting || expectedTurnId !== turnId) throw new Error('轮次已变化。');
+    const input = userInput(prompt.text, message.images, prompt.skills);
     let timer;
     try {
       const result = await Promise.race([
-        rpc.request('turn/steer', { threadId, expectedTurnId, clientUserMessageId: operation, input: userInput(message.text, message.images) }, 0),
+        rpc.request('turn/steer', { threadId, expectedTurnId, clientUserMessageId: operation, input }, 0),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('请核对原会话中的追加消息。')), 15000); }),
       ]);
       if (result.turnId !== expectedTurnId) throw new Error('回执轮次不匹配。');
     } finally { clearTimeout(timer); }
   });
-  const liveRpc: Pick<Rpc, 'request'> = { request: (method, params) => rpc.request(method, params, 15000, 'reject') };
   ctx.setCommand(async message => {
     if (startupEvents) await Promise.race([listening.promise, rpc.closed]);
     if (!accepting) throw new Error('当前轮次已结束。');
@@ -352,8 +366,7 @@ export async function runCodex(ctx: AgentContext) {
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Codex 尚未确认压缩轮次，请检查原生会话。')), 45000); })]);
     } finally { clearTimeout(timer); compactStarted = null; }
   } else {
-    const input = userInput(invocation.text, ctx.message.images);
-    for (const { name, path } of invocation.skills || []) input.push({ type: 'skill', name, path });
+    const input = userInput(invocation.text, ctx.message.images, invocation.skills);
     const response = await rpc.request('turn/start', { threadId, input, ...turnSettings });
     turnId = response.turn.id;
   }

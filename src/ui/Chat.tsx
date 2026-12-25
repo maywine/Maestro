@@ -7,7 +7,7 @@ import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
-import { isModeCommand, liveSessionCommand, sessionCommand } from '../core/commands.ts';
+import { isModeCommand, liveSessionCommand, sessionCommand, skillCommand } from '../core/commands.ts';
 import type { MergeFix } from './Fixes.tsx';
 import { ReviewPanel } from './ReviewPanel.tsx';
 import { discardEarlierReview } from './reviewNotes.ts';
@@ -27,7 +27,7 @@ import { ModelPicker, useModelCatalog } from './ModelPicker.tsx';
 import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
 import { replyFilePaths } from './replyFilePaths.ts';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X, Zap } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
@@ -189,7 +189,15 @@ function AgentQuestion({ q, id, turn, unavailable, report, onAnswered }: {
 
 const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
-function SessionFooter({ session, project }: {session: Session; project: Project}) {
+function sessionSpeed(session: Session) {
+  if (session.agent !== 'codex') return;
+  if (session.serviceTier) return session.serviceTier === 'default' ? '标准速度' : '快速模式';
+  const tier = session.codexStatus?.serviceTier;
+  if (tier === 'priority' || tier === 'fast') return '快速模式';
+  if (tier === 'default') return '标准速度';
+}
+
+function SessionFooter({ session, project, speed }: {session: Session; project: Project; speed?: string}) {
   const agy = session.agent === 'agy';
   const status = agy ? session.agyStatus : session.codexStatus;
   const { model, effort, cwd = project.cwd, branch, context, version } = status || {};
@@ -203,6 +211,9 @@ function SessionFooter({ session, project }: {session: Session; project: Project
   const reset = weekly?.resetsAt && new Date(weekly.resetsAt * 1000);
   return <footer className="session-footer" aria-label={agents[session.agent] + ' 会话状态'}>
     {model && <span className="footer-model" title={effort ? `模型 ${model} · 思考强度 ${effort}` : `模型 ${model}`}><Cpu size={13}/><code>{model}{effort && ' · ' + effort}</code></span>}
+    {speed && <span role="status" title="输入 /fast 切换后续轮次的速度">
+      {speed === '快速模式' && <Zap size={13} aria-hidden="true"/>}{speed}
+    </span>}
     <span title={'工作目录 ' + cwd}><Folder size={13}/><code>{directory}</code></span>
     {branch && <span title={'Git 分支 ' + branch}><GitBranch size={13}/><code>{branch}</code></span>}
     {context && <span title={'上下文已用 ' + context.tokens.toLocaleString() + (context.window ? ' / ' + context.window.toLocaleString() : '') + ' tokens'}>
@@ -404,7 +415,15 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   }
   async function send(next = false) {
     if (uploading || locked.current) return;
-    if (draft.files.length && sessionCommand(draft.text.trim())) {
+    const command = sessionCommand(draft.text.trim());
+    const skill = skillCommand(command);
+    if (active && skill && !skill.name) {
+      setHistoryPosition(null);
+      change(old => ({ ...old, text: '/skill ' }));
+      input.current?.focus();
+      return;
+    }
+    if (draft.files.length && command && !skill?.name) {
       setError('请先从草稿移除文件，再使用会话命令。');
       return;
     }
@@ -448,8 +467,9 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     try { await api.stop(id, turn); } catch (e) { if (mounted.current) setError(explain(e)); }
   }
   const modelLabel = [selectedSession.model, selectedSession.effort].filter(Boolean).join(' · ');
+  const speed = sessionSpeed(session);
   const details = <>
-    <SessionFooter session={session} project={project}/>
+    <SessionFooter session={session} project={project} speed={compact ? undefined : speed}/>
     {modelChanged && !pendingSwitch && <div className="selected-model">已选模型 <code>{modelLabel}</code></div>}
     {session.nativeId && <div className="native-id">
       <span><MessageSquareText size={13} aria-hidden="true"/> 原生会话 ID</span>
@@ -555,7 +575,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       </div>}
       {pendingSwitch && <div className="selected-model" role="status">下一轮模型 <code title={modelLabel}>{modelLabel}</code></div>}
       {compact
-        ? <details className="session-details"><summary>会话详情</summary>{details}</details>
+        ? <details className="session-details"><summary>会话详情{speed && <span role="status"> · {speed}</span>}</summary>{details}</details>
         : details}
     </div>
     {canStop && stopTurn === session.turn && <Dialog title="停止当前轮次？" close={() => setStopTurn(null)}>

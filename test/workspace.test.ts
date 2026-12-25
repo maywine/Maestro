@@ -897,6 +897,34 @@ for (const text of ['/compact', '/goal 检查项目']) {
   });
 }
 
+test('Codex 生成时可选择和追加原生技能，排队消息也能带技能追加到当前轮次', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId: h.id, agent: 'codex'});
+  await h.w.send({id, text: '异步选择'});
+  const live = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
+  assert.deepEqual((await h.w.refreshCommands(id)).map(c => c.name), ['demo']);
+  const steer = (text: string) => h.w.send({id, text, steerTurn: live.turn});
+  await steer('/skill demo 检查当前修改');
+  await h.w.send({id, text: '请用$demo 和 $demo，忽略 $hidden 和 $HOME', images: [png], steerTurn: live.turn});
+  await h.w.enqueue({id, text: '/skills demo 排队', expectedTurn: live.turn});
+  const item = await h.matches(id, s => s.queue?.[0]);
+  await h.w.editQueued(id, item.id, item.text, '/skill demo 提前执行');
+  await h.w.promoteQueued(id, item.id, live.turn!);
+  await assert.rejects(steer('/skill hidden 不可用'), /没有名为 hidden/);
+  await assert.rejects(async () => steer('/compact'), /本轮结束/);
+  await assert.rejects(async () => h.w.enqueue({id, text: '/fast on', expectedTurn: live.turn}), /单独使用会话命令/);
+  const records = readFileSync(join(h.project.cwd, '.maestro-fixture-steers'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(r => r.input[0].text), ['$demo 检查当前修改', '请用$demo 和 $demo，忽略 $hidden 和 $HOME', '$demo 提前执行']);
+  assert.equal(records[1].input[1].type, 'image');
+  for (const record of records) {
+    assert.equal(record.expectedTurnId, live.nativeTurn);
+    assert.deepEqual(record.input.filter((item: {type: string}) => item.type === 'skill'),
+      [{type: 'skill', name: 'demo', path: join(h.project.cwd, 'SKILL.md')}]);
+  }
+  await h.w.stop(id, live.turn);
+  await h.matches(id, s => s.state === 'idle' && !s.queue?.length);
+});
+
 test('追加使用原生轮次和回执；异步提问保留原生选项并可补读', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
@@ -939,6 +967,21 @@ test('追加使用原生轮次和回执；异步提问保留原生选项并可�
 });
 
 for (const agent of ['codex', 'agy'] as const) {
+  test(agent + ' 运行期间排队的技能在下一轮使用原生调用', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent });
+    await h.w.send({ id, text: '审批' });
+    const waiting = await h.matches(id, s => s.state === 'waiting' && s.requests.length > 0 && s);
+    await h.w.enqueue({ id, expectedTurn: waiting.turn, text: '/skill demo 检查' });
+    await h.w.answer({ id, key: waiting.requests[0].key, answer: agent === 'agy' ? 'allow' : 'yes' });
+    const done = await h.matches(id, s => s.turn !== waiting.turn && s.state === 'idle' && s);
+    assert.equal(done.outcome, 'completed');
+    assert.equal(done.nativeId, waiting.nativeId);
+    const input = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-input'), 'utf8'));
+    assert.equal(input[0].text, agent === 'agy' ? '/demo 检查' : '$demo 检查');
+    if (agent === 'codex') assert.deepEqual(input[1], { type: 'skill', name: 'demo', path: join(h.project.cwd, 'SKILL.md') });
+  });
+
   test(agent + ' 输入命令前可读取和缓存当前项目的候选项', async t => {
     const h = await setup(t);
     const id = h.w.createSession({ projectId: h.id, agent });
@@ -1578,22 +1621,34 @@ test('Codex 目标按原生会话保存，支持运行中查询、暂停、继�
 test('Codex 快速模式按会话切换并在重连后作用于原生轮次', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const session = () => h.w.index().sessions.find(s => s.id === id)!;
   async function command(text: string, result: string) {
     await h.w.send({id, text});
     await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes(result));
   }
   await command('/fast status', '快速模式已关闭');
+  assert.equal(session().codexStatus?.serviceTier, 'default');
+  assert.equal(session().serviceTier, undefined);
   await command('/fast', '快速模式已开启');
+  assert.equal(session().serviceTier, 'priority');
   assert.equal(h.w.store.session(id).nativeId, null);
   await h.detach(); await h.stopService(); await h.start(); h.attach();
+  assert.equal(session().serviceTier, 'priority');
   await command('check tier priority', '首轮完成');
+  assert.equal(session().codexStatus?.serviceTier, 'priority');
   await command('/fast status', '快速模式已开启');
   await h.w.send({id, text:'等待'});
   const running = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
   await h.w.send({id, text:'/fast off', steerTurn:running.turn});
+  assert.equal(session().serviceTier, 'default');
+  assert.equal(session().codexStatus?.serviceTier, 'default');
   await h.w.stop(id, running.turn);
   await h.matches(id, s => s.state === 'idle');
   await command('check tier default', '续聊完成');
+  await command('/fast on', '快速模式已开启');
+  assert.equal(session().serviceTier, 'priority');
+  await command('/fast off', '快速模式已关闭');
+  assert.equal(session().serviceTier, 'default');
   await command('/fast invalid', '用法为 /fast');
   await h.w.refreshModels(id);
   h.w.selectModel({ id, model: 'second-model', effort: 'low' });

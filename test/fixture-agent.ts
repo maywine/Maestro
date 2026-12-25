@@ -484,7 +484,7 @@ for await (const line of jsonLines(process.stdin)) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
-    if (agent==='codex' && text.includes('$demo') && (text.startsWith('调查并修复缺陷') || text.startsWith('独立审阅缺陷修复')))
+    if (text.includes('$demo') || text.startsWith('/demo '))
       writeFileSync(join(cwd,'.maestro-fixture-input'),JSON.stringify(parts));
     if (text === '比较两张图片') {
       const formats = parts.filter(part => part.type === 'image')

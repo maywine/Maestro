@@ -238,6 +238,7 @@ export interface TurnState {
   compacting?: boolean;
   requests: AgentRequest[];
   imported?: boolean;
+  serviceTier?: string;
   codexStatus?: CodexStatus;
   agyStatus?: AgentStatus;
   model?: string;

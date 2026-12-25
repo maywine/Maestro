@@ -17,7 +17,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
 import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
-import { liveSessionCommand, sessionCommand } from './commands.ts';
+import { canQueueMessage, liveSessionCommand, sessionCommand, skillCommand } from './commands.ts';
 import { agyVariant } from './models.ts';
 
 type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
@@ -1114,7 +1114,8 @@ export class Workspace extends EventEmitter {
         ...(expectedTurn !== undefined ? { turn: expectedTurn } : {}) });
     }
     if (steerTurn) {
-      if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
+      if (command && (agent !== 'codex' || !skillCommand(command)?.name))
+        throw new Error('请在本轮结束后使用此命令。运行期间可追加文字、图片或使用 /skill 技能名 任务。');
       if (expectedNativeTurn !== undefined) return this.queue('answerQuestion', id, { turn: steerTurn, expectedNativeTurn, message });
       return this.queue('steer', id, { turn: steerTurn, message });
     }
@@ -1123,7 +1124,7 @@ export class Workspace extends EventEmitter {
   }
   enqueue({id,text,images,expectedTurn}: SendInput) {
     const message = messageInput({text,images});
-    if (sessionCommand(message.text)) throw new Error('请单独使用会话命令。');
+    if (!canQueueMessage(message.text)) throw new Error('请单独使用会话命令。');
     return this.queue('enqueue',id,{turn:expectedTurn,message,preference:this.store.modelPreference(id)});
   }
   async queuedText(id: string, key: string) {
@@ -1135,7 +1136,7 @@ export class Workspace extends EventEmitter {
     return text;
   }
   editQueued(id: string, key: string, previousText: string, text: string) {
-    if (typeof text !== 'string' || text.length > 200000 || sessionCommand(text.trim())) throw new Error('请输入 20 万字符以内的消息，命令请单独发送。');
+    if (typeof text !== 'string' || text.length > 200000 || !canQueueMessage(text)) throw new Error('请输入 20 万字符以内的消息，命令请单独发送。');
     return this.queue('editQueued',id,{key,previousText,message:{text:text.trim()}});
   }
   promoteQueued(id: string, key: string, turn: string) { return this.queue('promoteQueued',id,{turn,key}); }
