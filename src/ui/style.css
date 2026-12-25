@@ -343,7 +343,9 @@ form input.mono,form select.mono { font-size:13px; }
 .selected-directory code { flex:1; min-width:0; overflow-wrap:anywhere; }
 .directory-location { margin-top:6px; }
 .directory-picker .directory-location input { flex:1; margin:0; }
-.directory-nav { margin:12px 0 8px; }
+.directory-nav { flex-wrap:wrap; margin:12px 0 8px; }
+.directory-nav .new-folder { margin-left:auto; }
+.new-folder-path { display:grid; grid-template-columns:auto minmax(0,1fr); }
 .directory-list { max-height:clamp(130px,28vh,280px); overflow:auto; border:1px solid var(--line); border-radius:7px; }
 .directory-list p { margin:0; padding:12px; color:var(--muted); font-size:13px; }
 .directory-row { width:100%; text-align:left; min-height:36px; padding:6px 10px; }

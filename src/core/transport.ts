@@ -18,6 +18,17 @@ for child in ./* ./.[!.]* ./..?*; do
   if [ -d "$child" ]; then printf "%s\000" "$child"; fi
 done'`;
 
+const createDirectoryCommand = String.raw`exec sh -c '
+IFS= read -r directory || exit 1
+if ! mkdir "$directory" 2>/dev/null; then
+  if [ -e "$directory" ] || [ -L "$directory" ]; then
+    echo "此目录下已有同名文件或文件夹，请换一个名称。" >&2
+  else
+    echo "无法创建文件夹，请检查上级目录和写入权限。" >&2
+  fi
+  exit 1
+fi'`;
+
 function sshArgs(target: string, command: string) {
   const config = process.env.MAESTRO_SSH_CONFIG;
   return [
@@ -64,6 +75,15 @@ export async function listDistributions() {
 export function connectService(project: {target: string}) {
   const child = spawn(...hostCommand(project.target, 'exec "$HOME/.local/bin/maestro" bridge'), { stdio: 'pipe', windowsHide: true });
   return new Rpc(child, () => {}, (...[method]) => { throw unsupported(method); });
+}
+
+export async function createRemoteDirectory(target: string, parent: string, name: string) {
+  if (typeof name !== 'string' || !name.trim() || name === '.' || name === '..' || /[/\\\x00-\x1f\x7f]/u.test(name))
+    throw new Error('请输入单个文件夹名称，不能使用 .、..、路径分隔符或控制字符。');
+  if (Buffer.byteLength(name) > 255) throw new Error('文件夹名称过长，请缩短后重试。');
+  const path = directoryPath(posix.join(directoryPath(parent), name));
+  await hostExec(target, createDirectoryCommand, path + '\n', 20000);
+  return path;
 }
 
 export async function readRemoteDirectory(target: string, path: string) {

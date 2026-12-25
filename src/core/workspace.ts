@@ -16,7 +16,7 @@ import { optionalHostRequest, type Connection } from './rpc.ts';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
-import { connectService, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
+import { connectService, createRemoteDirectory, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
 import { canQueueMessage, liveSessionCommand, sessionCommand, skillCommand } from './commands.ts';
 import { agyVariant } from './models.ts';
 
@@ -321,6 +321,10 @@ export class Workspace extends EventEmitter {
     const host = sshTarget(target);
     const directory = path === '' ? '' : directoryPath(path);
     return readRemoteDirectory(host, directory);
+  }
+
+  createDirectory({ target, parent, name }: {target: string; parent: string; name: string}) {
+    return createRemoteDirectory(target, parent, name);
   }
 
   async probe(input: ProjectInput): Promise<ProjectProbe> {

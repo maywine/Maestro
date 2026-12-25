@@ -58,9 +58,28 @@ test('连接开发机后浏览登录账号目录，并按所选绝对路径保�
   assert.equal((await browse(join(home, 'linked'))).path, join(home, 'linked'));
   await assert.rejects(browse(join(home, 'file.txt')), /目录/);
   assert.equal((await browse('/')).parent, '/');
+
+  const create = (name: string, parent = home) => workspace.createDirectory({ target: 'test-host', parent, name });
+  for (const invalid of ['', '  ', '.', '..', '/tmp', '../other', 'a/b', 'a\\b', 'a\nb', 'a\0b', '长'.repeat(86)]) {
+    await assert.rejects(create(invalid), /文件夹名称/);
+  }
+  await assert.rejects(create('new', 'relative'), /绝对路径/);
+  await assert.rejects(workspace.createDirectory({ target: '-invalid', parent: home, name: 'new' }), /SSH/);
+  await assert.rejects(create('new', join(home, 'missing')), /上级目录/);
+  for (const existing of ['file.txt', 'linked', name]) await assert.rejects(create(existing), /同名/);
+
+  const folder = "-研发 '测试' $HOME";
+  const created = await create(folder, selected.path);
+  assert.equal(created, join(selected.path, folder));
+  assert.deepEqual((await browse(selected.path)).directories, [folder]);
+  assert.deepEqual(await browse(created), { path: created, parent: selected.path, directories: [] });
+  const attempts = await Promise.allSettled([create('并发创建'), create('并发创建')]);
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
   assert.deepEqual(connections, []);
   const id = workspace.addProject({ name: 'demo', target: 'test-host', cwd: selected.path });
   assert.equal(store.project(id).cwd, selected.path);
+  const newId = workspace.addProject({ name: folder, target: 'test-host', cwd: created });
+  assert.equal(store.project(newId).cwd, created);
 });
 
 test('WSL 使用独立的发行版参数，SSH 使用已知主机配置',async()=>{

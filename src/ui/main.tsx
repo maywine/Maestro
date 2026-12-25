@@ -13,7 +13,7 @@ import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx'
 import { DesktopStatus } from './DesktopStatus.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
-import { Hosts, ReconnectStatus } from './Hosts.tsx';
+import { Hosts } from './Hosts.tsx';
 import { CloseQuestion } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
 import { OrderToggle, SidebarRows } from './SidebarRows.tsx';
@@ -215,7 +215,7 @@ function App() {
             </div>
           </header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
-          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>{setTarget(host);setModal('hosts');}}><Server size={13}/><span>{hostLabel(host)}<ReconnectStatus retryAt={index?.reconnects.find(r => r.target === host)?.retryAt}/></span></button>
+          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>manageHost(host)}><Server size={13}/>{hostLabel(host)}</button>
             <SidebarRows kind="project" items={projectsByHost.get(host) || []} currentId={project?.id}
               arranging={arrangingProjects} title={p => p.name} select={p => select(p.id, null)}>
               {p => <>
