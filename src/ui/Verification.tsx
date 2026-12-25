@@ -1,11 +1,21 @@
 import { useEffect, useState } from 'react';
-import type { CheckEvidence, FixRun, Project, VerificationPlan } from '../core/types.ts';
+import type { CheckComparison, CheckEvidence, FixRun, Project, VerificationPlan } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
 
 export type Authorize = (key:'approve'|'lab', plan?:VerificationPlan, environment?:string, action?:ProjectAction)=>void;
 const kinds = {fix:'修复缺陷',diagnose:'定位问题',regression:'回归验证',review:'独立审阅'};
+
+export function Comparison({label,diff}:{label:string;diff?:CheckComparison}){
+  if(!diff||(!diff.failures.length&&!diff.metrics.length))return null;
+  const kinds={new:'新增失败',existing:'基准已有',changed:'原因待确认',absent:'本轮未出现'};
+  return <section className="verification-check">
+    <h4>{label}</h4>
+    {diff.failures.map((entry,i)=><details key={i}><summary>{kinds[entry.category]} · {entry.case}</summary><pre>{entry.reason||'无详细信息'}</pre></details>)}
+    {diff.metrics.map(m=><p key={m.name} className={m.regressed?'ci-warning':''}>{m.name}　{m.before} → {m.after} {m.unit} · {m.direction==='lower'?'越低越好':'越高越好'} · 容差 {m.tolerance}% · {m.regressed?'性能退化':'符合要求'}</p>)}
+  </section>;
+}
 
 function Evidence({label,check}:{label:string;check?:CheckEvidence}){
   if(!check)return null;
@@ -86,29 +96,39 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       const data=new FormData(e.currentTarget);
       const field=(key:string)=>String(data.get(key)||'').trim();
       authorize('approve',{...plan,acceptance:field('criteria'),scope:field('scope'),command:String(data.get('command')),
-        failure:field('failure'),tests:field('tests')});
+        metrics:field('metrics'),failure:field('failure'),tests:field('tests')});
     }}>
       <label>验收标准<textarea required name="criteria" defaultValue={plan.acceptance} maxLength={4000}/></label>
       {fix&&<label>允许修改的路径<textarea required className="mono" name="scope" defaultValue={plan.scope} maxLength={2000}/>
         <small>每行一个相对路径。填 . 将允许修改整个项目。</small>
       </label>}
       <label>本地验收命令<textarea required name="command" className="mono" defaultValue={plan.command} readOnly={!!run.request?.command} maxLength={16000}/></label>
+      {run.gitlab&&<p>授权后将同时在待审提交和第一父提交运行本地命令。请确认两个版本的代码可信。</p>}
+      {(fix||run.gitlab)&&<details open={!!plan.metrics}>
+        <summary>性能指标对照（可选）</summary>
+        <label>指标名、单位、方向和容许退化百分比<textarea name="metrics" className="mono" maxLength={2000} defaultValue={plan.metrics} placeholder="recovery s lower 10"/></label>
+        <small>每行一项。lower 越低越好，higher 越高越好。命令按行输出 MAESTRO_METRIC recovery 0.21 s。多次采样比较中位数。</small>
+      </details>}
       {fix&&<details open={!!(plan.tests||plan.failure)}>
         <summary>基准对照</summary>
         <label>预期失败特征（可选）<input name="failure" defaultValue={plan.failure} maxLength={500}/></label>
         <label>需要叠加到基准的回归文件（可选）<textarea name="tests" className="mono" defaultValue={plan.tests} maxLength={2000}/></label>
         <small>每行一个测试文件。指定后，同一用例必须在原代码上失败，在修复后通过。</small>
       </details>}
-      <p className="fix-note">{fix?'命令将在基准和修复版本的独立检出目录运行。每次返修后会复测。':'仅在基准版本运行检查，随后由另一位 Agent 审阅，不会发起代码修复。'}请只授权可信的本地检查。命令以开发机账号执行，输出会提供给 Agent。禁止填写凭据或实机操作。</p>
+      <p className="fix-note">{fix?'命令将在基准和修复版本的独立检出目录运行。每次返修后会复测。':'只运行检查和独立审阅，不会发起代码修复。'}请只授权可信的本地检查。命令以开发机账号执行，输出会提供给 Agent。禁止填写凭据或实机操作。</p>
       <button type="submit" className="btn primary" disabled={busy}>{fix?'确认方案并启动修复':'确认方案并核查'}</button>
     </form>:<>
       <p>{plan.acceptance}</p>
+      {plan.metrics&&<pre>{plan.metrics}</pre>}
       {plan.failure&&<p>预期失败特征　{plan.failure}</p>}
       {plan.tests&&<pre>{plan.tests}</pre>}
     </>}
-    {base&&<h4>验证证据</h4>}
+    {(base||run.parentCheck)&&<h4>验证证据</h4>}
+    <Evidence label="MR 第一父提交" check={run.parentCheck}/>
+    <Comparison label="父提交与 MR" diff={run.mrComparison}/>
+    <Comparison label="修复前后" diff={run.analysis}/>
     {fix&&base&&local&&<p>{base.exitCode===0?(local.exitCode===0?'两版均通过，请核对是否覆盖原问题。':'修复后新增失败。'):
-      local.exitCode===0?'基准失败，修复后通过。':base.exitCode===local.exitCode&&base.output===local.output?'两版出现相同失败。':'两版均失败，结果存在差异。'}</p>}
+      local.exitCode===0?'基准失败，修复后通过。':'两版均失败，请核对失败归因。'}</p>}
     <Evidence label="基准" check={base}/>
     {fix&&<Evidence label="修复后" check={local}/>}
     <Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>
@@ -118,7 +138,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
         plan.reproduce, run.acceptance, ...(run.paths||[]), '本地命令 '+run.command,
         plan.external&&'实机要求 '+plan.external, run.planning?.environment&&'目标环境 '+run.planning.environment,
         run.labCheck&&'实机命令 '+run.labCheck.command,
-        ...run.steps.filter(s=>['baseline','checking','lab','reviewing'].includes(s.phase))
+        ...run.steps.filter(s=>['parent','baseline','checking','lab','reviewing'].includes(s.phase))
           .map(step=>[phases[step.phase],step.exitCode!=null?'退出码 '+step.exitCode:'',step.detail].filter(Boolean).join(' '))].filter(Boolean).join('\n')}</pre>
     </details>}
   </section>;

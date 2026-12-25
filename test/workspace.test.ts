@@ -4247,3 +4247,47 @@ test('规划授权前复核内容，基准通过不能冒充回归复现',async 
   assert.match(blocked.steps.at(-1)!.detail||'',/基准仍通过/);
   assert.ok(!blocked.steps.some(s=>s.phase==='reviewing'||s.phase==='checking'));
 });
+
+test('结构化归因忽略用例耗时，保留失败原因，基线问题不返修',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,autoFix('历史缺陷归因'));
+  const pending=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  const p=await pending();
+  const command='duration=0.02s; if grep -q original demo.txt; then duration=0.01s; fi; echo "--- FAIL: TestDiskQuery ($duration)"; echo "disk_test.go:75 expected 5, got 3"; exit 1';
+  await h.w.fixDecision(h.id,id,p.steps.length,'approve','',{...p.plan!,command});
+  const r=await pending();
+  assert.equal(r.reworks,0);
+  assert.equal(r.analysis?.failures[0].category,'existing');
+  assert.match(r.analysis!.failures[0].reason,/expected 5/);
+});
+
+test('回归对照真实 MR 第一父提交，性能退化时即使两版退出零也暂停',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const previous=process.env.PATH;
+  process.env.PATH=dir+':'+previous;
+  t.after(()=>{process.env.PATH=previous;});
+  const cwd=h.project.cwd;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const base=git('rev-parse','HEAD');
+  writeFileSync(join(cwd,'demo.txt'),'new');
+  git('add','demo.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','MR head');
+  const head=git('rev-parse','HEAD');
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const mr=mrData(head);
+  mr.diff_refs.base_sha=base;
+  saveResponses(cwd,{[endpoint]:mr});
+  await h.w.fixStart(h.id,id,{...autoFix(mrUrl),acceptance:'只读核查示例'});
+  const current=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return (r.phase==='blocked'||r.phase==='passed')&&r;});
+  const p=await current();
+  assert.equal(p.plan?.kind,'regression',p.steps.at(-1)?.detail);
+  const command='git rev-parse HEAD | tee -a "$HOME/ran-shas"; if grep -q original demo.txt; then echo MAESTRO_METRIC recovery 0.21 s; else echo MAESTRO_METRIC recovery 31.3 s; fi';
+  await h.w.fixDecision(h.id,id,p.steps.length,'approve','',{...p.plan!,command,metrics:'recovery s lower 10'});
+  const r=await current();
+  assert.deepEqual(readFileSync(join(cwd,'..','ran-shas'),'utf8').trim().split('\n'),[base,head]);
+  assert.equal(r.phase,'blocked');
+  assert.equal(r.parentCheck?.fingerprint,base);
+  assert.equal(r.mrComparison?.metrics[0].regressed,true);
+  assert.match(r.steps.at(-1)!.detail||'',/性能退化/);
+  assert.ok(!r.steps.some(s=>s.phase==='reviewing'));
+});

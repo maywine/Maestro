@@ -68,6 +68,9 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	ParentCheck  *checkEvidence    `json:"parentCheck,omitempty"`
+	MRComparison *checkComparison  `json:"mrComparison,omitempty"`
+	Analysis     *checkComparison  `json:"analysis,omitempty"`
 	BatchCommand string            `json:"batchCommand,omitempty"`
 	Request      *fixSpec          `json:"request,omitempty"`
 	Plan         *verificationPlan `json:"plan,omitempty"`
@@ -352,6 +355,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("修复开始后不能替换授权方案。")
 				}
 				f.fixSpec = *f.Request
+				f.ParentCheck, f.MRComparison, f.Analysis = nil, nil, nil
 				f.Planning.AutoRun = false
 				f.Plan, f.Baseline, f.LocalCheck, f.LabCheck = nil, nil, nil, nil
 				f.Approved, f.AwaitingLab, f.LabCommand = false, false, ""
@@ -596,7 +600,7 @@ type fixInspection struct {
 }
 
 func runsCheck(phase string) bool {
-	return phase == "baseline" || phase == "lab" || phase == "checking" || phase == "reproducing" || phase == "reference"
+	return phase == "parent" || phase == "baseline" || phase == "lab" || phase == "checking" || phase == "reproducing" || phase == "reference"
 }
 
 func (sv *server) inspectFix(f *fixRun) (fixInspection, error) {
@@ -611,7 +615,11 @@ func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspec
 	if f.Phase == "planning" {
 		tree.History = f.Planning.History
 	}
-	if f.Phase == "baseline" && f.Plan != nil {
+	if f.Phase == "parent" {
+		request.Key = "baseline"
+		tree.Parent = true
+	}
+	if (f.Phase == "baseline" || f.Phase == "parent") && f.Plan != nil {
 		tree.BaselineTests = f.Plan.Tests
 	}
 	if runsCheck(f.Phase) {
@@ -987,10 +995,10 @@ func (sv *server) executeFix(f *fixRun) error {
 					return errors.New("验收命令没有运行目标用例，请核对测试入口。")
 				}
 				f.LabCheck = nil
-				feedback = f.evidence()
-				if *check.ExitCode != 0 && f.Baseline != nil && f.Baseline.ExitCode == *check.ExitCode && f.Baseline.Output == f.LocalCheck.Output && f.Plan.Failure == "" && f.Plan.Tests == "" {
-					return errors.New("基准和修复版本出现相同失败。请核对是否为已有问题，未启动自动返修。")
+				if err := f.assessCandidate(); err != nil {
+					return err
 				}
+				feedback = f.evidence()
 			}
 			if *check.ExitCode == 0 {
 				if f.needsLab() {

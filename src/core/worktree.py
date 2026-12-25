@@ -361,6 +361,14 @@ def test_history(cwd):
 
 def baseline_check(request, root, head, prefix, lock):
     tree = request["tree"]
+    if tree.get("parent"):
+        if tree.get("gitlab", {}).get("head") != head:
+            raise ValueError("MR 版本与任务不一致。")
+        raw = git(root, "--no-replace-objects", "cat-file", "commit", head).stdout
+        parents = [row[7:].decode("ascii") for row in raw.split(b"\n\n", 1)[0].splitlines() if row.startswith(b"parent ")]
+        if not parents or value(root, "--no-replace-objects", "cat-file", "-t", parents[0]) != "commit":
+            raise ValueError("未找到 MR 第一父提交，请补齐提交历史。")
+        head = parents[0]
     tests = tree.get("baselineTests", "")
     candidate = None
     if tests:
@@ -397,7 +405,7 @@ def baseline_check(request, root, head, prefix, lock):
             if (value(scratch, "rev-parse", "HEAD") != head or not index or value(scratch, "write-tree") != index
                     or checkout_contents(scratch) != original):
                 raise ValueError("命令修改了基准内容，结果无效。")
-            return dict(exitCode=code, output=output, fingerprint=revision)
+            return dict(exitCode=code, output=output, fingerprint=head if tree.get("parent") else revision)
 
 
 def fix_inspection(request, cwd, root, branch):

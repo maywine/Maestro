@@ -19,6 +19,7 @@ type planningOptions struct {
 }
 
 type verificationPlan struct {
+	Metrics    string `json:"metrics,omitempty"`
 	Kind       string `json:"kind"`
 	Repository string `json:"repository"`
 	Reproduce  string `json:"reproduce"`
@@ -88,7 +89,7 @@ func (f *fixRun) planningPrompt() string {
 历史测试入口（仅供参考，不代表授权）%s
 已确认的决策 %s
 检查项目的 AGENTS.md、README、构建脚本、相关测试和 CI。找出真实负责的仓库，给出复现条件、可观察的预期行为、异常和副作用检查。根据本次问题选择最小有效的本地测试命令，必须能在全新检出的目录执行。禁止空检查、跳过失败和无关的格式检查。不要把远端操作或凭据写入命令。需要实机或外部检查时必须单列。不要假定验证通过。
-只返回一个 JSON 对象，不加代码围栏。字段均为字符串。kind 为任务类型。repository 为 current 或其他仓库名称。reproduce 写明复现步骤和定位依据。acceptance 写明每项验收标准和风险。scope 是每行一个项目相对路径，限定最小范围。command 是本地验收命令。failure 是预期复现原缺陷的唯一错误片段，无法预判留空。tests 是需要在基准提交上叠加的新增或修改的回归测试文件，每行一个，已有测试可直接执行则留空。external 写明仍需验证的实机场景和判定方法，无需则留空。只读任务 scope、tests 和 failure 留空。跨仓库时说明依据，不自动切换。`, f.Project.Name, f.Project.Cwd, f.BaseHead, f.mergeContext(), s.Issue, s.Acceptance, s.Planning.Kind, s.Scope, s.Command, s.Planning.Environment, s.Guidance, strings.Join(f.HistoryHints, "\n"), strings.Join(f.decisions(), "\n"))
+只返回一个 JSON 对象，不加代码围栏。字段均为字符串。kind 为任务类型。repository 为 current 或其他仓库名称。reproduce 写明复现步骤和定位依据。acceptance 写明每项验收标准和风险。scope 是每行一个项目相对路径，限定最小范围。command 是本地验收命令。failure 是预期复现原缺陷的唯一错误片段，无法预判留空。tests 是需要在基准提交上叠加的新增或修改的回归测试文件，每行一个，已有测试可直接执行则留空。external 写明仍需验证的实机场景和判定方法，无需则留空。涉及性能时用 metrics 列出指标，每行格式为 recovery s lower 10，依次为指标名、单位、lower 越小越好或 higher 越大越好、容许退化百分比。命令必须从真实测量结果逐行打印 MAESTRO_METRIC 指标名 数值 单位。不得伪造数据。只读任务 scope、tests 和 failure 留空。跨仓库时说明依据，不自动切换。`, f.Project.Name, f.Project.Cwd, f.BaseHead, f.mergeContext(), s.Issue, s.Acceptance, s.Planning.Kind, s.Scope, s.Command, s.Planning.Environment, s.Guidance, strings.Join(f.HistoryHints, "\n"), strings.Join(f.decisions(), "\n"))
 }
 
 func parsePlan(text string) (*verificationPlan, error) {
@@ -99,7 +100,7 @@ func parsePlan(text string) (*verificationPlan, error) {
 	var p verificationPlan
 	if len(text) > 64000 || json.Unmarshal([]byte(text), &p) != nil || !slices.Contains([]string{"fix", "diagnose", "review", "regression"}, p.Kind) ||
 		!validFixText(p.Repository, 256) || !validFixText(p.Reproduce, 3000) || !validFixText(p.Acceptance, 4000) ||
-		len([]rune(p.External)) > 2000 || len([]rune(p.Failure)) > 500 || len([]rune(p.Tests)) > 2000 || len([]rune(p.Scope)) > 2000 || len([]rune(p.Command)) > 16000 {
+		len([]rune(p.Metrics)) > 2000 || len([]rune(p.External)) > 2000 || len([]rune(p.Failure)) > 500 || len([]rune(p.Tests)) > 2000 || len([]rune(p.Scope)) > 2000 || len([]rune(p.Command)) > 16000 {
 		return nil, errors.New("验收方案不完整，请检查规划会话并补充要求。")
 	}
 	return &p, nil
@@ -137,6 +138,12 @@ func (f *fixRun) approvePlan(p *verificationPlan) error {
 		return errors.New("请重新核对任务、仓库和待授权方案。")
 	}
 	s := f.Request
+	if _, err := parseMetricRules(p.Metrics); err != nil {
+		return err
+	}
+	if p.Metrics != "" && f.readOnly() && f.GitLab.Head == "" {
+		return errors.New("只读性能对照需要指定 MR 和父提交。")
+	}
 	if emptyCheck(p.Command) {
 		return errors.New("请指定能验证问题的命令。空检查无法作为验收证据。")
 	}
@@ -214,13 +221,32 @@ func (sv *server) planTask(f *fixRun) error {
 		f.Plan = nil
 		return errors.New("规划类型与指定任务不一致，请补充说明并重新规划。")
 	}
-	if matchesCommand && f.Planning.AutoRun && p.External == "" && p.Tests == "" && f.Planning.Environment == "" {
+	if matchesCommand && f.GitLab.Head == "" && p.Metrics == "" && f.Planning.AutoRun && p.External == "" && p.Tests == "" && f.Planning.Environment == "" {
 		return f.approvePlan(p)
 	}
 	return errors.New("方案已生成。请核对修改范围和命令，授权后继续。")
 }
 
 func (sv *server) baseline(f *fixRun, expected string) error {
+	if f.GitLab.Head != "" {
+		if _, _, err := sv.startFixStage(f, "parent", ""); err != nil {
+			return err
+		}
+		parent, err := sv.inspectFixAt(f, expected)
+		if err != nil {
+			return err
+		}
+		if parent.ExitCode == nil || *parent.ExitCode < 0 || !commitPattern.MatchString(parent.Fingerprint) || parent.Fingerprint == f.GitLab.Head {
+			return errors.New("无法确认 MR 父提交的执行结果。")
+		}
+		f.ParentCheck = &checkEvidence{f.Command, clipFixText(parent.Output), *parent.ExitCode, parent.Fingerprint}
+		f.last().ExitCode = parent.ExitCode
+		f.last().Fingerprint = parent.Fingerprint
+		f.end(parent.Output)
+		if *parent.ExitCode == 75 || *parent.ExitCode == 126 || *parent.ExitCode == 127 || noTestsRan(parent.Output) {
+			return errors.New("MR 父提交环境不可用或未执行用例。")
+		}
+	}
 	if _, _, err := sv.startFixStage(f, "baseline", ""); err != nil {
 		return err
 	}
@@ -235,6 +261,12 @@ func (sv *server) baseline(f *fixRun, expected string) error {
 	f.last().ExitCode = result.ExitCode
 	f.last().Fingerprint = result.Fingerprint
 	f.end(result.Output)
+	if f.ParentCheck != nil {
+		f.MRComparison, err = compareChecks(f.ParentCheck, f.Baseline, f.Plan.Metrics)
+		if err != nil && f.readOnly() {
+			return err
+		}
+	}
 	if *result.ExitCode == 0 && noTestsRan(result.Output) && (f.readOnly() || f.Plan.Tests != "") {
 		return errors.New("基准命令未运行目标用例，请核对测试入口。")
 	}
@@ -263,7 +295,7 @@ func (f *fixRun) comparison() string {
 		return "两版均通过，需审阅复现与覆盖证据"
 	case b.ExitCode == 0:
 		return "修复后新增失败"
-	case b.ExitCode == c.ExitCode && b.Output == c.Output:
+	case f.Analysis != nil && slices.ContainsFunc(f.Analysis.Failures, func(x failureFinding) bool { return x.Category == "existing" }):
 		return "基准与修复版出现相同失败"
 	default:
 		return "两版均失败，输出或退出码不同"
@@ -277,11 +309,16 @@ func (f *fixRun) evidence() string {
 			lines = []string{"实现摘要", step.Detail}
 		}
 	}
-	lines = append(lines, "基准对照 "+f.comparison())
+	if f.ParentCheck != nil {
+		lines = append(lines, "MR 第一父提交 "+f.ParentCheck.Fingerprint+" 对照待审提交 "+f.BaseHead, f.MRComparison.summary())
+	}
+	if !f.readOnly() {
+		lines = append(lines, "基准对照 "+f.comparison(), f.Analysis.summary())
+	}
 	for _, item := range []struct {
 		label string
 		check *checkEvidence
-	}{{"基准", f.Baseline}, {"本轮", f.LocalCheck}, {"环境 " + f.Planning.Environment, f.LabCheck}} {
+	}{{"MR 第一父提交", f.ParentCheck}, {"基准", f.Baseline}, {"本轮", f.LocalCheck}, {"环境 " + f.Planning.Environment, f.LabCheck}} {
 		if c := item.check; c != nil {
 			lines = append(lines, fmt.Sprintf("%s命令 %s\n退出码 %d\n%s", item.label, c.Command, c.ExitCode, c.Output))
 		}
@@ -340,6 +377,9 @@ func (f *fixRun) planContext() string {
 	if f.Plan.Tests != "" {
 		s += "需要在基准上复现的回归文件：\n" + f.Plan.Tests + "\n"
 	}
+	if f.Plan.Metrics != "" {
+		s += "性能指标和容差\n" + f.Plan.Metrics + "\n"
+	}
 	if f.Plan.Failure != "" {
 		s += "失败特征：" + f.Plan.Failure + "\n"
 	}
@@ -380,9 +420,8 @@ func (sv *server) preparePlannedRun(f *fixRun) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if f.Baseline == nil && f.Plan.Tests == "" {
+	if !f.startedImplementation() && f.Plan.Tests == "" {
 		if err := sv.baseline(f, ""); err != nil {
-			f.Baseline = nil
 			return "", "", err
 		}
 	}
@@ -392,7 +431,6 @@ func (sv *server) preparePlannedRun(f *fixRun) (string, string, error) {
 		}
 		f.LocalCheck = f.Baseline
 		if f.LocalCheck.ExitCode != 0 {
-			f.Baseline = nil
 			return "", "", errors.New("核查命令失败，请查看基准结果。")
 		}
 		if f.needsLab() {
@@ -400,6 +438,7 @@ func (sv *server) preparePlannedRun(f *fixRun) (string, string, error) {
 		}
 		return "reviewing", f.evidence(), nil
 	}
+	f.Analysis = nil
 	f.LocalCheck = nil
 	f.LabCheck = nil
 	if f.Baseline != nil {

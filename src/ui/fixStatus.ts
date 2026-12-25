@@ -1,7 +1,7 @@
 import type { FixPhase, FixRun, ReplayOutcome, ReplayPlan, ReplayResult } from '../core/types.ts';
 
 export const phases: Record<FixPhase,string> = {
-  planning:'规划验收', baseline:'验证基准', lab:'实机验证',
+  parent:'MR 第一父提交', planning:'规划验收', baseline:'验证基准', lab:'实机验证',
   queued:'排队中', reproducing:'复现历史缺陷', reference:'验证原修复',
   preparing: '准备工作树', implementing: '调查与修复', checking: '运行验收命令', reviewing: '独立审阅',
   verifying: '核对工作树', blocked: '等待决策', decision: '人工决策', resuming: '核对执行环境',

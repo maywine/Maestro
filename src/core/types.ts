@@ -110,7 +110,12 @@ export interface PlanningOptions {
   history?: boolean;
   autoRun?: boolean;
 }
+export interface CheckComparison {
+  failures: {case:string; reason:string; category:'new'|'existing'|'changed'|'absent'}[];
+  metrics: {name:string;unit:string;before:number;after:number;direction:'lower'|'higher';tolerance:number;regressed:boolean}[];
+}
 export interface VerificationPlan {
+  metrics?:string;
   kind: WorkKind;
   repository: string;
   reproduce: string;
@@ -178,12 +183,15 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
   request?: FixInput;
   plan?: VerificationPlan;
   approved?: boolean;
   awaitingLab?: boolean;
+  parentCheck?:CheckEvidence;
+  mrComparison?:CheckComparison;
+  analysis?:CheckComparison;
   baseline?: CheckEvidence;
   localCheck?: CheckEvidence;
   labCheck?: CheckEvidence;
