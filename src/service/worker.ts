@@ -80,7 +80,7 @@ async function run(job: Job) {
     if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);
     return inspectWorktree(job.project,job,31 * 60 * 1000);
   }
-  if (job.mode === 'fixBatchBase' || job.mode === 'causeCommits' || job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
+  if (job.mode === 'projectCapabilities' || job.mode === 'fixBatchBase' || job.mode === 'causeCommits' || job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);

@@ -47,6 +47,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer unlock()
 	}
 	switch method {
+	case "projectCapabilities":
+		return sv.capabilities(ctx, p.Project, "", p.Key == "refresh")
 	case "shipPreview", "shipList", "shipStart", "shipControl":
 		return sv.shipRequest(ctx, method, p)
 	case "efficiency", "effortSave", "evaluationSave", "evaluationList", "preventionScan":

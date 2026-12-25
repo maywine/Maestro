@@ -4332,3 +4332,43 @@ test('分阶段验收失败立即阻止后续命令和审阅，不沿用旧轮�
   assert.equal(r.stageRuns?.[1].candidate,undefined);
   assert.ok(!r.steps.some(s=>s.phase==='reviewing'));
 });
+
+test('项目验证能力按提交持久化，识别工具和依赖，不运行脚本或采集凭据',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const cwd=h.project.cwd;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const commit=()=>{
+    git('add','.');
+    git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','scan');
+  };
+  writeFileSync(join(cwd,'Makefile'),'validate:\n\ttouch "$$HOME/unauthorized"\nunittest:\n\techo done\n');
+  writeFileSync(join(cwd,'AGENTS.md'),'go test -short ./api -secret private\nPostgreSQL etcd 高可用 故障注入');
+  writeFileSync(join(cwd,'Jenkinsfile'),'token = "private"');
+  writeFileSync(join(cwd,'.gitlab-ci.yml'),'script: make validate');
+  writeFileSync(join(cwd,'run-ut.sh'),'#!/bin/sh\ntouch "$HOME/unauthorized"',{mode:0o755});
+  writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:"private",lint:"private"}}));
+  commit();
+  const a=await h.w.projectCapabilities(h.id);
+  assert.equal(a.head,git('rev-parse','HEAD'));
+  for(const s of ['make validate','make unittest','./run-ut.sh','npm run lint','go test -short ./api','PostgreSQL','etcd','Jenkins','GitLab CI','高可用']){
+    assert.ok(JSON.stringify(a.items).includes(s),s);
+  }
+  assert.ok(!JSON.stringify(a).includes('private'));
+  await h.stopService();await h.start();
+  writeFileSync(join(cwd,'Makefile'),'check:\n\techo rerun\n');
+  assert.deepEqual(await h.w.projectCapabilities(h.id),a);
+  commit();
+  const b=await h.w.projectCapabilities(h.id);
+  assert.notEqual(b.head,a.head);
+  assert.ok(b.items.some(i=>i.command==='make check'));
+  assert.ok(!b.items.some(i=>i.command==='make unittest'));
+  const c=await h.w.projectCapabilities(h.id,true);
+  assert.ok(c.scanned>b.scanned);
+  await h.w.fixStart(h.id,id,autoFix('扫描能力测试'));
+  const r=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='blocked'&&row;});
+  assert.deepEqual(r.capabilities,c);
+  const session=await h.w.viewHostSession(h.project.target,r.main!);
+  await h.w.update(session.id);
+  assert.match(h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body,/make check/);
+  assert.ok(!existsSync(join(cwd,'..','unauthorized')));
+});

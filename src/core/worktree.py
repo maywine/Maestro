@@ -773,6 +773,86 @@ def recent_fixes(cwd):
     return fixes
 
 
+
+def project_capabilities(cwd, head):
+    if not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head) or value(cwd, "--no-replace-objects", "cat-file", "-t", head) != "commit":
+        raise ValueError("无法读取项目验证能力对应的提交。")
+    files = git(cwd, "--no-replace-objects", "ls-tree", "-r", "-z", "-l", head, "--", ".").stdout
+    entries = {}
+    for entry in files.split(b"\0"):
+        if not entry:
+            continue
+        meta, raw = entry.split(b"\t", 1)
+        mode, kind, sha, size = meta.split()
+        name = raw.decode("utf-8", "replace")
+        if kind == b"blob" and mode in (b"100644", b"100755") and re.fullmatch(r"[\w./@+-]{1,180}", name):
+            entries[name] = (sha.decode(), int(size), mode == b"100755")
+    rows, seen = [], set()
+
+    def add(category, label, source, command=""):
+        key = (category, label, command)
+        if key not in seen and len(rows) < 80:
+            rows.append(dict(category=category, label=label, source=source, command=command))
+            seen.add(key)
+
+    def content(name):
+        sha, size, _ = entries[name]
+        if size > 256 * 1024:
+            return ""
+        return git(cwd, "--no-replace-objects", "cat-file", "blob", sha).stdout.decode("utf-8", "replace")
+
+    if "go.mod" in entries:
+        add("test", "Go 短测试", "go.mod", "go test -short ./...")
+        add("test", "Go 竞态检测", "go.mod", "go test -race ./...")
+        add("static", "Go 静态检查", "go.mod", "go vet ./...")
+    if "pytest.ini" in entries:
+        add("test", "pytest", "pytest.ini", "python3 -m pytest")
+    if "package.json" in entries:
+        try:
+            scripts = json.loads(content("package.json")).get("scripts", {})
+            for name in sorted(scripts):
+                if re.fullmatch(r"(?:test|lint|check|typecheck|validate|i18n)(?:[:.-][\w.-]+)*", name):
+                    add("test" if name.startswith("test") else "static", name, "package.json", "npm run " + name)
+        except (ValueError, AttributeError, TypeError):
+            pass
+    configs = []
+    for name in sorted(entries, key=lambda path: (path.count("/"), path)):
+        short = name.rsplit("/", 1)[-1]
+        lower = name.lower()
+        if name == ".gitlab-ci.yml":
+            add("ci", "GitLab CI", name)
+        if short.startswith("Jenkinsfile"):
+            add("ci", "Jenkins", name)
+        if name.startswith(".github/workflows/") and lower.endswith((".yaml", ".yml")):
+            add("ci", "GitHub Actions", name)
+        if "/migrations/" in "/" + lower and lower.endswith((".sql", ".go", ".py")):
+            add("database", "数据库迁移", name)
+        if re.search(r"(^|[-_/])(ha|upgrade|failover|cluster|deploy|lab|sds)([-_/.]|$)", lower) and lower.endswith((".sh", ".yaml", ".yml")):
+            add("lab", "实机或集群脚本", name)
+        if short in ("run-ut.sh", "run-tests.sh", "check-all.sh", "validate.sh", "test.sh", "lint.sh") and entries[name][2]:
+            add("test" if "test" in short or "ut." in short else "static", short, name, "./" + name)
+        if name in ("go.mod", "AGENTS.md", "Makefile", "GNUmakefile", ".gitlab-ci.yml", "pyproject.toml", "package.json") or short.startswith(("Jenkinsfile", "README", "docker-compose", "compose.")) or name.startswith((".github/workflows/", "docs/")) and lower.endswith((".md", ".yml", ".yaml")):
+            configs.append(name)
+    for name in configs[:36]:
+        data = content(name)
+        if name in ("Makefile", "GNUmakefile"):
+            for target in re.findall(r"(?m)^([a-zA-Z][\w.-]*)\s*:", data):
+                if re.fullmatch(r"(?:test|unittest|unit-test|check|validate|lint|vet|i18n|race|e2e|integration)(?:[-._][\w.-]+)?", target):
+                    category = "lab" if target.startswith(("e2e", "integration")) else "test" if "test" in target or "race" in target else "static"
+                    add(category, target, name, "make " + target if category != "lab" else "")
+        for raw in re.findall(r"(?<![\w./-])(?:go test(?: -(?:race|short|v|count=\d+))* \./[\w./-]+|make (?:unittest|test|validate|check|lint)|npm test|python3 -m pytest)(?![\w./-])", data):
+            if len(raw) <= 140 and ".." not in raw.replace("/...", ""):
+                add("test" if "test" in raw else "static", raw[5:] if raw.startswith("make ") else raw, name, raw)
+        for regex, label in [(r"postgres(?:ql)?|lib/pq|jackc/pgx", "PostgreSQL"), (r"\betcd\b", "etcd"), (r"\bmysql\b", "MySQL"), (r"\bredis\b", "Redis")]:
+            if re.search(regex, data, re.I):
+                add("database", label, name)
+        if re.search(r"多节点|主备切换|故障注入|实机|failover|high availability", data, re.I):
+            add("lab", "高可用与故障恢复", name)
+    tools = [tool for tool in ("go", "make", "python3", "pytest", "node", "npm", "psql", "etcdctl", "docker", "podman", "glab", "jenkins-cli") if shutil.which(tool)]
+    return dict(head=head, items=rows, tools=tools)
+
+
+
 def main():
     request = json.load(sys.stdin)
     if request["mode"] in ("releaseCommit", "releasePreview"):
@@ -786,6 +866,9 @@ def main():
         return
     if request["mode"] in ("fixBatchCheck", "fixBatchDeliver"):
         print(json.dumps(check_batch(request, Path.cwd().resolve())))
+        return
+    if request["mode"] == "projectCapabilities":
+        print(json.dumps(project_capabilities(Path.cwd(), request["tree"]["head"])))
         return
     if request["mode"] == "fixBatchBase":
         cwd = Path.cwd()

@@ -42,7 +42,7 @@ export interface Job {
   measureUsage?: boolean;
   literalPrompt?: boolean;
   ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
-  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  mode: 'projectCapabilities' | 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -255,6 +255,7 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  projectCapabilities:import('./types.ts').ProjectCapabilities;
   shipList: Shipment[];
   shipPreview: Shipment;
   shipStart: string;

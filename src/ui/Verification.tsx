@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CheckComparison, CheckEvidence, FixRun, VerificationStage, Project, VerificationPlan } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
+import { CapabilityList } from './Capabilities.tsx';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
 
@@ -89,6 +90,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
     {run.request?.acceptance&&<p>原始要求　{run.request.acceptance}</p>}
     <p>{plan.reproduce}</p>
     {plan.external&&<p className="ci-warning">需要实机验证　{plan.external}</p>}
+    {run.capabilities&&<details><summary>本次规划使用的验证能力</summary><CapabilityList info={run.capabilities}/></details>}
     {run.historyHints?.length ? <details><summary>规划参考的历史测试入口</summary><pre>{run.historyHints.join('\n')}</pre></details>:null}
     {cross&&<div>
       <p>建议仓库　{plan.repository}。重新规划只带入问题和补充要求，原任务保留。</p>

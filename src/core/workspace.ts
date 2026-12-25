@@ -580,6 +580,10 @@ export class Workspace extends EventEmitter {
     }
     return count;
   }
+  async projectCapabilities(projectId:string,refresh=false){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('projectCapabilities',{project,key:refresh?'refresh':'read'},100000);
+  }
   async fixBatchBase(projectId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('fixBatchBase',{project},100000);

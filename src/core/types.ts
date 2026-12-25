@@ -110,6 +110,12 @@ export interface PlanningOptions {
   history?: boolean;
   autoRun?: boolean;
 }
+export interface ProjectCapabilities {
+  head:string;
+  scanned:number;
+  items:{category:'test'|'static'|'database'|'lab'|'ci';label:string;source:string;command:string}[];
+  tools:string[];
+}
 export interface CheckComparison {
   failures: {case:string; reason:string; category:'new'|'existing'|'changed'|'absent'}[];
   metrics: {name:string;unit:string;before:number;after:number;direction:'lower'|'higher';tolerance:number;regressed:boolean}[];
@@ -200,6 +206,7 @@ export interface ReplayResult extends FixSummary {
 }
 export type FixPhase = 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  capabilities?:ProjectCapabilities;
   request?: FixInput;
   plan?: VerificationPlan;
   approved?: boolean;

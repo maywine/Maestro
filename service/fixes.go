@@ -69,7 +69,8 @@ type fixStep struct {
 }
 
 type fixRun struct {
-	StageRuns    []stageRun `json:"stageRuns,omitempty"`
+	Capabilities *projectCapabilities `json:"capabilities,omitempty"`
+	StageRuns    []stageRun           `json:"stageRuns,omitempty"`
 	stageName    string
 	ParentCheck  *checkEvidence    `json:"parentCheck,omitempty"`
 	MRComparison *checkComparison  `json:"mrComparison,omitempty"`
