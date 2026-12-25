@@ -7,7 +7,7 @@ export const workspaceMethods = [
   'shipList', 'shipPreview', 'shipStart', 'shipControl', 'efficiency', 'effortSave', 'evaluationList', 'evaluationSave', 'preventionScan', 'preventionWatch', 'collectLessons', 'collectionSetting',
   'causeHistory', 'causeAnalyze', 'lessonLibrary', 'saveLesson', 'manageLessons', 'lessonOptions',
   'fixBatchBase', 'fixBatchStart', 'fixBatches', 'fixBatchReport', 'fixBatchChange', 'fixBatchCheck', 'fixBatchSkipCheck', 'fixBatchDeliver', 'fixDeliveryVerify',
-  'manageLabs', 'projectCapabilities', 'fixStart', 'fixList', 'fixReport', 'fixDecision',
+  'jointList','jointFix','jointPreview','jointStart', 'manageLabs', 'projectCapabilities', 'fixStart', 'fixList', 'fixReport', 'fixDecision',
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
   'pullRequest', 'jenkinsBuild', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',

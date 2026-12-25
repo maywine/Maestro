@@ -4446,3 +4446,79 @@ test('实机动态规划未配置命令时按版本逐步执行，证据不符�
     await assert.rejects(h.w.fixDecision(h.id,id,r.steps.length,'executeLab',name,undefined,'','',permit));
   }
 });
+
+test('联合回归在临时仓库合并多个 MR，换版后禁止运行旧预览',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const previous=process.env.PATH;
+  process.env.PATH=dir+':'+previous;
+  t.after(()=>{process.env.PATH=previous;});
+  const cwd=h.project.cwd;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const base=git('rev-parse','HEAD');
+  const branch=(name:string)=>{
+    git('switch','-q','-c',name,base);
+    writeFileSync(join(cwd,name),name);
+    git('add',name);
+    git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm',name);
+    return git('rev-parse','HEAD');
+  };
+  const a=branch('one'),b=branch('two');
+  git('switch','-q','main');
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const refs=(second:string)=>saveResponses(cwd,{[endpoint]:mrData(a),[endpoint.replace(/42$/,'43')]:{...mrData(second),iid:43,web_url:mrUrl.replace(/42$/,'43')}});
+  refs(b);
+  const input={name:'合并检查',members:[{projectId:h.id,alias:'MAIN',references:['!42','!43']}],command:'test "$(cat one)" = one && cat "$MAESTRO_REPO_MAIN/two" && echo joint >> "$HOME/joint-log"'};
+  const plan=await h.w.jointPreview(h.id,input);
+  assert.match(plan.members[0].tree!,/^[0-9a-f]{40}$/);
+  const log=join(cwd,'..','joint-log');
+  assert.ok(!existsSync(log));
+  const wait=(key:string)=>until(async()=>{const row=(await h.w.jointList(h.id)).find(r=>r.id===key);return row&&row.state!=='running'&&row;});
+  await h.w.jointStart(h.id,id,plan);
+  const result=await wait(id);
+  assert.equal(result.state,'passed',JSON.stringify(result));
+  assert.equal(result.detail,'two');
+  const environment='joint-lab';
+  await h.w.manageLabs(h.id,{action:'save',name:environment,description:'集成',nodes:'n1',revision:'',restore:'echo restored'});
+  const lab=await h.w.jointPreview(h.id,{...input,environment,command:'printf %s "$MAESTRO_CANDIDATE" > "$HOME/manifest"; echo MAESTRO_OBSERVED_VERSION "$(cat "$HOME/manifest")"'});
+  const labId=randomUUID();
+  await h.w.jointStart(h.id,labId,lab);
+  const verified=await wait(labId);
+  assert.equal(verified.state,'passed',verified.detail);
+  assert.match(verified.detail||'',/restored/);
+  refs(base);
+  const retry=randomUUID();
+  await h.w.jointStart(h.id,retry,plan);
+  const stale=await wait(retry);
+  assert.equal(stale.state,'failed');
+  assert.match(stale.detail||'',/改变/);
+  assert.equal(readFileSync(log,'utf8'),'joint\n');
+  assert.equal(git('rev-parse','HEAD'),base);
+  assert.equal(git('status','--porcelain'),'');
+});
+
+test('跨仓库协作分别确认方案，联合验证已通过的两份修复并复核指纹',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const other=join(h.project.cwd,'..','second');
+  execFileSync('git',['clone','-q',h.project.cwd,other]);
+  const peer=h.w.addProject({...h.project,name:'第二个项目',cwd:other});
+  const members=[{projectId:h.id,alias:'A',references:[]},{projectId:peer,alias:'B',references:[]}];
+  await h.w.jointFix(h.id,id,{members,name:'协作修复',issue:'同步两个项目',command:''});
+  const wait=(phase:string)=>until(async()=>{const row=(await h.w.jointList(peer)).find(r=>r.id===id);return row?.members.every(m=>m.phase===phase)&&row;});
+  const team=await wait('blocked');
+  const tasks=members.map((m,i)=>({...m,fixId:team.members[i].fixId!}));
+  for(const m of tasks){
+    const r=await h.w.fixReport(m.projectId,m.fixId);
+    assert.equal(r.team,id);
+    assert.ok(r.plan,JSON.stringify(r.steps));
+    await h.w.fixDecision(m.projectId,m.fixId,r.steps.length,'approve','',r.plan);
+  }
+  await wait('passed');
+  const plan=await h.w.jointPreview(h.id,{name:'跨仓库',command:'grep -q first "$MAESTRO_REPO_A/demo.txt" && grep -q first "$MAESTRO_REPO_B/demo.txt"',members:tasks});
+  const op=randomUUID();
+  await h.w.jointStart(h.id,op,plan);
+  const combined=await until(async()=>{const row=(await h.w.jointList(peer)).find(r=>r.id===op);return row&&row.state!=='running'&&row;});
+  assert.equal(combined.state,'passed',combined.detail);
+  const r=await h.w.fixReport(peer,tasks[1].fixId);
+  writeFileSync(join(r.tree!.cwd,'demo.txt'),'unreviewed');
+  await assert.rejects(h.w.jointPreview(h.id,{name:'过期修复',command:'grep first demo.txt',members:tasks}),/不一致|变化/);
+});

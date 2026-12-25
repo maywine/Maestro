@@ -47,6 +47,8 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		defer unlock()
 	}
 	switch method {
+	case "jointPreview", "jointStart", "jointList", "jointFix":
+		return sv.jointRequest(ctx, method, p)
 	case "manageLabs":
 		return sv.manageLabs(p)
 	case "projectCapabilities":

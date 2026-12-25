@@ -164,10 +164,15 @@ def fingerprint(root, target, scope, capture=None, required=()):
     return Candidate(digest.hexdigest(), tree, contents, paths)
 
 
-def run_acceptance(cwd, command, lock, environment="", nodes="", version=""):
+def run_acceptance(cwd, command, lock, environment="", nodes="", version="", repositories=None):
     with contextlib.ExitStack() as stack:
         output = stack.enter_context(tempfile.TemporaryFile())
         env = os.environ.copy()
+        if repositories:
+            for key in list(env):
+                if key.startswith("MAESTRO_REPO_"):
+                    del env[key]
+            env.update(repositories)
         handles = (lock,)
         if environment:
             directory = Path.home() / ".local/state/maestro/environments"
@@ -855,6 +860,97 @@ def project_capabilities(cwd, head):
 
 
 
+
+def joint_checkout(member, directory):
+    cwd = Path(member["project"]["cwd"]).resolve()
+    alias = member["alias"]
+    if not re.fullmatch("[A-Z][A-Z0-9_]{0,29}", alias):
+        raise ValueError("请检查仓库代号。")
+    scratch = directory / alias
+    scratch.mkdir()
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    fmt = value(cwd, "rev-parse", "--show-object-format")
+    if fmt not in ("sha1", "sha256"):
+        raise ValueError("无法确认 Git 对象格式。")
+    objects = value(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    if not Path(objects).is_absolute() or "\n" in objects:
+        raise ValueError("无法核对 Git 对象目录。")
+    git(scratch, "init", "-q", "--object-format=" + fmt)
+    (scratch / ".git/objects/info/alternates").write_text(objects + "\n")
+    opts = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null")
+    revisions = []
+    env = dict(os.environ, GIT_AUTHOR_NAME="Maestro", GIT_COMMITTER_NAME="Maestro",
+               GIT_AUTHOR_EMAIL="joint@localhost", GIT_COMMITTER_EMAIL="joint@localhost",
+               GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
+
+    def commit(tree, *parents):
+        args = [arg for parent in parents for arg in ("-p", parent)]
+        return git(scratch, *opts, "commit-tree", tree, *args, "-m", "joint check", env=env).stdout.decode().strip()
+
+    if member.get("source"):
+        original = capture_fix(cwd, prefix, member["head"], member["source"], directory / ("capture-" + alias))
+        revisions.append(commit(original.tree, member["head"]))
+    for reference in member.get("refs") or []:
+        sha = reference["head"]
+        if value(scratch, *opts, "cat-file", "-t", sha) != "commit":
+            raise ValueError(alias + " 缺少待审提交，请先取回 Git 对象。")
+        revisions.append(sha)
+    head = revisions[0]
+    for sha in revisions[1:]:
+        merged = git(scratch, *opts, "merge-tree", "--write-tree", head, sha, check=False)
+        if merged.returncode:
+            raise ValueError(alias + " 联合版本存在冲突、历史缺失或 Git 不支持 merge-tree --write-tree。请核对版本。")
+        head = commit(merged.stdout.decode().strip(), head, sha)
+    tree = value(scratch, *opts, "rev-parse", head + "^{tree}")
+    if not tree or member.get("tree", tree) != tree:
+        raise ValueError(alias + " 的组合内容已变化，请重新预览。")
+    git(scratch, *opts, "checkout", "-q", "--detach", head)
+    target = scratch / prefix
+    if not target.is_dir() or target.resolve() != target:
+        raise ValueError(alias + " 的组合版本缺少有效项目目录。")
+    check_index(scratch)
+    return scratch, target, head, tree, checkout_contents(scratch)
+
+
+def joint_check(plan):
+    with tempfile.TemporaryDirectory(prefix="maestro-joint-") as temp:
+        directory = Path(temp).resolve()
+        snapshots = [joint_checkout(m, directory) for m in plan["members"]]
+        result = dict(trees=[s[3] for s in snapshots])
+        if not plan["command"]:
+            return result
+        paths = {"MAESTRO_REPO_" + m["alias"]: str(s[1]) for m, s in zip(plan["members"], snapshots)}
+        lock = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY)
+        lab = plan.get("lab") or {}
+        fingerprint = hashlib.sha256("\n".join(result["trees"]).encode()).hexdigest()
+        try:
+            args = (lock, lab.get("name"), lab.get("nodes"), fingerprint, paths)
+            try:
+                code, output = run_acceptance(snapshots[0][1], plan["command"], *args)
+            finally:
+                if lab.get("restore"):
+                    restore_code, restore_output = run_acceptance(snapshots[0][1], lab["restore"], *args)
+                    result.update(restoreCode=restore_code, restoreOutput=restore_output)
+        finally:
+            os.close(lock)
+        if lab and not code:
+            versions = [line.strip() for line in output.splitlines() if line.strip().startswith("MAESTRO_OBSERVED_VERSION ")]
+            if versions != ["MAESTRO_OBSERVED_VERSION " + fingerprint]:
+                code, output = 1, "无法确认实机组合版本。\n" + output
+        for member, (scratch, _, head, tree, contents) in zip(plan["members"], snapshots):
+            check_index(scratch)
+            if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != tree
+                    or checkout_contents(scratch) != contents):
+                raise ValueError(member["alias"] + " 的联合版本被命令修改。")
+            if member.get("source"):
+                cwd = Path(member["project"]["cwd"]).resolve()
+                prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+                capture_fix(cwd, prefix, member["head"], member["source"], directory / ("verify-" + member["alias"]))
+        result.update(exitCode=code, output=output)
+        return result
+
+
+
 def main():
     request = json.load(sys.stdin)
     if request["mode"] in ("releaseCommit", "releasePreview"):
@@ -868,6 +964,9 @@ def main():
         return
     if request["mode"] in ("fixBatchCheck", "fixBatchDeliver"):
         print(json.dumps(check_batch(request, Path.cwd().resolve())))
+        return
+    if request["mode"] == "jointCheck":
+        print(json.dumps(joint_check(request["joint"])))
         return
     if request["mode"] == "projectCapabilities":
         print(json.dumps(project_capabilities(Path.cwd(), request["tree"]["head"])))

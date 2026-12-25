@@ -580,6 +580,49 @@ export class Workspace extends EventEmitter {
     }
     return count;
   }
+  async jointList(projectId:string){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('jointList',{project});
+  }
+
+  async jointFix(projectId:string,id:string,input:import('./types.ts').JointInput){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    const members=input.members.map(m=>{
+      const peer=this.store.project(m.projectId);
+      if(peer.target!==project.target)throw new Error('请选择同一开发机上的项目。');
+      return {project:peer,alias:m.alias};
+    });
+    return rpc.request('jointFix',{id,project,joint:{...input,members},confirmed:true});
+  }
+
+  async jointPreview(projectId:string,input:import('./types.ts').JointInput){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    const members=[];
+    for(const item of input.members){
+      const peer=this.store.project(item.projectId);
+      if(peer.target!==project.target)throw new Error('请选择同一开发机上的项目。');
+      const refs=[];
+      for(const reference of item.references.map(r=>r.trim()).filter(Boolean)){
+        if(!/^!?[1-9]\d*$/u.test(reference)&&!/^https?:\/\/[^\s?#@]+\/-\/merge_requests\/[1-9]\d*\/?$/u.test(reference))
+          throw new Error('请仅填写 MR 编号或不含凭据和查询参数的链接。');
+        const mr=await pullRequest(peer,{provider:'gitlab',reference});
+        if(!mr||mr.state!=='OPEN')throw new Error('请核对 '+peer.name+' 的开放 MR。');
+        refs.push({url:mr.url,base:mr.base,head:mr.head});
+      }
+      members.push({project:peer,alias:item.alias,fixId:item.fixId,refs});
+    }
+    return rpc.request('jointPreview',{project,joint:{name:input.name,command:input.command,environment:input.environment,members}},300000);
+  }
+
+  async jointStart(projectId:string,id:string,joint:import('./types.ts').JointPlan){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    for(const m of joint.members){
+      if(!this.index().projects.some(p=>p.target===project.target&&p.cwd===m.project.cwd&&p.name===m.project.name))
+        throw new Error('参与项目已变化，请重新预览。');
+    }
+    return rpc.request('jointStart',{id,project,joint,confirmed:true});
+  }
+
   async manageLabs(projectId:string,lab:import('./types.ts').LabOperation){
     const project=this.store.project(projectId),{rpc}=await this.remote(project);
     return rpc.request('manageLabs',{project,lab,confirmed:lab.action!=='list'});

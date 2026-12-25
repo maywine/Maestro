@@ -26,6 +26,7 @@ type message struct {
 }
 
 type params struct {
+	Joint      *jointPlan          `json:"joint,omitempty"`
 	Lab        *labOperation       `json:"lab,omitempty"`
 	Permit     labPermit           `json:"permit,omitzero"`
 	Plan       *verificationPlan   `json:"plan,omitempty"`
@@ -143,6 +144,9 @@ func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
 	timeout := 90 * time.Second
 	if j.Mode == "fixBatchDeliver" || strings.HasPrefix(j.Mode, "release") {
 		timeout = 6 * time.Minute
+	}
+	if j.Mode == "jointCheck" {
+		timeout = 80 * time.Minute
 	}
 	if j.Mode == "fixBatchCheck" || j.Mode == "fixInspect" && runsCheck(j.Key) {
 		timeout = 32 * time.Minute

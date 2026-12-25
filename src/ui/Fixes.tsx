@@ -9,6 +9,7 @@ import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
 import { FixBatches } from './FixBatches.tsx';
 import { Operations, Decision, Minutes } from './Operations.tsx';
+import { Joint } from './Joint.tsx';
 import { LabName } from './Labs.tsx';
 import { Verification, type Authorize } from './Verification.tsx';
 import { Shipments } from './Shipping.tsx';
@@ -119,6 +120,7 @@ function FixReport({ projectId,run, busy, visit, decide, authorize, settings, re
   const execution = run.steps.find(step => step.phase === 'reproducing');
   return <section className="project-tools fix-report">
     <h3>{run.issue}</h3>
+    <details><summary>任务 ID</summary><code>{run.id}</code>{run.team&&<p>协作组 {run.team}</p>}</details>
     {run.guidance && <details className="fix-config"><summary>本次采用的预防建议</summary><pre>{run.guidance}</pre></details>}
     {run.replay && <div className="replay-origin">
       <p>回放 · 配置 {run.replay.slot === 0 ? 'A' : 'B'} · {agents[run.agent]} · {run.reportedModel || run.replay.model || '默认模型'} {run.reportedEffort || run.replay.effort}</p>
@@ -211,6 +213,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
   seed?: MergeFix; showTask:(projectId:string,id:string)=>void;
   project: Project; initial: string; open: (id: string, projectId: string) => void; settings: () => void; close: () => void;
 }) {
+  const [joint,setJoint]=useState(false);
   const [batchId,setBatchId] = useState<string>();
   const [operations,setOperations]=useState(false);
   const [causes,setCauses] = useState(false);
@@ -261,6 +264,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
     const session = await api.viewHostSession(project.target,id);
     open(session.id,session.projectId);
   }
+  if(joint)return <Joint project={project} show={showTask} close={close} back={()=>setJoint(false)}/>;
   if (operations && !selected) return <Operations project={project} back={()=>setOperations(false)} close={close} select={select}/>;
   if (batchId !== undefined && !selected) return <FixBatches project={project} id={batchId} show={setBatchId}
     back={() => setBatchId(undefined)} close={close} settings={settings} select={select} visit={visit}/>;
@@ -300,6 +304,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
         <div className="tool-buttons">
           <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button>
           <button className="btn" onClick={() => setBatchId('')}>批量修复</button>
+          <button className="btn" onClick={()=>setJoint(true)}>跨仓库与联合回归</button>
           <button className="btn" onClick={() => setReplayBatch('')}>历史回放</button>
           <button className="btn" onClick={() => setCauses(true)}>根因分析</button>
           <button className="btn" onClick={()=>setOperations(true)}>交付与效率</button>

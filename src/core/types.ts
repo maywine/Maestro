@@ -110,6 +110,20 @@ export interface PlanningOptions {
   history?: boolean;
   autoRun?: boolean;
 }
+export interface JointInput {
+  environment?:string;
+  name:string; command:string; issue?:string;requirements?:string;
+  members:{projectId:string;alias:string;references:string[];fixId?:string}[];
+}
+export interface JointPlan {
+  environment?:string;lab?:LabProfile;
+  name:string;issue?:string;command:string;requirements?:string;
+  members:{project:Omit<AgentProject,'target'>;alias:string;refs:GitLabVersion[]|null;fixId?:string;phase?:FixPhase;head?:string;tree?:string}[];
+}
+export interface JointRun extends JointPlan {
+  id:string;state:'team'|'running'|'passed'|'failed'|'interrupted';
+  started:number;ended?:number;detail?:string;exitCode?:number;
+}
 export interface LabProfile {
   name:string;
   nodes:string;
@@ -240,6 +254,7 @@ export interface ReplayResult extends FixSummary {
 }
 export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  team?:string;
   capabilities?:ProjectCapabilities;
   request?: FixInput;
   plan?: VerificationPlan;

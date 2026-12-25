@@ -69,6 +69,7 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	Team         string `json:"team,omitempty"`
 	labParent    bool
 	DraftLab     bool                 `json:"draftLab,omitempty"`
 	LabPlan      *labPlan             `json:"labPlan,omitempty"`
@@ -784,7 +785,11 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			if s.State != "idle" || sv.tasks[id] != nil || s.Project.Cwd != f.Tree.Cwd || s.FixID != f.ID {
 				return errors.New("修复会话状态已变化，请核对工作树。")
 			}
-			p := params{ID: id, Project: s.Project, Agent: s.Agent, Operation: rand.Text(), Message: message{Text: f.prompt(feedback)}}
+			peers, err := f.peerEvidence(tx)
+			if err != nil {
+				return err
+			}
+			p := params{ID: id, Project: s.Project, Agent: s.Agent, Operation: rand.Text(), Message: message{Text: f.prompt(feedback) + "\n" + peers}}
 			next, err = startSessionMessage(tx, &s, p, nil)
 			next.LiteralPrompt = true
 			next.MeasureUsage = f.Replay.Batch != "" && s.FixMain
