@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS intervention_log(run TEXT NOT NULL,reason TEXT NOT NU
 CREATE INDEX IF NOT EXISTS intervention_run ON intervention_log(run);
 CREATE TABLE IF NOT EXISTS effort_minutes(run TEXT PRIMARY KEY,minutes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS evaluations(cwd TEXT PRIMARY KEY,project BLOB NOT NULL,batch TEXT NOT NULL,hours INTEGER NOT NULL,due INTEGER NOT NULL,latest TEXT NOT NULL,detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evaluation_retries(cwd TEXT PRIMARY KEY,retry_at INTEGER NOT NULL,delay_ms INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS reset_evaluation_retry AFTER INSERT ON evaluations BEGIN DELETE FROM evaluation_retries WHERE cwd=NEW.cwd; END;
+CREATE TRIGGER IF NOT EXISTS remove_evaluation_retry AFTER DELETE ON evaluations BEGIN DELETE FROM evaluation_retries WHERE cwd=OLD.cwd; END;
 `
 
 type evaluationSchedule struct {
@@ -144,7 +147,8 @@ func (sv *server) insightsRequest(ctx context.Context, method string, p params) 
 		return sv.inspect(ctx, job{Mode: "preventionScan", params: params{Project: p.Project, CheckIDs: p.CheckIDs}})
 	case "evaluationList":
 		var current evaluationSchedule
-		err := sv.j.QueryRow("SELECT batch,hours,due,latest,detail FROM evaluations WHERE cwd=?", cwd).Scan(&current.Batch, &current.Hours, &current.Due, &current.Latest, &current.Detail)
+		err := sv.j.QueryRow(`SELECT batch,hours,COALESCE(retry_at,due),latest,detail FROM evaluations
+ LEFT JOIN evaluation_retries USING(cwd) WHERE cwd=?`, cwd).Scan(&current.Batch, &current.Hours, &current.Due, &current.Latest, &current.Detail)
 		if errors.Is(err, sql.ErrNoRows) {
 			return current, nil
 		}
@@ -182,16 +186,22 @@ func (sv *server) runEvaluations() {
 }
 
 func (j *journal) scheduleEvaluation() (string, error) {
+	return j.scheduleEvaluationAt(time.Now())
+}
+
+func (j *journal) scheduleEvaluationAt(now time.Time) (string, error) {
 	var plan replayPlan
 	var project project
 	var batch, id, cwd string
-	var due int64
+	var due, delay int64
 	err := j.transact(func(tx *sql.Tx) error {
 		var raw, data []byte
 		var hours int
-		now := time.Now()
-		err := tx.QueryRow(`SELECT e.cwd,e.project,e.batch,e.hours,e.due,b.plan FROM evaluations e JOIN replay_batches b ON b.id=e.batch AND b.cwd=e.cwd WHERE e.due<=? AND NOT EXISTS(
- SELECT 1 FROM replay_members m JOIN fix_runs f ON m.run=f.id WHERE f.cwd=e.cwd AND f.phase NOT IN ('closed','passed')) ORDER BY e.detail!='',e.due LIMIT 1`, now.UnixMilli()).Scan(&cwd, &raw, &batch, &hours, &due, &data)
+		err := tx.QueryRow(`SELECT e.cwd,e.project,e.batch,e.hours,e.due,b.plan,COALESCE(r.delay_ms,0)
+ FROM evaluations e JOIN replay_batches b ON b.id=e.batch AND b.cwd=e.cwd LEFT JOIN evaluation_retries r ON r.cwd=e.cwd
+ WHERE COALESCE(r.retry_at,e.due)<=? AND NOT EXISTS(
+ SELECT 1 FROM replay_members m JOIN fix_runs f ON m.run=f.id WHERE f.cwd=e.cwd AND f.phase NOT IN ('closed','passed'))
+ ORDER BY COALESCE(r.retry_at,e.due),e.due,e.cwd LIMIT 1`, now.UnixMilli()).Scan(&cwd, &raw, &batch, &hours, &due, &data, &delay)
 		if err != nil {
 			return err
 		}
@@ -209,11 +219,24 @@ func (j *journal) scheduleEvaluation() (string, error) {
 		if n, err := updated.RowsAffected(); err != nil || n != 1 {
 			return errors.New("评估计划已变化。")
 		}
-		return nil
+		_, err = tx.Exec("DELETE FROM evaluation_retries WHERE cwd=?", cwd)
+		return err
 	})
 	if err != nil {
 		if cwd != "" {
-			j.Exec("UPDATE evaluations SET detail=? WHERE cwd=? AND batch=? AND due=? AND detail!=?", err.Error(), cwd, batch, due, err.Error())
+			delay = min(max(delay*2, (30*time.Second).Milliseconds()), time.Hour.Milliseconds())
+			retryErr := j.transact(func(tx *sql.Tx) error {
+				updated, updateErr := tx.Exec("UPDATE evaluations SET detail=? WHERE cwd=? AND batch=? AND due=?", err.Error(), cwd, batch, due)
+				if updateErr != nil {
+					return updateErr
+				}
+				if n, updateErr := updated.RowsAffected(); updateErr != nil || n == 0 {
+					return updateErr
+				}
+				_, updateErr = tx.Exec("INSERT OR REPLACE INTO evaluation_retries(cwd,retry_at,delay_ms) VALUES(?,?,?)", cwd, now.UnixMilli()+delay, delay)
+				return updateErr
+			})
+			return "", errors.Join(err, retryErr)
 		}
 		return "", err
 	}

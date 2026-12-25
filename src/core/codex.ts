@@ -386,5 +386,7 @@ export async function runCodex(ctx: AgentContext) {
     throw new Error(reason);
   }
   if (turn.status === 'interrupted') return '已停止。';
+  if (ctx.literalPrompt && turn.status !== 'completed')
+    throw new Error('Codex 未正常完成自动任务。轮次状态是 ' + (turn.status || '未知') + '。');
   if (invocation.compact) return '上下文压缩完成。';
 }

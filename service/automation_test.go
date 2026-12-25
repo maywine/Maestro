@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -75,9 +76,10 @@ func TestEvaluationScheduleOnlyAdvancesWithReplay(t *testing.T) {
 	exec("INSERT INTO replay_cases(id,cwd,data) VALUES(?,?,?)", c.ID, project.Cwd, encoded(c))
 	exec("INSERT INTO replay_batches VALUES('original',?,1,?)", project.Cwd, encoded(plan))
 	exec("INSERT INTO evaluations VALUES(?,?,'original',24,1,'original','')", project.Cwd, encoded(project))
+	now := time.Now()
 	for _, operation := range []string{"INSERT ON replay_members", "UPDATE OF latest ON evaluations"} {
 		exec("CREATE TRIGGER fail_evaluation BEFORE " + operation + " BEGIN SELECT RAISE(ABORT,'write error'); END")
-		if _, err := j.scheduleEvaluation(); err == nil {
+		if _, err := j.scheduleEvaluationAt(now); err == nil || !strings.Contains(err.Error(), "write error") {
 			t.Fatal("expected failure", operation)
 		}
 		var intact bool
@@ -87,8 +89,9 @@ func TestEvaluationScheduleOnlyAdvancesWithReplay(t *testing.T) {
 			t.Fatalf("partial evaluation %s %v", operation, err)
 		}
 		exec("DROP TRIGGER fail_evaluation")
+		now = now.Add(time.Hour)
 	}
-	id, err := j.scheduleEvaluation()
+	id, err := j.scheduleEvaluationAt(now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +103,56 @@ func TestEvaluationScheduleOnlyAdvancesWithReplay(t *testing.T) {
 	}
 	if _, err = j.scheduleEvaluation(); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("duplicate evaluation", err)
+	}
+}
+
+func TestFailedEvaluationDoesNotStarveOtherProjects(t *testing.T) {
+	j, a := automationJournal(t)
+	b := project{Cwd: t.TempDir()}
+	exec := func(query string, args ...any) {
+		if _, err := j.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, p := range []project{a, b} {
+		c := replayCase{ID: uuid.NewString(), Acceptance: "test"}
+		batch := uuid.NewString()
+		data, _ := json.Marshal(c)
+		plan, _ := json.Marshal(replayPlan{Cases: []string{c.ID}, Variants: []replayVariant{{Agent: "codex"}}})
+		raw, _ := json.Marshal(p)
+		exec("INSERT INTO replay_cases(id,cwd,data,archived) VALUES(?,?,?,1)", c.ID, p.Cwd, data)
+		exec("INSERT INTO replay_batches VALUES(?,?,1,?)", batch, p.Cwd, plan)
+		exec("INSERT INTO evaluations VALUES(?,?,?,24,?,'','')", p.Cwd, raw, batch, i+1)
+	}
+	now := time.Now()
+	for range 2 {
+		if _, err := j.scheduleEvaluationAt(now); err == nil || !strings.Contains(err.Error(), "归档") {
+			t.Fatalf("expected archived case: %v", err)
+		}
+	}
+	exec("UPDATE replay_cases SET archived=0 WHERE cwd=?", b.Cwd)
+	if _, err := j.scheduleEvaluationAt(now.Add(29 * time.Second)); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("retried too early: %v", err)
+	}
+	now = now.Add(30 * time.Second)
+	if _, err := j.scheduleEvaluationAt(now); err == nil || !strings.Contains(err.Error(), "归档") {
+		t.Fatalf("expected first project to fail again: %v", err)
+	}
+	id, err := j.scheduleEvaluationAt(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cwd string
+	if err := j.QueryRow("SELECT cwd FROM replay_batches WHERE id=?", id).Scan(&cwd); err != nil || cwd != b.Cwd {
+		t.Fatalf("wrong project %q %v", cwd, err)
+	}
+	var retry int64
+	if err := j.QueryRow("SELECT cwd,retry_at FROM evaluation_retries").Scan(&cwd, &retry); err != nil || cwd != a.Cwd || retry != now.Add(time.Minute).UnixMilli() {
+		t.Fatalf("unexpected retry %q %d %v", cwd, retry, err)
+	}
+	var count int
+	if err := j.QueryRow("SELECT count(*) FROM evaluation_retries").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("unexpected retry count %d %v", count, err)
 	}
 }
 

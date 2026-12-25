@@ -2692,7 +2692,7 @@ for(const retry of [false,true]){
       rm "$HOME/first-check"
     fi`);
     const record='touch "$HOME/next-command"';
-    const command='if test -f "$HOME/checked"; then '+record+'; else touch "$HOME/checked"; pwd > "$HOME/first-check"; exit '+(retry?75:0)+'; fi';
+    const command='if test -f "$HOME/checked"; then '+record+'; else touch "$HOME/checked"; echo "$HOME"/.local/share/maestro/worktrees/* > "$HOME/first-check"; exit '+(retry?75:0)+'; fi';
     const {h,id,fix,action}=await fixProject(t,command);
     const extra=retry?undefined:h.w.saveAction(h.id,{id:'',name:'第二级',command:record}).find(a=>a.name==='第二级');
     await h.w.fixStart(h.id,id,{...fix,retryInfra:retry,extra:extra?.command},action.id,[],extra?.id);
@@ -2704,19 +2704,20 @@ for(const retry of [false,true]){
 }
 
 test('自动审阅等待 agy 命令读取完成并沿用同一个原生会话',async t=>{
-  const {h,id,fix,action}=await fixProject(t,'touch .maestro-fixture-hold-catalog; for i in $(seq 1 150); do test -e .maestro-fixture-catalog-open && exit 0; sleep 0.05; done; exit 1');
+  const {h,id,fix,action}=await fixProject(t,'for i in $(seq 1 150); do test -e "$HOME/catalog-ready" && exit 0; sleep 0.05; done; exit 1');
   await h.w.fixStart(h.id,id,fix,action.id);
   const checking=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='checking'&&row;});
   const cwd=checking.tree!.cwd;
   const hold=join(cwd,'.maestro-fixture-hold-catalog');
   const marker=join(cwd,'.maestro-fixture-catalog-open');
-  await until(()=>existsSync(hold));
+  writeFileSync(hold,'');
   const client=h.connect();
   t.after(()=>client.close());
   const commands=client.request('commands',{id:checking.reviewer!,agent:'agy',project:{...h.project,cwd}});
   await until(()=>existsSync(marker));
   const native=readFileSync(marker,'utf8');
-  await sleep(400);
+  writeFileSync(join(h.project.cwd,'..','catalog-ready'),'');
+  await sleep(800);
   rmSync(hold);
   assert.equal((await commands).nativeId,native);
   const final=await until(async()=>{const row=await h.w.fixReport(h.id,id);return (row.phase==='passed'||row.phase==='blocked')&&row;});
@@ -2794,6 +2795,30 @@ test('返修达到上限后进入待处理，人工决策仅执行一次',async 
     assert.doesNotMatch(prompt,/重复提交/);
   }
   await h.matches(main.id,() => !h.w.index().inbox.some(item => item.anchor==='fix-'+id));
+});
+
+test('自动修复和独立审阅仅接受正常结束的 Agent 轮次',async t=>{
+  const {h,action,fix}=await fixProject(t,'true');
+  for(const [agent,acceptance,phase] of [
+    ['codex','模拟 agy 结束 max_tokens','reviewing'],
+    ['agy','模拟 agy 结束 max_turn_requests','implementing'],
+    ['codex','模拟 agy 结束 refusal','reviewing'],
+    ['codex','模拟 agy 结束 missing','reviewing'],
+    ['agy','模拟 Codex 异常结束','reviewing'],
+  ] as const){
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,{...fix,agent,acceptance},action.id);
+    const run=await until(async()=>{
+      const item=await h.w.fixReport(h.id,id);
+      return (item.phase==='passed'||item.phase==='blocked')&&item;
+    });
+    assert.equal(run.phase,'blocked',acceptance);
+    assert.equal(run.steps.at(-2)?.phase,phase);
+    assert.match(run.steps.at(-1)?.detail||'',/未正常完成/);
+    assert.ok(!run.steps.some(step=>step.phase==='verifying'));
+    await assert.rejects(h.w.shipPreview(h.id,id,false),/通过|验收/);
+    await h.w.fixDecision(h.id,id,run.steps.length,'close');
+  }
 });
 
 test('独立审阅缺少结论、审阅期间改动和超出范围的变更不能通过验收',async t=>{

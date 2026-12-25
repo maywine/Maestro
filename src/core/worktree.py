@@ -12,11 +12,12 @@ import subprocess
 import tempfile
 import sys
 import uuid
+from typing import NamedTuple
 
 
-def git(cwd, *args, check=True):
+def git(cwd, *args, check=True, env=None, input_data=None):
     return subprocess.run(["git", "-C", str(cwd)] + list(args), stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, check=check)
+                          stderr=subprocess.PIPE, check=check, env=env, input=input_data)
 
 
 def value(cwd, *args):
@@ -83,7 +84,59 @@ def candidate_diff(root, *options):
                "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", *options, "HEAD", "--").stdout
 
 
-def fingerprint(root, target, scope, paths=None, capture=None, required=()):
+class Candidate(NamedTuple):
+    fingerprint: str
+    tree: str
+    contents: bytes
+    paths: list
+
+
+def checkout_contents(root, changes=(), capture=None):
+    names = set(git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").stdout.split(b"\0"))
+    names.discard(b"")
+    digest = hashlib.sha256()
+    for name in sorted(names):
+        path = root / os.fsdecode(name)
+        if path.is_symlink():
+            digest.update(name + b"\0link\0" + os.fsencode(os.readlink(path)) + b"\0")
+            continue
+        if not path.exists():
+            continue
+        if path.is_dir() and not any(path.iterdir()):
+            continue
+        if not path.is_file():
+            raise ValueError("无法核对特殊文件或子模块，请手动检查。")
+        mode = path.stat().st_mode
+        digest.update(name + (b"\0executable\0" if mode & 0o100 else b"\0regular\0"))
+        content = hashlib.sha256()
+        copy = scratch_path(capture, os.fsdecode(name)) if capture is not None and name in changes else None
+        with path.open("rb") as stream, (copy.open("xb") if copy else contextlib.nullcontext()) as output:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                content.update(chunk)
+                if output:
+                    output.write(chunk)
+        if copy:
+            copy.chmod(mode & 0o777)
+        digest.update(content.digest())
+    return digest.digest()
+
+
+def candidate_tree(root, head, changes):
+    with tempfile.TemporaryDirectory(prefix="maestro-index-") as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fileMode=true")
+        git(root, *options, "read-tree", head, env=env)
+        git(root, *options, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
+            env=env, input_data=b"\0".join(sorted(changes)) + b"\0")
+        tree = git(root, *options, "write-tree", env=env).stdout.decode().strip()
+    paths = git(root, "--no-replace-objects", "diff-tree", "-r", "--name-only", "--no-renames",
+                "--ignore-submodules=none", "-z", head, tree, "--").stdout
+    if set(paths.split(b"\0")) - {b""} != changes:
+        raise ValueError("待交付文件与验收路径不一致，请核对 Git 转换规则。")
+    return tree
+
+
+def fingerprint(root, target, scope, capture=None, required=()):
     check_index(root)
     changes = set(candidate_diff(root, "--name-only", "-z").split(b"\0"))
     staged = set(candidate_diff(root, "--cached", "--name-only", "-z").split(b"\0"))
@@ -94,42 +147,21 @@ def fingerprint(root, target, scope, paths=None, capture=None, required=()):
     changes.discard(b"")
     if not changes:
         raise ValueError("没有可验收的代码变更。请检查修复结果。")
-    digest = hashlib.sha256(git(root, "rev-parse", "HEAD").stdout)
-    digest.update(git(root, "ls-files", "-s", "-z").stdout)
     allowed = [target / path for path in scope.split("\n")]
-    for name in sorted(changes):
-        path = root / os.fsdecode(name)
+    paths = [os.fsdecode(name) for name in sorted(changes)]
+    for name in paths:
+        path = root / name
         if not any(path == item or item in path.parents for item in allowed):
-            raise ValueError("变更超出授权路径，请核对 " + os.fsdecode(name))
-        if capture is not None:
-            if path.is_symlink() or path.parent.resolve() != path.parent or any(part.lower() == ".git" for part in path.relative_to(root).parts):
-                raise ValueError("请手动核对含符号链接或特殊目录的变更。")
-        if paths is not None:
-            paths.append(os.fsdecode(name))
-        digest.update(name + b"\0")
-        if path.is_symlink():
-            digest.update(b"link" + os.fsencode(os.readlink(path)) + b"\0")
-        elif not path.exists():
-            digest.update(b"deleted")
-        elif path.is_file():
-            mode = path.stat().st_mode
-            digest.update(str(mode).encode() + b"\0")
-            content = hashlib.sha256()
-            with contextlib.ExitStack() as stack:
-                stream = stack.enter_context(path.open("rb"))
-                if capture is not None:
-                    copy = scratch_path(capture, os.fsdecode(name))
-                    output = stack.enter_context(copy.open("xb"))
-                for chunk in iter(lambda: stream.read(65536), b""):
-                    content.update(chunk)
-                    if capture is not None:
-                        output.write(chunk)
-            if capture is not None:
-                copy.chmod(mode & 0o777)
-            digest.update(content.digest())
-        else:
-            raise ValueError("无法核对特殊文件或子模块，请手动检查。")
-    return digest.hexdigest()
+            raise ValueError("变更超出授权路径，请核对 " + name)
+        if path.is_symlink() or path.parent.resolve() != path.parent or any(part.lower() == ".git" for part in path.relative_to(root).parts):
+            raise ValueError("请手动核对含符号链接或特殊目录的变更。")
+    head = value(root, "rev-parse", "--verify", "HEAD")
+    contents = checkout_contents(root, changes, capture)
+    tree = candidate_tree(root, head, changes)
+    digest = hashlib.sha256((head + "\0" + tree + "\0").encode())
+    digest.update(git(root, "ls-files", "-s", "-z").stdout)
+    digest.update(contents)
+    return Candidate(digest.hexdigest(), tree, contents, paths)
 
 
 def run_acceptance(cwd, command, lock):
@@ -209,14 +241,36 @@ def apply_candidate(candidate, scratch):
 
 
 @contextlib.contextmanager
-def temporary_checkout(cwd, path, head):
+def temporary_checkout(cwd, path, head, candidate=None):
+    options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null") if candidate else ()
     try:
-        git(cwd, "worktree", "add", "-q", "--detach", str(path), head)
+        checkout = ("--no-checkout",) if candidate else ()
+        git(cwd, *options, "worktree", "add", "-q", "--detach", *checkout, str(path), head)
+        if candidate:
+            git(path, *options, "read-tree", candidate.tree)
+            git(path, *options, "checkout-index", "--all")
+            if checkout_contents(path) != candidate.contents:
+                raise ValueError("工作树与待交付版本的检出内容不一致，请核对换行符和 Git 过滤器。")
         yield
     finally:
         registered = git(cwd, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0")
         if b"worktree " + os.fsencode(path) in registered:
-            git(cwd, "worktree", "remove", "--force", str(path))
+            git(cwd, *options, "worktree", "remove", "--force", str(path))
+
+
+def accept_candidate(root, prefix, head, candidate, command, lock):
+    with tempfile.TemporaryDirectory(prefix="maestro-accept-") as directory:
+        scratch = Path(directory).resolve() / "checkout"
+        with temporary_checkout(root, scratch, head, candidate):
+            target = scratch / prefix
+            if not target.is_dir() or target.resolve() != target:
+                raise ValueError("检出版本缺少项目目录，或目录包含符号链接。")
+            result = run_acceptance(target, command, lock)
+            check_index(scratch)
+            if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != candidate.tree
+                    or checkout_contents(scratch) != candidate.contents):
+                raise ValueError("验收期间检出内容发生变化，请检查命令。")
+            return result
 
 
 def replay_check(request, cwd, prefix, candidate=None):
@@ -313,29 +367,26 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
             return dict(head=head, tree=dict(id=request["id"], cwd=str(target), base=base,
                                              branch=branch[len("refs/heads/"):]))
         scope = request["tree"]["scope"]
+        before = fingerprint(root, target, scope)
         if stage == "verifying":
-            paths = []
-            digest = fingerprint(root, target, scope, paths)
-            return dict(fingerprint=digest, paths=paths[:200], omitted=max(0, len(paths) - 200))
+            return dict(fingerprint=before.fingerprint, paths=before.paths[:200], omitted=max(0, len(before.paths) - 200))
         test_path = request["tree"].get("testPath")
-        paths = [] if test_path else None
-        before = fingerprint(root, target, scope, paths)
-        if request["tree"].get("expectedFingerprint", before) != before:
+        if request["tree"].get("expectedFingerprint", before.fingerprint) != before.fingerprint:
             raise ValueError("两次验收之间工作树内容发生变化，未执行后续命令。")
         if test_path:
             test = target / test_path
-            if (str(test.relative_to(root)) not in paths or test.resolve() != test
+            if (str(test.relative_to(root)) not in before.paths or test.resolve() != test
                     or not test.is_file() or not test.stat().st_size):
                 raise ValueError("缺少指定的回归测试变更，请核对风险和测试路径。")
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
-            code, output = run_acceptance(target, request["message"]["text"], lock)
+            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock)
             result = dict(exitCode=code, output=output)
         validate()
         if fingerprint(root, target, scope) != before:
             raise ValueError("验收期间工作树发生变化，请核对命令和代码。")
-        return dict(fingerprint=before, **result)
+        return dict(fingerprint=before.fingerprint, **result)
     finally:
         os.close(lock)
 
@@ -347,11 +398,11 @@ def capture_fix(cwd, prefix, head, source, directory):
     status = inspect(cwd, root, "refs/heads/maestro/" + key, "", identity_only=True)
     if status["missing"] or status["head"] != head or target.resolve() != target or not target.is_dir():
         raise ValueError("修复工作树已移除或基准已改变。")
-    paths = []
     directory.mkdir()
-    if fingerprint(root, target, source["scope"], paths, capture=directory) != source["fingerprint"]:
+    candidate = fingerprint(root, target, source["scope"], capture=directory)
+    if candidate.fingerprint != source["fingerprint"]:
         raise ValueError("修复内容与通过验收时不一致。")
-    return paths
+    return candidate
 
 
 def combine_file(target, original, versions):
@@ -394,7 +445,7 @@ def integration_check(request, cwd, directory, lock):
     for source in request["snapshots"]:
         capture = directory / str(uuid.UUID(source["id"]))
         try:
-            paths = capture_fix(cwd, prefix, head, source, capture)
+            paths = capture_fix(cwd, prefix, head, source, capture).paths
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
             return dict(state="stale", source=source["id"], detail=str(error))
         for path in paths:
@@ -418,14 +469,14 @@ def integration_check(request, cwd, directory, lock):
         return dict(state="conflict", conflicts=conflicts[:50], count=len(conflicts))
     before = fingerprint(scratch, scratch, ".", required=versions)
     if request["mode"] == "fixBatchDeliver":
-        if before != request["key"]:
+        if before.fingerprint != request["key"]:
             raise ValueError("重建内容与集成验收记录不一致。请重新验收。")
         return publish_delivery(request, cwd, prefix, scratch, versions)
-    code, output = run_acceptance(target, request["message"]["text"], lock)
+    code, output = accept_candidate(scratch, prefix, head, before, request["message"]["text"], lock)
     if value(scratch, "rev-parse", "HEAD") != head or fingerprint(scratch, scratch, ".", required=versions) != before:
         return dict(state="invalid", detail="验收期间集成内容发生变化，请检查命令。", exitCode=code, output=output)
     return dict(state="passed" if code == 0 else "failed", exitCode=code, output=output,
-                count=len(versions), fingerprint=before)
+                count=len(versions), fingerprint=before.fingerprint)
 
 
 def delivery_location(request):
@@ -439,7 +490,7 @@ def verify_delivery(request, cwd):
     status = inspect(cwd, root, "refs/heads/" + branch, "", identity_only=True)
     if status["missing"] or status["head"] != request["tree"]["head"]:
         raise ValueError("交付工作树缺失或基准提交已改变。")
-    if fingerprint(root, root, ".") != request["key"]:
+    if fingerprint(root, root, ".").fingerprint != request["key"]:
         raise ValueError("交付内容或暂存区已变化，请重新检查。")
     prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     target = root / prefix
@@ -473,7 +524,7 @@ def publish_delivery(request, cwd, prefix, scratch, paths):
                     target.unlink()
                 else:
                     raise ValueError("请核对特殊文件 " + name)
-            if fingerprint(stage, stage, ".") != request["key"]:
+            if fingerprint(stage, stage, ".").fingerprint != request["key"]:
                 raise ValueError("交付工作树与集成验收内容不一致，请核对 Git 忽略规则和文件权限。")
             git(stage, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--no-track", "-b", branch)
             created_branch = True
@@ -509,30 +560,6 @@ def check_batch(request, cwd):
             return integration_check(request, cwd, Path(directory).resolve(), lock.fileno())
 
 
-def verify_release_tree(cwd, head, tree, capture, paths):
-    changes = git(cwd, "--no-replace-objects", "diff-tree", "-r", "--raw", "--no-abbrev", "-z",
-                  "--no-renames", "--no-relative", "--ignore-submodules=none", head, tree, "--").stdout
-    entries = iter(changes.split(b"\0"))
-    actual = {}
-    for meta in entries:
-        if meta:
-            _, mode, _, blob, _ = meta.split()
-            actual[os.fsdecode(next(entries))] = (mode, blob)
-    if set(actual) != set(paths):
-        raise ValueError("发布文件与验收记录不一致，请核对变更路径。")
-    for name in paths:
-        source = capture / name
-        mode, blob = actual[name]
-        if source.is_file():
-            expected_mode = b"100755" if source.stat().st_mode & 0o100 else b"100644"
-            expected_blob = git(cwd, "hash-object", "--no-filters", "--", str(source)).stdout.strip()
-            if mode == expected_mode and blob == expected_blob:
-                continue
-        elif mode == b"000000":
-            continue
-        raise ValueError("发布内容与验收记录不一致，请检查文件模式和 Git 过滤器 " + name)
-
-
 def verified_commit_tree(cwd, sha, head, title):
     info = value(cwd, "--no-replace-objects", "show", "-s", "--no-notes", "--no-show-signature",
                  "--format=%T%x00%P%x00%cn <%ce>%x00%B", sha, "--").split("\0")
@@ -560,9 +587,11 @@ def release_commit(request, cwd):
     prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     with tempfile.TemporaryDirectory(prefix="maestro-release-") as directory:
         capture = Path(directory).resolve() / "capture"
-        paths = capture_fix(cwd, prefix, head, plan["snapshot"], capture)
-        if request["mode"] == "releasePreview":
-            return dict(paths=paths[:200], count=len(paths))
+        candidate = capture_fix(cwd, prefix, head, plan["snapshot"], capture)
+        with temporary_checkout(cwd, capture.parent / "verify", head, candidate):
+            paths = candidate.paths
+            if request["mode"] == "releasePreview":
+                return dict(paths=paths[:200], count=len(paths))
         branch = "maestro-release/" + str(uuid.UUID(plan["snapshot"]["id"]))
         tests = [str(Path(name).relative_to(prefix or ".")) for name in paths
                  if (capture / name).is_file() and re.search(r"(^|/)(test_[^/]+|[^/]+(_test\.go|\.(test|spec)\.[^/]+))$", name)]
@@ -570,7 +599,8 @@ def release_commit(request, cwd):
         existing = value(cwd, "show-ref", "--verify", "--hash", ref)
         if existing:
             tree = verified_commit_tree(cwd, existing, head, plan["title"])
-            verify_release_tree(cwd, head, tree, capture, paths)
+            if tree != candidate.tree:
+                raise ValueError("已有提交的文件树与验收记录不一致。")
             if value(cwd, "symbolic-ref", "-q", ref) or value(cwd, "show-ref", "--verify", "--hash", ref) != existing:
                 raise ValueError("发布分支已改变，请核对本地提交。")
             return dict(commit=existing, local=branch, tests=tests)
@@ -586,7 +616,8 @@ def release_commit(request, cwd):
             git(stage, "add", "-A", "--", ".")
             check_index(stage)
             tree = git(stage, "write-tree").stdout.decode().strip()
-            verify_release_tree(stage, head, tree, capture, paths)
+            if tree != candidate.tree:
+                raise ValueError("发布文件树与验收记录不一致，请核对文件模式和 Git 过滤器。")
             committed = git(stage, "commit", "-s", "-m", plan["title"], check=False)
             if committed.returncode:
                 raise ValueError("提交失败，请检查开发机的 Git 身份、签名和提交钩子。")

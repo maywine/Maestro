@@ -106,13 +106,14 @@ function finish(stopped = false) {
         messageId: 'ai',
         content: { type: 'text', text: body },
       });
-    send({ id: promptId, result: { stopReason: stopped ? 'cancelled' : 'end_turn' } });
+    const reason = text.match(/模拟 agy 结束 (\w+)/)?.[1];
+    send({ id: promptId, result: { stopReason: stopped ? 'cancelled' : reason === 'missing' ? undefined : reason || 'end_turn' } });
   } else {
     if (!stopped) {
       codex('item/agentMessage/delta', { itemId: 'ai', delta: body });
       codex('item/completed', { item: { type: 'agentMessage', id: 'ai', text: body } });
     }
-    codex('turn/completed', { turn: { id: turn, status: t.status } });
+    codex('turn/completed', { turn: { id: turn, status: text.includes('模拟 Codex 异常结束') ? 'unknown' : t.status } });
   }
 }
 function onMarker(name: string, action: () => void) {

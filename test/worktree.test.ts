@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 
 const script=fileURLToPath(new URL('../src/core/worktree.py',import.meta.url));
 
-function project(t:TestContext) {
+function project(t:TestContext,crlf=false) {
   const home=mkdtempSync(join(tmpdir(),'maestro-verified-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   const cwd=join(home,'repo');
@@ -25,6 +25,10 @@ function project(t:TestContext) {
   git('config','user.name','Fixture');
   git('config','user.email','test@invalid');
   for(const name of ['a','b','src/a','lines'])writeFileSync(join(cwd,name),name==='lines'?'one\nold\nthree\n':'old\n');
+  if(crlf){
+    writeFileSync(join(cwd,'.gitattributes'),'check.sh text eol=crlf\n');
+    writeFileSync(join(cwd,'check.sh'),'#!/bin/sh\r\nexit 0\r\n',{mode:0o755});
+  }
   git('add','.');
   git('commit','-qm','base');
   const head=git('rev-parse','HEAD');
@@ -39,8 +43,48 @@ function project(t:TestContext) {
   const release=(fingerprint:string,scope='a',mode='releaseCommit')=>run({
     mode,ship:{base:head,title,snapshot:{id,scope,fingerprint}},
   });
-  return {git,root,cwd,head,check,release,title,branch};
+  return {git,root,cwd,head,check,release,title,branch,home};
 }
+
+test('Git 换行转换隐藏的越界修改不能通过验收或发布',t=>{
+  const {git,root,check,release,branch}=project(t,true);
+  writeFileSync(join(root,'a'),'fixed\n');
+  const {fingerprint}=check('a','true');
+  writeFileSync(join(root,'check.sh'),'#!/bin/sh\nexit 0\n');
+  assert.equal(git('-C',root,'diff','--name-only'),'a');
+  assert.throws(()=>check('a','./check.sh'),/检出|授权路径/);
+  for(const mode of ['releasePreview','releaseCommit']){
+    assert.throws(()=>release(fingerprint,'a',mode),/验收|检出/);
+  }
+  assert.equal(git('for-each-ref','--format=%(refname)',branch),'');
+});
+
+test('验收只运行一次，读取独立检出的交付内容并核对换行转换',t=>{
+  const {git,root,check,release,home}=project(t,true);
+  writeFileSync(join(root,'a'),'fixed\n');
+  const accepted=check('a','echo run >> "$HOME/runs"; pwd; cat a; wc -c < check.sh');
+  assert.equal(accepted.exitCode,0);
+  assert.notEqual(accepted.output.split('\n')[0],root);
+  assert.equal(readFileSync(join(home,'runs'),'utf8'),'run\n');
+  const saved=release(accepted.fingerprint);
+  assert.equal(git('show',saved.commit+':a'),'fixed');
+  const delivered=join(home,'delivered');
+  git('worktree','add','-q','--detach',delivered,saved.commit);
+  const script=readFileSync(join(delivered,'check.sh'),'utf8');
+  assert.equal(script,'#!/bin/sh\r\nexit 0\r\n');
+  assert.equal(accepted.output.trim().split('\n').at(-1)!.trim(),String(script.length));
+  writeFileSync(join(root,'check.sh'),'#!/bin/sh\nexit 2\n');
+  assert.throws(()=>check('.','true'),/检出/);
+});
+
+test('Git 检出规则在验收后变化时停止发布',t=>{
+  const {root,cwd,check,release}=project(t,true);
+  writeFileSync(join(root,'a'),'fixed\n');
+  const {fingerprint}=check('a','true');
+  writeFileSync(join(cwd,'.git/info/attributes'),'check.sh text eol=lf\n');
+  for(const mode of ['releasePreview','releaseCommit'])
+    assert.throws(()=>release(fingerprint,'a',mode),/检出/);
+});
 
 for(const flag of ['assume-unchanged','skip-worktree','core.ignoreStat']){
   test('验收前拒绝可能隐藏已跟踪文件变化的 '+flag,t=>{
@@ -62,6 +106,9 @@ test('验收时和验收后设置隐藏标志都使结果失效',t=>{
   writeFileSync(join(root,'a'),'fixed\n');
   const {fingerprint}=check('a','true');
   assert.throws(()=>check('a','git update-index --assume-unchanged b && echo hidden > b'),/索引/);
+  assert.equal(git('-C',root,'ls-files','-v','b'),'H b');
+  git('-C',root,'update-index','--assume-unchanged','b');
+  writeFileSync(join(root,'b'),'hidden\n');
   for(const mode of ['releasePreview','releaseCommit']){
     assert.throws(()=>release(fingerprint,'a',mode),/索引/);
   }
