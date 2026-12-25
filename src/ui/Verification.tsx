@@ -5,7 +5,7 @@ import { DeliveryOptions } from './DeliveryOptions.tsx';
 import type { ShipPolicy } from '../core/automation.ts';
 import { useLabs } from './Labs.tsx';
 import { CapabilityList } from './Capabilities.tsx';
-import { phases } from './fixStatus.ts';
+import { RegressionReport } from './RegressionReport.tsx';
 import { api, ErrorLine, explain } from './shared.tsx';
 
 export type Authorize = (key:'approve'|'approveDelivery'|'lab'|'planLab'|'executeLab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit,policy?:ShipPolicy)=>void;
@@ -224,22 +224,15 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
         <Comparison label="修复前后" diff={row?.analysis}/>
       </section>;
     })}
-    <Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>
+    {!run.labResults?.length&&<Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>}
     {run.labResults?.map((r,i)=><div key={i}>
       <Evidence label={(r.parent?'父提交':'当前版本')+' · '+r.name} check={r.check}/>
       {r.error&&<ErrorLine>{r.error}</ErrorLine>}
       {!r.ended&&<p>{r.name} · 执行状态待核对</p>}
     </div>)}
     <Comparison label="实机性能对照" diff={run.labAnalysis}/>
-    <Evidence label="环境恢复" check={run.restoreCheck}/>
+    {!run.labResults?.length&&<Evidence label="环境恢复" check={run.restoreCheck}/>}
     {run.awaitingLab&&run.phase==='blocked'&&<LabAuthorization {...{projectId,run,busy,authorize,settings}}/>}
-    {run.approved&&['passed','blocked','closed'].includes(run.phase)&&<details><summary>回归报告</summary>
-      <pre>{[run.issue, phases[run.phase]+' · '+run.steps.at(-1)?.detail, run.gitlab?.url, '基准 '+run.baseHead,
-        plan.reproduce, run.acceptance, ...(run.paths||[]), '本地命令 '+run.command,
-        plan.external&&'实机要求 '+plan.external, run.planning?.environment&&'目标环境 '+run.planning.environment,
-        run.labCheck&&'实机命令 '+run.labCheck.command,
-        ...run.steps.filter(s=>['parent','baseline','checking','lab','reviewing'].includes(s.phase))
-          .map(step=>[phases[step.phase],step.stage,step.exitCode!=null?'退出码 '+step.exitCode:'',step.detail].filter(Boolean).join(' '))].filter(Boolean).join('\n')}</pre>
-    </details>}
+    {run.approved&&['passed','blocked','closed'].includes(run.phase)&&<RegressionReport projectId={projectId} run={run}/>}
   </section>;
 }

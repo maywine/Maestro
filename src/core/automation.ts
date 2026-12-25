@@ -10,6 +10,7 @@ export interface ShipPolicy {
   push:boolean; jenkins:string; trigger:boolean; review:boolean; reply:boolean; resolve:boolean; limit:number; archive:boolean;
 }
 export interface Shipment extends ShipPolicy {
+  errors?:number;lastChecked?:number;openThreads?:number;
   canPublishCommit?:boolean;
   recheck?:import('./types.ts').VerificationPlan;
   needsLab?:boolean;
@@ -17,7 +18,7 @@ export interface Shipment extends ShipPolicy {
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;
   snapshot:{id:string;scope:string;fingerprint:string}; template:{command:string;scope:string;extra?:string};
-  checks:{name:string;url:string;state:string}[] | null; repairs:string[] | null; history:string[] | null;
+  checks:{name:string;url:string;state:string;optional?:boolean}[] | null; repairs:string[] | null; history:string[] | null;
 }
 export interface Efficiency extends FixSummary {
   service?:string;

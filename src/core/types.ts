@@ -254,7 +254,11 @@ export interface ReplayResult extends FixSummary {
   tokens?: number;
 }
 export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface CriterionResult {
+  index:number;criterion:string;state:'passed'|'failed'|'not_run'|'unverified';evidence:string;
+}
 export interface FixRun extends FixInput {
+  coverage?:CriterionResult[];
   autoShip?:import('./automation.ts').ShipPolicy;
   destination?:import('./automation.ts').ShipPolicy;
   deliveryProblem?:string;

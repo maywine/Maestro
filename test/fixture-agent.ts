@@ -107,6 +107,11 @@ function finish(stopped = false) {
     if (text.includes('审阅改动文件')) writeFileSync(join(cwd, 'demo.txt'), 'tampered');
     body = text.includes('要求复审') && readFileSync(join(cwd, 'demo.txt'), 'utf8') !== 'reviewed'
       ? '请修复遗漏的分支\nMAESTRO_REWORK' : '已核对复现和修复\nMAESTRO_PASS';
+    const criteria=text.match(/^MAESTRO_CRITERIA (.+)$/m);
+    if(criteria&&!text.includes('模拟遗漏覆盖')){
+      const evidence=JSON.parse(criteria[1]).map(({index}:{index:number})=>({index,state:'passed',evidence:'已核对 demo.txt 和测试输出'}));
+      body='MAESTRO_COVERAGE '+JSON.stringify(evidence)+'\n'+body;
+    }
     if (text.includes('缺少结论')) body = '暂未发现问题';
   }
   if (text.startsWith('读取测试附件\n附件（开发机路径）\n')) {

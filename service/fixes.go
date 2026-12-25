@@ -69,10 +69,11 @@ type fixStep struct {
 }
 
 type fixRun struct {
-	AutoShip        *shipPolicy `json:"autoShip,omitempty"`
-	Destination     *shipPolicy `json:"destination,omitempty"`
-	DeliveryProblem string      `json:"deliveryProblem,omitempty"`
-	Team            string      `json:"team,omitempty"`
+	Coverage        []criterionResult `json:"coverage,omitempty"`
+	AutoShip        *shipPolicy       `json:"autoShip,omitempty"`
+	Destination     *shipPolicy       `json:"destination,omitempty"`
+	DeliveryProblem string            `json:"deliveryProblem,omitempty"`
+	Team            string            `json:"team,omitempty"`
 	labParent       bool
 	DraftLab        bool                 `json:"draftLab,omitempty"`
 	LabPlan         *labPlan             `json:"labPlan,omitempty"`
@@ -371,6 +372,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("修复开始后不能替换授权方案。")
 				}
 				f.fixSpec = *f.Request
+				f.Coverage = nil
 				f.AutoShip, f.Destination, f.DeliveryProblem = nil, nil, ""
 				f.StageRuns = nil
 				f.LabProfile, f.RestoreCheck = nil, nil
@@ -570,6 +572,7 @@ func (f *fixRun) prompt(feedback string) string {
 	}
 	if f.Phase == "reviewing" {
 		if f.Plan != nil {
+			task += f.coveragePrompt()
 			task += "逐项核对基线和本轮证据。检查验收命令是否实际运行目标用例、覆盖关键场景并保留异常路径。禁止仅凭退出码或修复者自述通过。证据不足或无法确认时输出 MAESTRO_BLOCKED。\n"
 			if f.readOnly() {
 				task += "这是只读核查任务。核对原始证据和分析结果，禁止修改代码。\n"
@@ -774,6 +777,9 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 		}
 		f.begin(phase)
 		f.last().Stage = f.stageName
+		if phase == "implementing" || phase == "reviewing" {
+			f.Coverage = nil
+		}
 		if phase == "implementing" && f.Plan != nil {
 			f.LocalCheck, f.Analysis, f.LabCheck = nil, nil, nil
 			f.RestoreCheck = nil
@@ -978,6 +984,20 @@ func (sv *server) executeFix(f *fixRun) error {
 				return err
 			}
 			verdict, summary := fixVerdict(answer)
+			if phase == "reviewing" && f.Plan != nil {
+				coverageErr := f.recordCoverage(answer)
+				var lines []string
+				for line := range strings.SplitSeq(summary, "\n") {
+					if !strings.HasPrefix(strings.TrimSpace(line), "MAESTRO_COVERAGE ") {
+						lines = append(lines, line)
+					}
+				}
+				summary = strings.Join(lines, "\n")
+				if coverageErr != nil && verdict == "MAESTRO_PASS" {
+					f.end(summary)
+					return coverageErr
+				}
+			}
 			f.end(summary)
 			switch {
 			case verdict == "MAESTRO_BLOCKED":

@@ -9,6 +9,7 @@ import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
 import { FixBatches } from './FixBatches.tsx';
 import { Operations, Decision, Minutes } from './Operations.tsx';
+import { RegressionReport } from './RegressionReport.tsx';
 import { Joint } from './Joint.tsx';
 import { LabName } from './Labs.tsx';
 import { Verification, type Authorize } from './Verification.tsx';
@@ -134,6 +135,7 @@ function FixReport({ projectId,run, busy, visit, decide, authorize, settings, re
       <strong role="status" data-phase={run.evaluation || run.phase}>{run.evaluation ? evaluations[run.evaluation] : status(run)}</strong>
       <span>用时 {execution ? elapsed(execution.started,terminal(run) ? last.ended : undefined) : duration(run)}</span><span>返修 {run.reworks} / {run.limit}</span><span>人工介入 {run.interventions} 次</span>
     </div>
+    {!run.request&&!run.replay&&['passed','blocked','closed'].includes(run.phase)&&<RegressionReport run={run} projectId={projectId}/>}
     {run.request && <Verification key={run.id+':'+run.steps.length} run={run} projectId={projectId} busy={busy} authorize={authorize} settings={settings} redirect={redirect}/>}
     {run.phase === 'blocked' && <div className="fix-decision">
       <p>{last.detail}</p>

@@ -4077,6 +4077,7 @@ test('按问题规划验收，无项目命令时重启后授权，保留基准�
   await assert.rejects(h.w.fixDecision(h.id,id,pending.steps.length,'approve','',pending.plan),/变化/);
   const passed=await until(async()=>{const r=await get();return (r.phase==='passed'||r.phase==='blocked')&&r;});
   assert.equal(passed.phase,'passed',JSON.stringify(passed.steps));
+  assert.equal(passed.coverage?.[0].state,'passed');
   assert.equal(passed.baseline?.exitCode,1);
   assert.equal(passed.localCheck?.exitCode,0);
   assert.equal(passed.steps.at(-2)?.fingerprint,passed.localCheck?.fingerprint);
@@ -4577,4 +4578,16 @@ print(json.dumps(result))
   const body=JSON.parse(readFileSync(join(root,'created.json'),'utf8'));
   assert.deepEqual(body,{reviewer_ids:[7],assignee_ids:[8],milestone_id:11,labels:'fix',description:'Regression',title:'fix demo',source_branch:policy.branch,target_branch:'main',squash:true});
   assert.equal((await h.w.fixReport(h.id,id)).steps.at(-2)?.phase,'verifying');
+});
+
+test('独立审阅仅给出通过但缺少逐项证据时暂停',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,autoFix('模拟遗漏覆盖'));
+  const wait=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return (r.phase==='blocked'||r.phase==='passed')&&r;});
+  const plan=await wait();
+  await h.w.fixDecision(h.id,id,plan.steps.length,'approve','',plan.plan);
+  const r=await wait();
+  assert.equal(r.phase,'blocked');
+  assert.match(r.steps.at(-1)?.detail||'',/未获证实/);
+  assert.equal(r.coverage?.[0].state,'unverified');
 });

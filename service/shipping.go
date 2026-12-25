@@ -57,6 +57,8 @@ type checkStatus struct {
 	Optional bool   `json:"optional"`
 }
 type shipment struct {
+	LastChecked     int64             `json:"lastChecked,omitempty"`
+	OpenThreads     int               `json:"openThreads"`
 	MetadataKey     string            `json:"metadataKey,omitempty"`
 	MetadataApplied bool              `json:"metadataApplied,omitempty"`
 	Recheck         *verificationPlan `json:"recheck,omitempty"`
@@ -558,6 +560,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 		}
 		r.MR = gitLabVersion{URL: info.URL, Head: r.Commit}
 		r.MetadataApplied = true
+		r.LastChecked = 0
 		r.Checks = nil
 		r.JenkinsQueueID, r.JenkinsBuild = 0, 0
 		r.State = "poll"
@@ -639,6 +642,8 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, errors.New("MR 版本不一致。")
 		}
 		r.MR = result.MR
+		r.OpenThreads = len(result.Threads)
+		r.LastChecked = time.Now().UnixMilli()
 		r.Checks = result.Checks
 		if len(result.Warnings) > 0 {
 			return 0, errors.New(strings.Join(result.Warnings, " "))
