@@ -4416,3 +4416,33 @@ test('环境预约跨重启互斥，运行前核对版本，恢复失败必须�
   const removed=await h.w.manageLabs(h.id,{action:'delete',name,revision});
   assert.equal(removed.profiles.length,0);
 });
+
+test('实机动态规划未配置命令时按版本逐步执行，证据不符时也要恢复',async t=>{
+  const {h,action}=await fixProject(t,'true');
+  h.w.deleteAction(h.id,action.id);
+  const name='demo-test';
+  const labs=await h.w.manageLabs(h.id,{action:'save',name,description:'模拟环境',nodes:'n1',restore:'',revision:''});
+  const path=join(h.project.cwd,'..','version');
+  for (const wrong of [true,false]){
+    const id=randomUUID();
+    const input=autoFix(wrong?'错误版本演练':'正常版本演练');
+    await h.w.fixStart(h.id,id,{...input,planning:{kind:'auto',environment:name}});
+    const next=()=>until(async()=>{const row=await h.w.fixReport(h.id,id);return (row.phase==='passed'||row.phase==='blocked')&&row;});
+    const p=await next();
+    await h.w.fixDecision(h.id,id,p.steps.length,'approve','',p.plan);
+    const r=await next();
+    assert.ok(r.labPlan,JSON.stringify(r.steps));
+    assert.equal(r.labPlan.candidate,r.localCheck?.fingerprint);
+    if(wrong)assert.ok(!existsSync(path));
+    const permit={planId:r.labPlan.id,revision:labs.profiles[0].revision,restore:r.labPlan.restore};
+    await assert.rejects(h.w.fixDecision(h.id,id,r.steps.length,'executeLab',name,undefined,'','',{...permit,planId:'other'}),/不一致/);
+    await h.w.fixDecision(h.id,id,r.steps.length,'executeLab',name,undefined,'','',permit);
+    const final=await next();
+    assert.equal(final.phase,wrong?'blocked':'passed',JSON.stringify(final.steps));
+    assert.equal(readFileSync(path,'utf8'),'restored\n');
+    assert.deepEqual(final.labResults?.map(s=>s.kind),['deploy','verify','restore']);
+    assert.equal(final.steps.some(s=>s.phase==='reviewing'),!wrong);
+    if(wrong)assert.match(final.steps.at(-1)?.detail||'',/部署版本/);
+    await assert.rejects(h.w.fixDecision(h.id,id,r.steps.length,'executeLab',name,undefined,'','',permit));
+  }
+});

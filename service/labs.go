@@ -61,6 +61,7 @@ type labOperation struct {
 	Note  string  `json:"note"`
 }
 type labPermit struct {
+	PlanID   string `json:"planId,omitempty"`
 	Revision string `json:"revision"`
 	Restore  string `json:"restore"`
 }
@@ -231,14 +232,22 @@ func (sv *server) acquireLab(f *fixRun) error {
 		if err != nil {
 			return err
 		}
-		if lab.Revision != f.LabPermit.Revision || lab.Restore != f.LabPermit.Restore {
+		if lab.Revision != f.LabPermit.Revision || lab.Restore != f.LabPermit.Restore && (lab.Restore != "" || f.LabPermit.PlanID == "" || f.LabPlan == nil || f.LabPermit.Restore != f.LabPlan.Restore) {
 			return errors.New("环境或恢复命令已变化，请重新授权。")
 		}
 		now := time.Now().UnixMilli()
 		window := int64(30 * time.Minute / time.Millisecond)
-		if lab.Restore != "" {
-			window *= 2
+		count := 1
+		if f.LabPermit.PlanID != "" {
+			count = len(f.LabPlan.Steps)
 		}
+		if f.LabPermit.Restore != "" {
+			count++
+		}
+		if f.LabPermit.PlanID != "" && f.LabPlan.CompareParent {
+			count *= 2
+		}
+		window *= int64(count)
 		var busy bool
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM lab_slots WHERE name=? AND ends>? AND starts<? AND
  (cwd!=? OR (task!='' AND task!=?) OR starts>? OR ends<?))`, name, now, now+window, f.Project.Cwd, f.ID, now, now+window).Scan(&busy); err != nil {

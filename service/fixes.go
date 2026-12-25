@@ -69,6 +69,11 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	labParent    bool
+	DraftLab     bool                 `json:"draftLab,omitempty"`
+	LabPlan      *labPlan             `json:"labPlan,omitempty"`
+	LabResults   []labResult          `json:"labResults,omitempty"`
+	LabAnalysis  *checkComparison     `json:"labAnalysis,omitempty"`
 	LabPermit    labPermit            `json:"permit,omitzero"`
 	LabProfile   *labProfile          `json:"labProfile,omitempty"`
 	RestoreCheck *checkEvidence       `json:"restoreCheck,omitempty"`
@@ -319,7 +324,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 		switch p.Key {
 		case "close":
 			f.conclude("closed", "已结束任务，保留工作树和会话。")
-		case "resume", "approve", "lab", "replan":
+		case "resume", "approve", "lab", "replan", "planLab", "executeLab":
 			if f.Tree == nil || (p.Key == "resume" || p.Key == "replan") && !validFixText(p.Answer, 2000) {
 				return errors.New("请检查工作树和继续执行的说明")
 			}
@@ -364,6 +369,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				f.fixSpec = *f.Request
 				f.StageRuns = nil
 				f.LabProfile, f.RestoreCheck = nil, nil
+				f.LabPlan, f.LabResults, f.LabAnalysis, f.DraftLab = nil, nil, nil, false
 				f.LabPermit = labPermit{}
 				f.ParentCheck, f.MRComparison, f.Analysis = nil, nil, nil
 				f.Planning.AutoRun = false
@@ -375,12 +381,30 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				if err := f.approvePlan(p.Plan); err != nil {
 					return err
 				}
+			case "planLab":
+				if !f.AwaitingLab || f.LocalCheck == nil || !validEnvironment(p.Answer) {
+					return errors.New("请核对版本和登记的环境。")
+				}
+				f.Planning.Environment = p.Answer
+				f.DraftLab = true
+				f.LabCommand = ""
+				f.LabPermit = labPermit{}
+			case "executeLab":
+				plan := f.LabPlan
+				if !f.AwaitingLab || plan == nil || f.LocalCheck == nil || plan.Candidate != f.LocalCheck.Fingerprint || plan.Target != p.Answer || plan.ID != p.Permit.PlanID || plan.Restore != p.Permit.Restore || plan.Revision != p.Permit.Revision {
+					return errors.New("实机方案、版本或环境不一致，请重新核对。")
+				}
+				f.LabPermit = p.Permit
+				f.LabResults, f.LabCheck, f.RestoreCheck, f.LabAnalysis = nil, nil, nil, nil
+				f.LabCommand = plan.Steps[0].Command
+				f.AwaitingLab = false
 			case "lab":
-				if !f.AwaitingLab || f.LocalCheck == nil || !validFixText(p.Message.Text, 16000) || emptyCheck(p.Message.Text) || !validEnvironment(p.Answer) {
+				if p.Permit.PlanID != "" || !f.AwaitingLab || f.LocalCheck == nil || !validFixText(p.Message.Text, 16000) || emptyCheck(p.Message.Text) || !validEnvironment(p.Answer) {
 					return errors.New("请核对环境、命令和本轮本地验收记录。")
 				}
 				f.LabPermit = p.Permit
 				f.LabCheck, f.RestoreCheck = nil, nil
+				f.LabResults, f.LabAnalysis, f.LabPlan = nil, nil, nil
 				f.LabCommand = p.Message.Text
 				f.Planning.Environment = p.Answer
 				f.AwaitingLab = false
@@ -506,6 +530,9 @@ func (f *fixRun) decisions() []string {
 }
 
 func (f *fixRun) prompt(feedback string) string {
+	if f.Phase == "labPlanning" {
+		return f.labPrompt()
+	}
 	if f.Phase == "planning" {
 		return f.planningPrompt()
 	}
@@ -646,7 +673,11 @@ func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspec
 		if f.LabProfile != nil {
 			tree.Nodes = f.LabProfile.Nodes
 		}
-		if f.readOnly() {
+		if f.labParent {
+			request.Key = "baseline"
+			tree.ExpectedFingerprint = ""
+			tree.Parent = true
+		} else if f.readOnly() {
 			request.Key = "baseline"
 		} else {
 			request.Key = "checking"
@@ -697,7 +728,7 @@ func (f *fixRun) createSessions(tx *sql.Tx) error {
 
 func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan struct{}, error) {
 	var agyID string
-	if (phase == "implementing" || phase == "planning") && f.Agent == "agy" {
+	if (phase == "implementing" || phase == "planning" || phase == "labPlanning") && f.Agent == "agy" {
 		agyID = f.Main
 	} else if phase == "reviewing" && f.Agent == "codex" {
 		agyID = f.Reviewer
@@ -735,12 +766,13 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 		if phase == "implementing" && f.Plan != nil {
 			f.LocalCheck, f.Analysis, f.LabCheck = nil, nil, nil
 			f.RestoreCheck = nil
+			f.LabPlan, f.LabResults, f.LabAnalysis = nil, nil, nil
 			for i := range f.StageRuns {
 				f.StageRuns[i].Analysis = nil
 				f.StageRuns[i].Candidate = nil
 			}
 		}
-		if phase == "implementing" || phase == "reviewing" || phase == "planning" {
+		if phase == "implementing" || phase == "reviewing" || phase == "planning" || phase == "labPlanning" {
 			id := f.Main
 			if phase == "reviewing" {
 				id = f.Reviewer
@@ -1036,7 +1068,7 @@ func (sv *server) executeFix(f *fixRun) error {
 			}
 			if passed {
 				if f.needsLab() {
-					return f.requestLab()
+					return sv.requestLab(f)
 				}
 				fingerprint = check.Fingerprint
 				if f.Plan == nil {

@@ -346,7 +346,7 @@ func (f *fixRun) evidence() string {
 			lines = append(lines, fmt.Sprintf("%s命令 %s\n退出码 %d\n%s", item.label, c.Command, c.ExitCode, c.Output))
 		}
 	}
-	return strings.Join(append(lines, f.stageEvidence()), "\n")
+	return strings.Join(append(lines, f.stageEvidence(), f.labEvidence()), "\n")
 }
 
 func (sv *server) runLab(f *fixRun) (result error) {
@@ -355,6 +355,10 @@ func (sv *server) runLab(f *fixRun) (result error) {
 	}
 	if err := sv.acquireLab(f); err != nil {
 		return err
+	}
+	if f.LabPermit.PlanID != "" {
+		f.LabCommand = ""
+		return sv.runLabPlan(f)
 	}
 	defer func() {
 		manual := false
@@ -438,8 +442,11 @@ func (f *fixRun) planContext() string {
 	return s
 }
 
-func (f *fixRun) requestLab() error {
+func (sv *server) requestLab(f *fixRun) error {
 	f.AwaitingLab = true
+	if f.LabProfile != nil && f.LabProfile.Revision != "" {
+		return sv.draftLab(f)
+	}
 	return errors.New("本地检查已完成。请核对版本和实机操作，单独授权本轮环境验证。")
 }
 
@@ -452,6 +459,9 @@ func (sv *server) preparePlannedRun(f *fixRun) (string, string, error) {
 		if err := sv.planTask(f); err != nil {
 			return "", "", err
 		}
+	}
+	if f.DraftLab {
+		return "", "", sv.draftLab(f)
 	}
 	if f.LabCommand != "" {
 		if err := sv.runLab(f); err != nil {
@@ -480,7 +490,7 @@ func (sv *server) preparePlannedRun(f *fixRun) (string, string, error) {
 			return "", "", errors.New("核查命令失败，请查看基准结果。")
 		}
 		if f.needsLab() {
-			return "", "", f.requestLab()
+			return "", "", sv.requestLab(f)
 		}
 		return "reviewing", f.evidence(), nil
 	}

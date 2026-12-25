@@ -85,6 +85,13 @@ function finish(stopped = false) {
       external:text.includes('集群回归')?'核对三节点切主和恢复耗时':'',
     });
   }
+  if (text.startsWith('只读规划实机回归')) {
+    const wrong=text.includes('错误版本演练');
+    body=JSON.stringify({steps:[
+      {name:'部署候选',kind:'deploy',impact:'替换模拟版本',command:'printf %s "$MAESTRO_CANDIDATE" > "$HOME/version"; echo deployed',proof:'deployed'},
+      {name:'检查版本',kind:'verify',impact:'读取模拟记录',command:wrong?'echo MAESTRO_OBSERVED_VERSION stale':'echo MAESTRO_OBSERVED_VERSION "$(cat "$HOME/version")"',proof:'MAESTRO_OBSERVED_VERSION'}
+    ],restore:'echo restored > "$HOME/version"'});
+  }
   if (text.startsWith('调查并修复缺陷')) {
     const content = text.includes('远端返修样例') ? 'ci-fixed' : text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
     if (text.includes('集成样例首行') || text.includes('集成样例末行')) {

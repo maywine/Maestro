@@ -314,7 +314,7 @@ func (j *journal) batchReport(cwd, id string) (fixBatchReport, error) {
 				item.fixChanges = f.fixChanges
 			case "blocked", "closed":
 				item.Reason = f.last().Detail
-			case "implementing", "reviewing", "planning":
+			case "implementing", "reviewing", "planning", "labPlanning":
 				sessionID := f.Main
 				if f.Phase == "reviewing" {
 					sessionID = f.Reviewer

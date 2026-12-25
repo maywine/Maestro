@@ -6,7 +6,7 @@ import { CapabilityList } from './Capabilities.tsx';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-export type Authorize = (key:'approve'|'lab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit)=>void;
+export type Authorize = (key:'approve'|'lab'|'planLab'|'executeLab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit)=>void;
 const kinds = {fix:'修复缺陷',diagnose:'定位问题',regression:'回归验证',review:'独立审阅'};
 
 export function Comparison({label,diff}:{label:string;diff?:CheckComparison}){
@@ -34,11 +34,14 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
 }){
   const [actions,setActions]=useState<ProjectAction[]>();
   const [id,setId]=useState('');
+  const [manual,useManual]=useState(false);
   const [env,setEnv]=useState(run.planning?.environment||'');
   const labs=useLabs(projectId);
   const profile=labs.data?.profiles.find(p=>p.name.toLowerCase()===env.trim().toLowerCase());
   const usage=labs.data?.usage.find(p=>p.name.toLowerCase()===env.trim().toLowerCase());
   const available=labs.data&&!labs.busy&&!labs.error&&(!usage||usage.state==='ready');
+  const plan=run.labPlan?.revision===profile?.revision&&run.labPlan?.target===profile?.name?run.labPlan:undefined;
+  const dynamic=plan&&!manual;
   const [error,setError]=useState('');
   const action=actions?.find(item=>item.id===id);
   useEffect(()=>{
@@ -48,6 +51,10 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
   },[projectId]);
   return <form className="verify-lab" onSubmit={event=>{
     event.preventDefault();
+    if(dynamic&&available&&!busy){
+      authorize('executeLab',undefined,plan.target,undefined,{revision:plan.revision,restore:plan.restore,planId:plan.id});
+      return;
+    }
     if(available&&action&&!busy)authorize('lab',undefined,env.trim(),action,profile&&{revision:profile.revision,restore:profile.restore});
   }}>
     <h4>核对本轮实机操作</h4>
@@ -61,6 +68,26 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
     {usage&&usage.state!=='ready'&&<p role="status">{usage.state==='running'?'环境正在使用':'环境需要恢复'} · {usage.detail||usage.owner}</p>}
     <button type="button" className="btn small" disabled={busy||labs.busy} onClick={labs.refresh}>刷新环境状态</button>
     <small>命令可读取 $MAESTRO_ENVIRONMENT。同一开发机账号下的同名环境同时只允许一项验证。请勿填写凭据。</small>
+    {profile&&<div className="tool-buttons">
+      <button type="button" disabled={busy||labs.busy} className="btn" onClick={()=>authorize('planLab',undefined,profile.name)}>{plan?'重新规划实机步骤':'让 Agent 规划实机步骤'}</button>
+      {plan&&<button type="button" className="btn small" onClick={()=>useManual(!manual)}>{manual?'使用生成的步骤':'改用已保存的命令'}</button>}
+    </div>}
+    {dynamic?<div key={plan.id}>
+      <p>核对版本 <code>{plan.candidate}</code></p>
+      <p>每一步使用独立检出目录。验证脚本必须读取部署记录并输出实际版本。请勿直接回显预期版本。</p>
+      {plan.compareParent&&<p className="ci-warning">将在第一父提交和当前版本上分别执行整套步骤，每轮结束后恢复环境。</p>}
+      {plan.metrics&&<pre>{plan.metrics}</pre>}
+      {plan.steps.map((s,i)=><fieldset key={i} className="verify-options">
+        <legend>{i+1} · {s.name} · {({inspect:'检查',deploy:'部署',restart:'重启',inject:'故障注入',verify:'验证'})[s.kind]}</legend>
+        <p>{s.impact}</p>
+        <pre>{s.command}</pre>
+        <p>输出必须包含　{s.proof}</p>
+        <label className="lesson-option"><input required type="checkbox"/>已核对并授权此步骤</label>
+      </fieldset>)}
+      {plan.restore&&<><pre>{plan.restore}</pre>
+        <label className="lesson-option"><input required type="checkbox"/>确认即使中途失败也执行此恢复命令</label></>}
+      <button className="btn primary" type="submit" disabled={busy||!available}>执行本轮授权的回归</button>
+    </div>:<>
     <label>已保存的项目命令<select required onChange={e=>setId(e.target.value)} value={id}>
       <option value="">选择实机回归命令</option>
       {actions?.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
@@ -73,7 +100,7 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
     <div className="tool-buttons">
       <button type="submit" className="btn primary" disabled={busy||!action||!available}>授权执行一次</button>
       <button type="button" className="btn" disabled={busy} onClick={settings}>管理命令与环境</button>
-    </div>
+    </div></>}
   </form>;
 }
 
@@ -192,6 +219,12 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       </section>;
     })}
     <Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>
+    {run.labResults?.map((r,i)=><div key={i}>
+      <Evidence label={(r.parent?'父提交':'当前版本')+' · '+r.name} check={r.check}/>
+      {r.error&&<ErrorLine>{r.error}</ErrorLine>}
+      {!r.ended&&<p>{r.name} · 执行状态待核对</p>}
+    </div>)}
+    <Comparison label="实机性能对照" diff={run.labAnalysis}/>
     <Evidence label="环境恢复" check={run.restoreCheck}/>
     {run.awaitingLab&&run.phase==='blocked'&&<LabAuthorization {...{projectId,run,busy,authorize,settings}}/>}
     {run.approved&&['passed','blocked','closed'].includes(run.phase)&&<details><summary>回归报告</summary>

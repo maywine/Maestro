@@ -133,7 +133,14 @@ export interface LabUsage {
   updated:number;
 }
 export interface LabCatalog {profiles:LabProfile[];slots:LabSlot[];usage:LabUsage[]}
-export type LabPermit=Pick<LabProfile,'revision'|'restore'>;
+export type LabPermit=Pick<LabProfile,'revision'|'restore'>&{planId?:string};
+export interface LabPlan {
+  id:string; target:string; revision:string; candidate:string; restore:string; compareParent?:boolean; metrics?:string;
+  steps:{name:string;kind:'inspect'|'deploy'|'restart'|'inject'|'verify';command:string;impact:string;proof:string}[];
+}
+export interface LabResult {
+  name:string;kind:string;parent:boolean;check?:CheckEvidence;error?:string;started:number;ended:number;
+}
 export type LabOperation = {action:'list'} | {action:'save'}&LabProfile |
   {action:'recover';name:string;owner:string;note:string} |
   {name:string;revision:string}&({action:'delete'} | {action:'reserve';slot:Pick<LabSlot,'starts'|'ends'|'task'>} | {action:'cancel';slot:{id:string}});
@@ -231,7 +238,7 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
   capabilities?:ProjectCapabilities;
   request?: FixInput;
@@ -246,6 +253,9 @@ export interface FixRun extends FixInput {
   localCheck?: CheckEvidence;
   labCheck?: CheckEvidence;
   labProfile?:LabProfile;
+  labPlan?:LabPlan;
+  labResults?:LabResult[];
+  labAnalysis?:CheckComparison;
   restoreCheck?:CheckEvidence;
   historyHints?: string[];
   paths?: string[];
