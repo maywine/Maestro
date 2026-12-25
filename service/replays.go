@@ -267,60 +267,64 @@ func (j *journal) replayResults(cwd, id string) ([]replayResult, error) {
 }
 
 func (sv *server) startReplay(p params) (string, error) {
-	if !p.Confirmed || !fixIDPattern.MatchString(p.ID) || !p.ReplayPlan.valid() {
-		return "", errors.New("请选择 1 至 50 个案例和一至两组不同的运行配置，并确认授权。")
-	}
-	plan, err := json.Marshal(p.ReplayPlan)
-	if err != nil {
-		return "", err
-	}
-	err = sv.j.transact(func(tx *sql.Tx) error {
-		var same bool
-		err := tx.QueryRow("SELECT cwd=? AND plan=? FROM replay_batches WHERE id=?", p.Project.Cwd, plan, p.ID).Scan(&same)
-		if err == nil {
-			if same {
-				return nil
-			}
-			return errors.New("批次编号已用于其他回放。")
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if _, err = tx.Exec("INSERT INTO replay_batches(id,cwd,started,plan) VALUES(?,?,?,?)", p.ID, p.Project.Cwd, time.Now().UnixMilli(), plan); err != nil {
-			return err
-		}
-		for _, id := range p.ReplayPlan.Cases {
-			var data []byte
-			var c replayCase
-			if err = tx.QueryRow("SELECT data FROM replay_cases WHERE id=? AND cwd=? AND archived=0", id, p.Project.Cwd).Scan(&data); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return errors.New("案例已归档或不属于当前项目。")
-				}
-				return err
-			}
-			if err = json.Unmarshal(data, &c); err != nil {
-				return err
-			}
-			if !validFixText(c.Acceptance, maxFixAcceptance) {
-				return fmt.Errorf("案例「%s」的验收条件必须为 1 至 %d 个字符。请拆分案例后再回放。", c.Issue, maxFixAcceptance)
-			}
-			for slot, v := range p.ReplayPlan.Variants {
-				f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: c.trial(p.ID, slot, v, p.ReplayPlan.Limit)}
-				f.begin("queued")
-				if err = f.insert(tx); err != nil {
-					return err
-				}
-				if _, err = tx.Exec("INSERT INTO replay_members(run,batch) VALUES(?,?)", f.ID, p.ID); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+	err := sv.j.transact(func(tx *sql.Tx) error {
+		return insertReplay(tx, p)
 	})
 	if err == nil {
 		go sv.dispatchReplay(p.ID)
 	}
 	return p.ID, err
+}
+
+func insertReplay(tx *sql.Tx, p params) error {
+	if !p.Confirmed || !fixIDPattern.MatchString(p.ID) || !p.ReplayPlan.valid() {
+		return errors.New("请选择 1 至 50 个案例和一至两组不同的运行配置，并确认授权。")
+	}
+	plan, err := json.Marshal(p.ReplayPlan)
+	if err != nil {
+		return err
+	}
+	var same bool
+	err = tx.QueryRow("SELECT cwd=? AND plan=? FROM replay_batches WHERE id=?", p.Project.Cwd, plan, p.ID).Scan(&same)
+	if err == nil {
+		if same {
+			return nil
+		}
+		return errors.New("批次编号已用于其他回放。")
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO replay_batches(id,cwd,started,plan) VALUES(?,?,?,?)", p.ID, p.Project.Cwd, time.Now().UnixMilli(), plan); err != nil {
+		return err
+	}
+	for _, id := range p.ReplayPlan.Cases {
+		var data []byte
+		var c replayCase
+		if err = tx.QueryRow("SELECT data FROM replay_cases WHERE id=? AND cwd=? AND archived=0", id, p.Project.Cwd).Scan(&data); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errors.New("案例已归档或不属于当前项目。")
+			}
+			return err
+		}
+		if err = json.Unmarshal(data, &c); err != nil {
+			return err
+		}
+		if !validFixText(c.Acceptance, maxFixAcceptance) {
+			return fmt.Errorf("案例「%s」的验收条件必须为 1 至 %d 个字符。请拆分案例后再回放。", c.Issue, maxFixAcceptance)
+		}
+		for slot, v := range p.ReplayPlan.Variants {
+			f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: c.trial(p.ID, slot, v, p.ReplayPlan.Limit)}
+			f.begin("queued")
+			if err = f.insert(tx); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("INSERT INTO replay_members(run,batch) VALUES(?,?)", f.ID, p.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func replayBusy(tx *sql.Tx, batch string) (bool, error) {

@@ -65,6 +65,7 @@ type job struct {
 	Snapshots       []integrationSource `json:"snapshots,omitempty"`
 	CauseSources    []string            `json:"-"`
 	MeasureUsage    bool                `json:"measureUsage,omitempty"`
+	LiteralPrompt   bool                `json:"literalPrompt,omitempty"`
 	FromQueue       bool                `json:"-"`
 	GoalAction      goalAction          `json:"goalAction,omitempty"`
 	GoalNeedsResume bool                `json:"goalNeedsResume,omitempty"`

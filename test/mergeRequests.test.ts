@@ -200,9 +200,21 @@ esac
   remote('update-ref',ref,ancestor);
   await assert.rejects(push('none',true,ancestor),/提交基准/);
   assert.equal(head(),ancestor);
+  remote('update-ref','-d',ref);
+  remote('update-ref','refs/heads/main',ancestor);
+  await assert.rejects(inspectHost(project,'gitlab',{action:'releaseTarget',cwd,ship:{...origin,base}}),/基准.*目标分支/);
+  await assert.rejects(push('none',false),/基准.*目标分支/);
+  assert.equal(head(),'');
+  git('config','--add','push.pushOption','ci.skip');
+  git('config','--add','push.pushOption','merge_request.merge_when_pipeline_succeeds');
+  remote('config','receive.advertisePushOptions','true');
+  writeFileSync(join(bare,'hooks','pre-receive'),`#!/bin/sh
+test -z "$GIT_PUSH_OPTION_0" && test -z "$GIT_PUSH_OPTION_1"
+`,{mode:0o700});
   remote('update-ref',ref,base);
   assert.equal((await push('none')).url,mrUrl);
   assert.equal(head(),sha);
+  remote('update-ref','refs/heads/main',base);
   remote('update-ref','-d',ref);
   assert.equal((await push('none',false)).url,mrUrl);
   assert.equal(head(),sha);
@@ -362,7 +374,7 @@ test('Jenkins 主动触发后只接受本次队列的构建，仅监控时仍按
   let location='/ci/queue/item/77/';
   let executable=false;
   let cancelled=false;
-  const actions=[{lastBuiltRevision:{SHA1:defaultHead}}];
+  const actions:object[]=[{lastBuiltRevision:{SHA1:defaultHead}}];
   const old={number:20,queueId:70,building:false,result:'FAILURE',actions};
   const current={number:21,queueId:77,building:true,result:'SUCCESS',actions};
   const server=createServer((req,res)=>{
@@ -408,6 +420,15 @@ test('Jenkins 主动触发后只接受本次队列的构建，仅监控时仍按
   current.queueId=70;
   await assert.rejects(monitor(false,queueId,21),/队列/);
   current.queueId=77;
+  const requestOnly=[{parameters:[{name:'GIT_COMMIT',value:defaultHead}]}];
+  current.actions=requestOnly;
+  await assert.rejects(monitor(false,queueId,21),/提交/);
+  current.building=true;
+  assert.equal((await monitor(false,queueId,21)).state,'IN_PROGRESS');
+  current.building=false;
+  old.actions=requestOnly;
+  assert.equal((await monitor(false)).state,'QUEUED');
+  old.actions=actions;
   current.actions=[{lastBuiltRevision:{SHA1:defaultBase}}];
   await assert.rejects(monitor(false,queueId,21),/提交/);
   old.result='FAILURE';

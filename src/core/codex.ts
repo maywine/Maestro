@@ -72,6 +72,7 @@ export async function codexSkills(rpc: Rpc, cwd: string) {
 
 async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; compact?: boolean; text?: string; skills?: Skill[]}> {
   const { text } = ctx.message;
+  if (ctx.literalPrompt) return { text };
   const command = sessionCommand(text);
   if (command?.name === 'help')
     return { note: '/model  选择模型\n/goal [目标|pause|resume|clear]  查看或管理目标\n/fast [on|off|status]  切换或查看快速模式\n/compact  压缩当前上下文\n/clear  重置上下文，保留聊天记录\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };

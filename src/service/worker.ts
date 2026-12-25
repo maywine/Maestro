@@ -116,6 +116,7 @@ async function run(job: Job) {
   }
   const ctx: AgentContext = {
     measureUsage: job.measureUsage,
+    literalPrompt: job.literalPrompt,
     session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },

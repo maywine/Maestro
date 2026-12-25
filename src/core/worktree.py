@@ -195,7 +195,7 @@ def scratch_path(root, name):
 
 
 def apply_candidate(candidate, scratch):
-    patch = candidate_diff(candidate, "--binary", "--src-prefix=a/", "--dst-prefix=b/")
+    patch = candidate_diff(candidate, "--binary", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/")
     if patch:
         subprocess.run(["git", "-C", str(scratch), "apply", "-p1", "--whitespace=nowarn", "-"],
                        input=patch, stderr=subprocess.PIPE, stdout=subprocess.PIPE, check=True)
@@ -208,14 +208,24 @@ def apply_candidate(candidate, scratch):
         shutil.copy2(source, scratch_path(scratch, os.fsdecode(name)))
 
 
+@contextlib.contextmanager
+def temporary_checkout(cwd, path, head):
+    try:
+        git(cwd, "worktree", "add", "-q", "--detach", str(path), head)
+        yield
+    finally:
+        registered = git(cwd, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0")
+        if b"worktree " + os.fsencode(path) in registered:
+            git(cwd, "worktree", "remove", "--force", str(path))
+
+
 def replay_check(request, cwd, prefix, candidate=None):
     replay = request["tree"]["replay"]
     head = replay["fixed"] if request["key"] == "reference" else replay["before"]
     files = test_blobs(cwd, replay)
     with tempfile.TemporaryDirectory(prefix="maestro-replay-") as directory:
         scratch = Path(directory).resolve() / "checkout"
-        git(cwd, "worktree", "add", "-q", "--detach", str(scratch), head)
-        try:
+        with temporary_checkout(cwd, scratch, head):
             if candidate:
                 apply_candidate(candidate, scratch)
             target = scratch / prefix
@@ -234,8 +244,6 @@ def replay_check(request, cwd, prefix, candidate=None):
             finally:
                 os.close(lock)
             return dict(exitCode=code, output=output)
-        finally:
-            git(cwd, "worktree", "remove", "--force", str(scratch))
 
 
 def fix_inspection(request, cwd, root, branch):
@@ -567,8 +575,7 @@ def release_commit(request, cwd):
                 raise ValueError("发布分支已改变，请核对本地提交。")
             return dict(commit=existing, local=branch, tests=tests)
         stage = capture.parent / "checkout"
-        git(cwd, "worktree", "add", "-q", "--detach", str(stage), head)
-        try:
+        with temporary_checkout(cwd, stage, head):
             for name in paths:
                 source = capture / name
                 dest = scratch_path(stage, name)
@@ -588,8 +595,6 @@ def release_commit(request, cwd):
                 raise ValueError("提交内容或父提交发生变化，已停止发布。")
             git(cwd, "branch", "--no-track", branch, sha)
             return dict(commit=sha, local=branch, tests=tests)
-        finally:
-            git(cwd, "worktree", "remove", "--force", str(stage))
 
 
 def prevention_scan(request, cwd):

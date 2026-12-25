@@ -68,12 +68,13 @@ type fixStep struct {
 
 type fixRun struct {
 	fixChanges
-	Batch          string `json:"batch,omitempty"`
-	BaseBranch     string `json:"baseBranch,omitempty"`
-	Evaluation     string `json:"evaluation,omitempty"`
-	ReportedModel  string `json:"reportedModel,omitempty"`
-	ReportedEffort string `json:"reportedEffort,omitempty"`
-	Tokens         *int64 `json:"tokens,omitempty"`
+	InheritedDecisions []string `json:"inheritedDecisions,omitempty"`
+	Batch              string   `json:"batch,omitempty"`
+	BaseBranch         string   `json:"baseBranch,omitempty"`
+	Evaluation         string   `json:"evaluation,omitempty"`
+	ReportedModel      string   `json:"reportedModel,omitempty"`
+	ReportedEffort     string   `json:"reportedEffort,omitempty"`
+	Tokens             *int64   `json:"tokens,omitempty"`
 	fixSpec
 	ID            string         `json:"id"`
 	Project       project        `json:"project"`
@@ -427,14 +428,19 @@ func checkFixMutation(tx *sql.Tx, s session, method string) error {
 	}
 }
 
-func (f *fixRun) prompt(feedback string) string {
-	task := fmt.Sprintf("缺陷或 Jira 链接：%s\n验收条件：%s\n允许的修改范围：%s\n基准提交：%s\n", f.Issue, f.Acceptance, f.Scope, f.BaseHead)
-	var decisions []string
+func (f *fixRun) decisions() []string {
+	decisions := append([]string(nil), f.InheritedDecisions...)
 	for _, step := range f.Steps {
 		if step.Phase == "decision" && step.Ended != 0 && step.Detail != "" {
 			decisions = append(decisions, step.Detail)
 		}
 	}
+	return decisions
+}
+
+func (f *fixRun) prompt(feedback string) string {
+	task := fmt.Sprintf("缺陷或 Jira 链接：%s\n验收条件：%s\n允许的修改范围：%s\n基准提交：%s\n", f.Issue, f.Acceptance, f.Scope, f.BaseHead)
+	decisions := f.decisions()
 	if len(decisions) > 0 {
 		task += "用户决策按时间先后排列。同一问题以最新决策为准。不得扩大修改范围或操作权限。\n" + strings.Join(decisions, "\n") + "\n"
 	}
@@ -588,6 +594,19 @@ func (f *fixRun) createSessions(tx *sql.Tx) error {
 }
 
 func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan struct{}, error) {
+	var agyID string
+	if phase == "implementing" && f.Agent == "agy" {
+		agyID = f.Main
+	} else if phase == "reviewing" && f.Agent == "codex" {
+		agyID = f.Reviewer
+	}
+	if agyID != "" {
+		unlock, err := sv.lockAgyOpening(context.Background(), agyID)
+		if err != nil {
+			return job{}, nil, err
+		}
+		defer unlock()
+	}
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
 	previous := *f
@@ -624,6 +643,7 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			}
 			p := params{ID: id, Project: s.Project, Agent: s.Agent, Operation: rand.Text(), Message: message{Text: f.prompt(feedback)}}
 			next, err = startSessionMessage(tx, &s, p, nil)
+			next.LiteralPrompt = true
 			next.MeasureUsage = f.Replay.Batch != "" && s.FixMain
 			if err != nil {
 				return err
