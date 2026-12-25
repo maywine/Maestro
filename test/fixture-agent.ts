@@ -66,6 +66,29 @@ function finish(stopped = false) {
   let body = (resumed ? '续聊' : '首轮') + '完成';
   if (text === '延迟' || text === '离线审批') body = 'B';
   if (text === 'pwd') body = cwd;
+  if (text.startsWith('分析历史缺陷的重复根因')) {
+    const evidence = JSON.parse(text.split('待分析记录\n')[1]) as {id:string;issue:string}[];
+    const sources = evidence.map(item=>item.id);
+    if (evidence.some(item=>item.issue.includes('越界分组'))) sources.push('fix:unselected');
+    body = JSON.stringify([{sources, cause:'分页排序不稳定', prevention:'使用唯一排序键并检查跨页重复', keywords:'分页,排序'}]);
+  }
+  if (text.startsWith('调查并修复缺陷')) {
+    const content = text.includes('远端返修样例') ? 'ci-fixed' : text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
+    if (text.includes('集成样例首行') || text.includes('集成样例末行')) {
+      const first=text.includes('集成样例首行');
+      const base=readFileSync(join(cwd,'demo.txt'),'utf8');
+      writeFileSync(join(cwd,'demo.txt'),first ? base.replace('first-line','changed-first') : base.replace('last-line','changed-last'));
+      writeFileSync(join(cwd,first?'first.txt':'last.txt'),first?'one':'two');
+    } else writeFileSync(join(cwd, 'demo.txt'), content);
+    if (text.includes('添加测试样例')) writeFileSync(join(cwd,'regression.test.ts'),'assert.ok(result)');
+    body = text.includes('根因提取示例') ? '根因：缺少次键\n预防：增加稳定排序测试\n关键词：分页,排序\nMAESTRO_READY' : '已复现并修改 demo.txt\nMAESTRO_READY';
+  }
+  if (text.startsWith('独立审阅缺陷修复')) {
+    if (text.includes('审阅改动文件')) writeFileSync(join(cwd, 'demo.txt'), 'tampered');
+    body = text.includes('要求复审') && readFileSync(join(cwd, 'demo.txt'), 'utf8') !== 'reviewed'
+      ? '请修复遗漏的分支\nMAESTRO_REWORK' : '已核对复现和修复\nMAESTRO_PASS';
+    if (text.includes('缺少结论')) body = '暂未发现问题';
+  }
   if (text.startsWith('读取测试附件\n附件（开发机路径）\n')) {
     const attachment = text.split('\n')[2];
     if (attachment.startsWith(join(cwd, '.maestro-uploads') + '/')) body = '附件大小 ' + readFileSync(attachment).length;
@@ -83,13 +106,14 @@ function finish(stopped = false) {
         messageId: 'ai',
         content: { type: 'text', text: body },
       });
-    send({ id: promptId, result: { stopReason: stopped ? 'cancelled' : 'end_turn' } });
+    const reason = text.match(/模拟 agy 结束 (\w+)/)?.[1];
+    send({ id: promptId, result: { stopReason: stopped ? 'cancelled' : reason === 'missing' ? undefined : reason || 'end_turn' } });
   } else {
     if (!stopped) {
       codex('item/agentMessage/delta', { itemId: 'ai', delta: body });
       codex('item/completed', { item: { type: 'agentMessage', id: 'ai', text: body } });
     }
-    codex('turn/completed', { turn: { id: turn, status: t.status } });
+    codex('turn/completed', { turn: { id: turn, status: text.includes('模拟 Codex 异常结束') ? 'unknown' : t.status } });
   }
 }
 function onMarker(name: string, action: () => void) {
@@ -313,6 +337,12 @@ for await (const line of jsonLines(process.stdin)) {
       writeFileSync(join(cwd, '.opening-session'), nativeId);
       await new Promise(resolve => setTimeout(resolve, 250));
     }
+    if (method === 'session/new' && existsSync(join(cwd,'.maestro-fixture-hold-catalog'))) {
+      writeFileSync(join(cwd,'.maestro-fixture-catalog-open'), nativeId);
+      const deadline=Date.now()+8000;
+      while (existsSync(join(cwd,'.maestro-fixture-hold-catalog')) && Date.now()<deadline)
+        await new Promise(resolve => setTimeout(resolve,25));
+    }
     if (method === 'session/load')
       for (const t of history.turns)
         for (const item of t.items) {
@@ -455,6 +485,8 @@ for await (const line of jsonLines(process.stdin)) {
     }
     const parts: InputBlock[] = p.input || p.prompt;
     text = parts.find((v) => v.type === 'text')?.text || '';
+    if (text.includes('$demo') || text.startsWith('/demo '))
+      writeFileSync(join(cwd,'.maestro-fixture-input'),JSON.stringify(parts));
     if (text === '比较两张图片') {
       const formats = parts.filter(part => part.type === 'image')
         .map(part => agent === 'agy' ? part.mimeType : part.url?.slice(5).split(';')[0]);
@@ -502,6 +534,9 @@ for await (const line of jsonLines(process.stdin)) {
       update({ sessionUpdate: 'usage_update', used: 12345, size: 100000 });
       update({ sessionUpdate: 'usage_update', used: -1, size: 100000 });
       event('session/update', {sessionId: 'other', update: {sessionUpdate: 'usage_update', used: 99999, size: 100000}});
+    }
+    if (agent === 'codex' && text.includes('这是独立回放')) {
+      codex('thread/tokenUsage/updated', {tokenUsage:{last:{totalTokens:20},total:{totalTokens:240},modelContextWindow:2000}});
     }
     if (agent === 'codex' && text === '底栏') {
       codex('thread/settings/updated', { threadSettings: { model: 'fixture-model', effort: 'high', cwd } });

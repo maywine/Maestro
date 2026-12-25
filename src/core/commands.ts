@@ -7,6 +7,15 @@ export function sessionCommand(text: string) {
   return match && { name: match[1], args: match[2] || '' };
 }
 
+export function skillCommand(command: ReturnType<typeof sessionCommand>) {
+  if (command?.name === 'skill' || command?.name === 'skills') return splitInvocation(command.args);
+}
+
+export function canQueueMessage(text: string) {
+  const command = sessionCommand(text.trim());
+  return !command || !!skillCommand(command)?.name;
+}
+
 export function isModeCommand(agent: Agent, text: string) {
   const command = sessionCommand(text.trim());
   return command?.name === 'goal' || (agent === 'codex' && command?.name === 'fast');

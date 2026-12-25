@@ -245,7 +245,32 @@ test ! -f "$HOME/fail"
   assert.equal((await get()).sessions[0].queued, 1);
   await delay(3200);
   assert.equal(existsSync(log), false);
-  db.exec('DELETE FROM queued_messages');
+  db.exec(`BEGIN;
+    CREATE TABLE fix_runs(id TEXT,phase TEXT);
+    CREATE TABLE fix_batches(id TEXT,paused INTEGER);
+    CREATE TABLE fix_batch_members(run TEXT,batch TEXT);
+    INSERT INTO fix_runs VALUES('run','queued');
+    INSERT INTO fix_batches VALUES('batch',0);
+    INSERT INTO fix_batch_members VALUES('run','batch');
+    DELETE FROM queued_messages;
+    COMMIT;`);
+  await delay(3200);
+  assert.equal(existsSync(log), false);
+  db.exec(`BEGIN;
+    CREATE TABLE fix_integrations(state TEXT);
+    INSERT INTO fix_integrations VALUES('running');
+    UPDATE fix_batches SET paused=1;
+    COMMIT;`);
+  await delay(3200);
+  assert.equal(existsSync(log), false);
+  db.exec(`BEGIN;
+    CREATE TABLE fix_deliveries(state TEXT);
+    INSERT INTO fix_deliveries VALUES('creating');
+    UPDATE fix_integrations SET state='passed';
+    COMMIT;`);
+  await delay(3200);
+  assert.equal(existsSync(log), false);
+  db.exec("UPDATE fix_deliveries SET state='ready'");
   await wait('done');
   assert.equal(
     readFileSync(log, 'utf8')

@@ -1,6 +1,10 @@
+import type { Shipment, Efficiency, Evaluation } from './automation.ts';
+import type { FixBatch, FixBatchBase, FixBatchReport } from './fixBatches.ts';
+import type { CauseHistory } from './causes.ts';
 import type {
   Agent,
   AgentProject,
+  GitLabVersion, ReplayBatch, ReplayCase, ReplayResult, ReplaySource,
   DirectorySession,
   DeletedSession,
   AgentStatus,
@@ -16,7 +20,7 @@ import type {
   Probe,
   Question,
   QuestionHistory,
-  SyncPage, Routine, RoutineRun, TreeInspection,
+  SyncPage, FixRun, FixSummary, Routine, RoutineRun, TreeInspection,
 } from './types.ts';
 import type { Rpc, NotificationHandler, RequestHandler } from './rpc.ts';
 
@@ -29,12 +33,16 @@ export interface GoalCheckpoint {
 }
 
 export interface Job {
+  snapshots?: {id:string;scope:string;fingerprint:string}[];
   goalAction?: 'status' | 'pause' | 'resume' | 'clear' | 'edit' | 'start';
   goalNeedsResume?: boolean;
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
-  tree?: { base: string; head?: string; baseHead?: string };
-  mode: 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  tree?: { replay?: ReplaySource; gitlab?: GitLabVersion; base: string; head?: string; baseHead?: string; expectedFingerprint?: string };
+  measureUsage?: boolean;
+  literalPrompt?: boolean;
+  ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
+  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -51,6 +59,8 @@ export interface Job {
 }
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
 export interface AgentContext {
+  measureUsage?: boolean;
+  literalPrompt?: boolean;
   project: AgentProject;
   session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
@@ -135,6 +145,7 @@ interface RateWindow {
   resetsAt?: number;
 }
 export interface TokenUsage {
+  total?: {totalTokens: number};
   last?: { totalTokens: number };
   modelContextWindow?: number;
 }
@@ -244,10 +255,48 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
-  sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[] };
+  shipList: Shipment[];
+  shipPreview: Shipment;
+  shipStart: string;
+  shipControl: boolean;
+  efficiency: Efficiency[];
+  effortSave: boolean;
+  preventionScan: {keyword:string;path:string}[];
+  evaluationList: Evaluation;
+  evaluationSave: boolean;
+  fixStartAdvanced: string;
+  replayCompare: string;
+  sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };
   deleteSession: boolean;
   treeClean: TreeInspection;
   treeInspect: TreeInspection;
+  replayCommits: {hash:string; subject:string}[];
+  replayResolve: {fixed: string; before: string; subject: string};
+  replaySave: string;
+  replayArchive: boolean;
+  replayCatalog: {cases: ReplayCase[]; batches: ReplayBatch[]};
+  replayStart: string;
+  replayResults: ReplayResult[];
+  replayCancel: boolean;
+  fixBatchBase: FixBatchBase;
+  fixBatches: FixBatch[];
+  fixBatchStart: string;
+  fixBatchAutoStart: string;
+  fixBatchDeliveryStart: string;
+  fixBatchDeliver: string;
+  fixDeliveryVerify: boolean;
+  fixBatchCheck: string;
+  fixBatchSkipCheck: boolean;
+  fixBatchReport: FixBatchReport;
+  fixBatchChange: boolean;
+  causeHistory: CauseHistory;
+  causeAnalyze: string;
+  fixStartWithGuidance: string;
+  fixStart: string;
+  fixStartFromMR: string;
+  fixList: FixSummary[];
+  fixReport: FixRun;
+  fixDecision: string;
   routineList: Routine[];
   routineSave: boolean;
   routineDelete: boolean;

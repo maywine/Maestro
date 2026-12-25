@@ -6,6 +6,7 @@ type HostConnection = { identity: string; rpc: Connection };
 type Publication = { localId: string; entry: DirectorySession };
 
 export class SessionDirectory {
+  readonly blockedFixes = new Map<string, {id:string;cwd:string;issue:string;service:string}[]>();
   private readonly reads = new Map<string, Promise<void>>();
   private readonly next = new Map<string, number>();
   private readonly cursors = new Map<string, { identity: string; revision: number }>();
@@ -38,6 +39,13 @@ export class SessionDirectory {
       }).finally(() => this.reads.delete(target));
       this.reads.set(target, work);
     }
+  }
+
+  async refreshNow(target: string) {
+    await this.reads.get(target);
+    this.invalidate(target);
+    this.refresh();
+    await this.reads.get(target);
   }
 
   async flushWrites() {
@@ -103,6 +111,11 @@ export class SessionDirectory {
       throw error;
     });
     if (!response || this.closed) return;
+    const blocked=(response.blockedFixes??[]).map(f=>({...f,service:identity}));
+    if(JSON.stringify(blocked)!==JSON.stringify(this.blockedFixes.get(target)??[])){
+      this.blockedFixes.set(target,blocked);
+      this.changed();
+    }
     if (response.deleted?.length) {
       const removed = this.store.applyDeletedSessions(target, identity, response.deleted);
       if (removed.length) this.changed(removed);

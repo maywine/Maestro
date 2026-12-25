@@ -2,6 +2,7 @@ import type { Agent, DeletedSession, TurnState, Entry, Message, ModelPreference,
 import { messageRange, type MessageWindow, type PageAction } from './messagePage.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey, start as replyStart } from './questions.ts';
+import { lessonSchema } from './lessonStore.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { agentName, projectInput } from './input.ts';
@@ -30,6 +31,7 @@ export class Store {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
         codexBin TEXT NOT NULL, agyBin TEXT NOT NULL
       );
+      ${lessonSchema}
       CREATE TABLE IF NOT EXISTS project_order (
         projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL
       );
@@ -461,7 +463,7 @@ export class Store {
       this.db.prepare('UPDATE sessions SET updatedAt=? WHERE id=?').run(entry.time, id);
       cursor = seq;
     }
-    const meta = JSON.stringify({ contextStart: s.contextStart, state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
+    const meta = JSON.stringify({ fixId: s.fixId, fixMain: s.fixMain, fixPhase: s.fixPhase, contextStart: s.contextStart, state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, serviceTier: s.serviceTier, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
     if (s.model && s.turn) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;

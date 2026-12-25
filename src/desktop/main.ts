@@ -29,19 +29,20 @@ function refreshNotifications() {
   const sessions = new Map(index.sessions.map(session => [session.id,session]));
   const pending = new Set<string>();
   for (const item of index.inbox) {
-    if (!item.anchor.startsWith('request-') && !item.anchor.startsWith('question-')) continue;
+    if (!item.anchor.startsWith('request-') && !item.anchor.startsWith('question-') && !item.anchor.startsWith('fix-')) continue;
     const session = sessions.get(item.sessionId);
-    if (!session) continue;
-    const key = JSON.stringify([session.id, item.anchor.startsWith('request-') ? session.turn : '', item.anchor]);
+    const projectId=session?.projectId??item.projectId;
+    if (!projectId) continue;
+    const key = JSON.stringify([session?.id??projectId, item.anchor.startsWith('request-') ? session?.turn : '', item.anchor]);
     pending.add(key);
-    if (attention.has(key) || session.offline) continue;
+    if (attention.has(key) || session?.offline) continue;
     attention.set(key,null);
     if (win?.isFocused()) continue;
-    const project = index.projects.find(p => p.id === session.projectId);
-    const note = new Notification({title: (project?.name || 'Maestro') + ' · ' + session.title, body: item.title});
+    const project = index.projects.find(p => p.id === projectId);
+    const note = new Notification({title: (project?.name || 'Maestro') + (session?' · '+session.title:''), body: item.title});
     attention.set(key,note);
     note.on('click', () => {
-      openRequest = {projectId:session.projectId,sessionId:session.id,anchor:item.anchor};
+      openRequest = {projectId,sessionId:item.sessionId,anchor:item.anchor};
       showWindow();
       win?.webContents.send('maestro:request-ready');
     });

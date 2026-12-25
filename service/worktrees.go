@@ -2,15 +2,22 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 )
 
 type treeRequest struct {
-	Base     string `json:"base"`
-	Head     string `json:"head,omitempty"`
-	BaseHead string `json:"baseHead,omitempty"`
+	ExpectedFingerprint string `json:"expectedFingerprint,omitempty"`
+
+	TestPath string        `json:"testPath,omitempty"`
+	Replay   replaySource  `json:"replay,omitzero"`
+	GitLab   gitLabVersion `json:"gitlab,omitzero"`
+	Scope    string        `json:"scope,omitempty"`
+	Base     string        `json:"base"`
+	Head     string        `json:"head,omitempty"`
+	BaseHead string        `json:"baseHead,omitempty"`
 }
 
 func (sv *server) treeRequest(ctx context.Context, method string, p params) (any, error) {
@@ -27,7 +34,9 @@ func (sv *server) treeRequest(ctx context.Context, method string, p params) (any
 	defer sv.mu.Unlock()
 	rows, err := sv.j.Query(`SELECT DISTINCT json_extract(CAST(meta AS TEXT),'$.project.cwd') FROM sessions s
    WHERE json_extract(CAST(meta AS TEXT),'$.state')!='idle' OR EXISTS(SELECT 1 FROM queued_messages q WHERE q.id=s.id)
-   UNION SELECT cwd FROM routines WHERE minutes>0`)
+   UNION SELECT cwd FROM routines WHERE minutes>0
+   UNION SELECT json_extract(CAST(data AS TEXT),'$.tree.cwd') FROM fix_runs
+   WHERE phase NOT IN ('passed','closed') AND json_extract(CAST(data AS TEXT),'$.tree.cwd') IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -52,8 +61,15 @@ func (sv *server) treeRequest(ctx context.Context, method string, p params) (any
 		return nil, err
 	}
 	if tree.Missing {
-		_, err = sv.j.Exec(`UPDATE session_directory SET tree=json_set(tree,'$.status','cleaned')
-			WHERE json_extract(tree,'$.id')=? AND json_extract(project,'$.cwd')=?`, p.ID, p.Project.Cwd)
+		err = sv.j.transact(func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE session_directory SET tree=json_set(tree,'$.status','cleaned')
+			WHERE json_extract(tree,'$.id')=? AND json_extract(project,'$.cwd')=?`, p.ID, p.Project.Cwd); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE fix_deliveries SET state='cleaned' WHERE tree_id=? AND check_id IN (
+    SELECT i.id FROM fix_integrations i JOIN fix_batches b ON b.id=i.batch WHERE b.cwd=?)`, p.ID, p.Project.Cwd)
+			return err
+		})
 	}
 	return result, err
 }

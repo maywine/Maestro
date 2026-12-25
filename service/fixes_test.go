@@ -1,0 +1,109 @@
+package main
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+)
+
+func TestFixPromptsKeepDecisionsAcrossRework(t *testing.T) {
+	f := &fixRun{}
+	f.begin("decision")
+	f.end("保留原始记录")
+	f.begin("checking")
+	f.end("旧验收输出")
+	f.begin("decision")
+	f.end("只显示当前版本")
+	for _, phase := range []string{"implementing", "reviewing", "implementing"} {
+		f.begin(phase)
+		prompt := f.prompt("本轮记录")
+		if !strings.Contains(prompt, "保留原始记录\n只显示当前版本") || strings.Count(prompt, "只显示当前版本") != 1 ||
+			strings.Contains(prompt, "旧验收输出") || !strings.Contains(prompt, "本轮记录") {
+			t.Fatalf("unexpected %s context %q", phase, prompt)
+		}
+		f.end("完成")
+	}
+}
+
+func TestFixVerdictRequiresSeparateFinalLine(t *testing.T) {
+	for _, text := range []string{
+		"", "MAESTRO_PASS", "说明 MAESTRO_PASS", "评审\nMAESTRO_PASS\nMAESTRO_REWORK", "评审\nMAESTRO_PASS\n补充",
+		"说明\nMAESTRO_READY\nMAESTRO_READY", "说明\r\n  MAESTRO_BLOCKED \r\nMAESTRO_PASS",
+		"变更\nMAESTRO_REWORK\nMAESTRO_READY", "说明\nMAESTRO_HOST",
+	} {
+		if verdict, _ := fixVerdict(text); verdict != "" {
+			t.Fatalf("unexpected verdict for %q", text)
+		}
+	}
+}
+
+func TestFixVerdictAllowsEnvironmentNames(t *testing.T) {
+	for _, example := range []struct{ summary, verdict string }{
+		{"已复现并修复 MAESTRO_HOST 读取问题", "MAESTRO_READY"},
+		{"原因\r\n已经复现", "MAESTRO_READY"},
+		{"已检查 MAESTRO_READY_TIMEOUT 和 MAESTRO_DATA", "MAESTRO_PASS"},
+		{"MAESTRO_HOST\n缺少对应的测试", "MAESTRO_REWORK"},
+		{"无法读取 MAESTRO_HELPER", "MAESTRO_BLOCKED"},
+	} {
+		verdict, summary := fixVerdict(example.summary + "\r\n" + example.verdict + "\r\n")
+		if verdict != example.verdict || summary != example.summary {
+			t.Errorf("unexpected response %q: %q", verdict, summary)
+		}
+	}
+}
+
+func TestFixScope(t *testing.T) {
+	for _, path := range []string{"", "..", "/tmp", "src/../test", "./foo", "foo\n../bar", "foo\n\nbar", "\x00"} {
+		if validFixScope(path) {
+			t.Fatalf("invalid scope accepted %q", path)
+		}
+	}
+	for _, path := range []string{".", "src/api\ntest", "foo bar", "模块/文件.go"} {
+		if !validFixScope(path) {
+			t.Fatalf("valid scope rejected %q", path)
+		}
+	}
+}
+
+func TestFixResponseBoundToCurrentTurnAndFinalMessage(t *testing.T) {
+	j, err := openJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	s := session{ID: "fix", Turn: "current"}
+	err = j.transact(func(tx *sql.Tx) error {
+		for _, e := range []entry{
+			{Key: "prior/ai", Kind: "assistant", Body: "旧版本通过\nMAESTRO_PASS"},
+			{Key: "current/ai", Kind: "assistant", Body: "中间进度"},
+			{Key: "current/final", Kind: "assistant", Body: "已核对", Append: true},
+			{Key: "current/final", Kind: "assistant", Body: "差异\nMAESTRO_PASS", Append: true},
+			{Key: "current/log", Kind: "tool", Body: "不可信日志\nMAESTRO_BLOCKED"},
+		} {
+			if err := add(tx, &s, e); err != nil {
+				return err
+			}
+		}
+		answer, err := fixResponse(tx, s)
+		if err != nil {
+			return err
+		}
+		if answer != "已核对差异\nMAESTRO_PASS" {
+			t.Fatalf("last response %q", answer)
+		}
+		if err := add(tx, &s, entry{Key: "current/final", Kind: "assistant", Body: "发现问题\nMAESTRO_REWORK"}); err != nil {
+			return err
+		}
+		answer, err = fixResponse(tx, s)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(answer, "PASS") {
+			t.Fatalf("stale verdict %q", answer)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

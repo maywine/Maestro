@@ -21,7 +21,8 @@ await build({
 
 await copyFile('scripts/maintenance.py', 'dist/maintenance.py');
 packServiceInstaller('dist/maestro-service.tar.gz');
-await copyFile('src/core/project-action.py', 'dist/desktop/project-action.py');
+for (const script of ['project-action.py', 'gitlab.py', 'jenkins.py'])
+  await copyFile('src/core/' + script, 'dist/desktop/' + script);
 
 if (process.platform === 'darwin') {
   const dir = 'dist/mac-service';
@@ -34,5 +35,5 @@ if (process.platform === 'darwin') {
     platform: 'node', format: 'esm', target: 'node22',
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   });
-  await copyFile('src/core/worktree.py', dir + '/worktree.py');
+  for (const script of ['worktree.py', 'gitlab.py','jenkins.py']) await copyFile('src/core/' + script, dir + '/' + script);
 }

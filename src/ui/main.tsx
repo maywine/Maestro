@@ -1,3 +1,4 @@
+import { Fixes, type MergeFix } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
@@ -82,6 +83,13 @@ function App() {
   const [arrangingProjects, setArrangingProjects] = useState(false);
   const projectsByHost = Map.groupBy(projects, p => p.target);
   const [modal, setModal] = useState('');
+  const [fixId,setFixId] = useState('');
+  const [mergeFix,setMergeFix] = useState<MergeFix>();
+  function showFixes(id = '', seed?: MergeFix) {
+    setMergeFix(seed);
+    setFixId(id);
+    setModal('fixes');
+  }
   const [target,setTarget] = useState('');
   const [focus, setFocus] = useState<RequestTarget>();
   const [requestNavigation, setRequestNavigation] = useState(0);
@@ -153,7 +161,10 @@ function App() {
     setModal('');
     setDeleteId(null);
     setDeleteProjectId(null);
-    select(target.projectId, target.sessionId, target.anchor);
+    if (target.anchor.startsWith('fix-')) {
+      select(target.projectId, target.sessionId || undefined);
+      showFixes(target.anchor.slice(4));
+    } else select(target.projectId, target.sessionId, target.anchor);
   };
   useEffect(() => api.onOpenRequest(target => openRequest.current(target)), []);
   function addProject() {
@@ -228,12 +239,13 @@ function App() {
         <span className="top-info">{project ? <Server size={14}/> : <HardDrive size={14}/>}<code>{project?.target || '本机'}</code></span>
         <span className="sr-only" role="status">{!sidebar && pendingCount > 0 ? '有 ' + pendingCount + ' 项待处理' : ''}</span>
         {!sidebar && pendingCount > 0 && <button className="btn small pending-inbox" onClick={() => setModal('inbox')}>待处理 {pendingCount}</button>}
+        {project && <button className="btn small" onClick={() => showFixes()}>缺陷修复</button>}
         {project && <button ref={settingsButton} className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
         {!sidebar && session && <button className="btn small" onClick={addSession}><Plus size={14}/>新建会话</button>}
       </header>
       <DraftCleanup ids={index?.deletedDrafts ?? []}/>
       {indexError ? <ErrorLine>{indexError}</ErrorLine> : !index || waiting ? <p className="loading">正在读取工作区…</p> : !project ? <Onboarding hosts={index.hosts} manage={manageHost} choose={chooseHostDirectory}/> :
-        session ? <Chat key={JSON.stringify([session.id, session.contextStart, requestNavigation])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.sessionId === session.id ? focus : undefined} clearFocus={clearFocus} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
+        session ? <Chat fixMerge={seed => showFixes('',seed)} key={JSON.stringify([session.id, session.contextStart, requestNavigation])} session={session} project={session.worktree ? {...project,cwd:session.worktree.cwd} : project} focus={focus?.sessionId === session.id ? focus : undefined} clearFocus={clearFocus} rename={() => setModal('rename')} compact={narrow} openSession={sessionCreated}/> :
         <div className="scroll-page"><section className="setup-page session-setup"><div className="head-icon"><Layers2 size={23}/></div>
           <h1>新建项目会话</h1><p className="lead">为 <strong>{project.name}</strong> 选择一个 Agent。你可以同时运行多个会话。</p>
           <div className="remote-path"><Server size={16}/><code>{hostLabel(project.target)}</code><ChevronRight size={13}/><code>{project.cwd}</code></div>
@@ -243,10 +255,10 @@ function App() {
     {modal==='hosts' && <Hosts hosts={index?.hosts || []} reconnects={index?.reconnects || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
-      {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===s?.projectId);return s&&p&&<div className="inbox-row" key={s.id+item.anchor}>
-        <button className="history-item" onClick={()=>{select(p.id,s.id,item.anchor);close();}}>
-          <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name} · {agents[s.agent]} · {s.title}{s.offline?' · 离线':''}</small></button>
-        {item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
+      {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===(s?.projectId??item.projectId));return p&&<div className="inbox-row" key={(s?.id??p.id)+item.anchor}>
+        <button className="history-item" onClick={()=>openRequest.current({projectId:p.id,sessionId:item.sessionId,anchor:item.anchor})}>
+          <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name}{s && ' · '+agents[s.agent]+' · '+s.title}{s?.offline?' · 离线':''}</small></button>
+        {s && item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
       </div>;})}
     </Dialog>}
     {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
@@ -268,11 +280,13 @@ function App() {
         } catch {}
       }}>
       <p className="remote-path"><code>{hostLabel(projectToDelete.target)}</code><ChevronRight size={13}/><code>{projectToDelete.cwd}</code></p>
-      <p>将从本机删除项目设置和项目命令。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
+      <p>将从本机删除项目设置、项目命令、预防建议和人工归因。{projectSessions.length ? '同时删除 ' + projectSessions.length + ' 个会话及其消息、截图和草稿。' : '此项目没有会话。'}此操作无法撤销。</p>
       <p>开发机保留项目文件、Git 工作树和原生会话历史。已启用的定时任务会继续运行。</p>
     </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
       sessions={projectSessions} open={sessionCreated} close={close}/>}
+    {modal === 'fixes' && project && <Fixes seed={mergeFix} key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
+      open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}
     {deleteTarget && <ConfirmDelete key={deleteId} title={'从开发机删除「' + deleteTarget.title + '」？'} action="从开发机删除会话"

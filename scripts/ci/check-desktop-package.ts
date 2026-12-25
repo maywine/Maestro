@@ -32,9 +32,11 @@ try {
   const application = JSON.parse(extractFile(asar, 'package.json').toString());
   assert.equal(application.version, version);
   assert.ok(extractFile(asar, normalize(application.main)).length);
+  for (const script of ['gitlab.py','jenkins.py']) assert.ok(extractFile(asar, join('dist','desktop',script)).length);
   if (mac) {
     assert.equal(execFileSync('/usr/bin/lipo', ['-archs', executable], { encoding: 'utf8' }).trim(), arch);
     const local = join(resources, 'mac-service');
+    assert.ok(existsSync(join(local, 'gitlab.py')));
     assert.equal(execFileSync('/usr/bin/lipo', ['-archs', join(local, 'maestro')], { encoding: 'utf8' }).trim(), arch);
     const probe = execFileSync(executable, [join(local, 'worker.mjs')], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MAESTRO_HOST: 'local:mac' },

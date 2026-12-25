@@ -106,6 +106,8 @@ export function ProjectForm({ project, projects = [], hosts = [], initialHost, c
       </div>}
       {values.cwd && <>
       {!configureCLI && <div className="selected-directory"><span>{values.target === localMac ? '本机项目目录' : '远端项目目录'}</span><div><Folder size={16}/><code>{values.cwd}</code><button type="button" className="btn small" onClick={addAtNewLocation || (() => setPicking(true))}>{addAtNewLocation ? '用新位置添加项目' : '更改目录'}</button></div></div>}
+      {project && (values.target !== project.target || values.cwd !== project.cwd) &&
+        <p className="ci-warning">更改开发机或目录会清除此项目的本机预防建议和人工归因。要保留这些记录，请另行添加项目。</p>}
       <details className="advanced" open={configureCLI || undefined}><summary><ChevronDown size={14}/> 自定义 CLI 路径</summary>
         <div className="fields two">
           <label>Codex<input autoFocus={configureCLI && !probe?.codex} className="mono" value={values.codexBin} placeholder="codex" onChange={e => update({ codexBin: e.target.value })}/></label>

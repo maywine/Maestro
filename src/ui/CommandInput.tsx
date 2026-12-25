@@ -19,22 +19,19 @@ const controls: Suggestion[] = [
 ];
 const token = /^\/[\p{L}\p{N}_.:-]*$/u;
 const skill = /^\/skills? ([\p{L}\p{N}_.:-]*)$/u;
+const mention = /(?:^|[\s(（，,。；：、\p{Script=Han}])\$([\p{L}\p{N}_.:-]*)$/u;
 
-function suggestions(agent: Agent, text: string, commands: Command[], active: boolean) {
-  const sub = skill.exec(text);
-  const query = (sub ? sub[1] : text.slice(1)).toLowerCase();
-  const options = sub ? [] : common.filter(c => (!active || c.name === 'model') &&
+function suggestions(agent: Agent, query: string, commands: Command[], active: boolean, choosingSkill: boolean) {
+  const options = choosingSkill ? [] : common.filter(c => (!active || ['model', 'skill', 'skills'].includes(c.name)) &&
     (c.name !== 'compact' || agent === 'codex' || commands.some(cmd => cmd.name === 'compact')));
-  if (!sub) options.push(...controls.filter(c => c.name === 'goal' || agent === 'codex'));
+  if (!choosingSkill) options.push(...controls.filter(c => c.name === 'goal' || agent === 'codex'));
   const seen = new Set();
-  if (!active) {
-    for (const { name, description } of commands) {
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      if (agent === 'agy' && (name === 'goal' || (!sub && ['clear', 'compact'].includes(name)))) continue;
-      const useSkill = !!sub || agent === 'codex' || common.some(c => c.name === name);
-      options.push({ name, description, insert: (useSkill ? '/skill ' : '/') + name + ' ' });
-    }
+  for (const { name, description } of commands) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    if (agent === 'agy' && (name === 'goal' || (!choosingSkill && ['clear', 'compact'].includes(name)))) continue;
+    const useSkill = active || choosingSkill || agent === 'codex' || common.some(c => c.name === name);
+    options.push({ name, description, insert: (useSkill ? '/skill ' : '/') + name + ' ' });
   }
   return options.filter(c => c.name.toLowerCase().includes(query) || c.description?.toLowerCase().includes(query))
     .sort((a, b) => Number(b.name.toLowerCase().startsWith(query)) - Number(a.name.toLowerCase().startsWith(query)));
@@ -59,21 +56,23 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
   }, [empty, input]);
   const { id, agent, offline } = session;
   const scope = JSON.stringify([id, project.target, project.cwd, project[`${agent}Bin`]]);
-  const choosingSkill = skill.test(text);
-  const open = focused && atEnd && !readOnly && !recalling && !composing && !hasAttachments && text !== dismissed && text !== '/model' &&
-    (token.test(text) || (!active && choosingSkill));
-  const fetchCatalog = open && !active;
-  const version = JSON.stringify([scope, session.turn]);
+  const mentioned = agent === 'codex' ? mention.exec(text)?.[1] : undefined;
+  const skillQuery = mentioned ?? skill.exec(text)?.[1];
+  const choosingSkill = skillQuery !== undefined;
+  const open = focused && atEnd && !readOnly && !recalling && !composing && text !== dismissed && text !== '/model' &&
+    ((!hasAttachments && token.test(text)) || choosingSkill);
+  const cachedOnly = active && agent === 'agy';
+  const version = JSON.stringify([scope, session.turn, cachedOnly]);
   useEffect(() => {
     if (offline) refreshed.current = null;
-    if (!fetchCatalog || (!offline && refreshed.current === version)) return;
+    if (!open || (!offline && refreshed.current === version)) return;
     let current = true;
     async function load() {
       try {
         const cached = await api.cachedCommands(id);
         if (!current) return;
-        setCatalog({ scope, commands: cached, loading: !offline, error: offline ? '离线，显示本机已保存的命令。' : '' });
-        if (offline) return;
+        setCatalog({ scope, commands: cached, loading: !offline && !cachedOnly, error: offline ? '离线，显示本机已保存的命令。' : '' });
+        if (offline || cachedOnly) return;
         const commands = await api.refreshCommands(id);
         if (current) { refreshed.current = version; setCatalog({ scope, commands }); }
       } catch (error) {
@@ -83,8 +82,9 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
     }
     load();
     return () => { current = false; };
-  }, [fetchCatalog, scope, version, id, offline]);
-  const options = open ? suggestions(agent, text, catalog.scope === scope ? catalog.commands : [], active) : [];
+  }, [open, scope, version, id, offline, cachedOnly]);
+  const options = open ? suggestions(agent, (skillQuery ?? text.slice(1)).toLowerCase(),
+    catalog.scope === scope ? catalog.commands : [], active, choosingSkill) : [];
   const index = Math.max(0, options.findIndex(c => c.insert === chosen));
   useLayoutEffect(() => {
     if (!open) return;
@@ -104,9 +104,11 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
     menu.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [index, open]);
   function select(option: Suggestion) {
-    onText(option.insert);
+    const insert = mentioned !== undefined ? text.slice(0, text.length - mentioned.length) + option.name + ' ' :
+      active && option.insert === '/skills' ? '/skill ' : option.insert;
+    onText(insert);
     setChosen(null);
-    setDismissed(option.insert === '/skill ' ? null : option.insert);
+    setDismissed(insert === '/skill ' ? null : insert);
     input.current?.focus();
   }
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -120,7 +122,8 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
         setChosen(options[next].insert);
         return;
       }
-      if (event.key === 'Tab' || (event.key === 'Enter' && (chosen || !options.some(o => o.insert.trimEnd() === text)))) {
+      const exact = options.some(o => choosingSkill ? o.name === skillQuery : o.insert.trimEnd() === text);
+      if (event.key === 'Tab' || (event.key === 'Enter' && (chosen || (mentioned === undefined && !exact)))) {
         event.preventDefault(); select(options[index]); return;
       }
     }
@@ -159,8 +162,9 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
           {c.description && <span id={optionId + '-description'} title={c.description}>{c.description}</span>}
         </button>;
       })}</div>
-      {!active && catalog.scope === scope && catalog.error ? <small role="status">{catalog.error}</small> :
-        !active && (catalog.loading || catalog.scope !== scope) ? <small role="status">正在读取远端命令…</small> :
+      {catalog.scope === scope && catalog.error ? <small role="status">{catalog.error}</small> :
+        catalog.loading || catalog.scope !== scope ? <small role="status">正在读取远端命令…</small> :
+        cachedOnly && !catalog.commands.length ? <small role="status">可输入 /skill 技能名 任务，排到下一轮发送。</small> :
         !options.length && <small role="status">{choosingSkill ? '没有匹配的技能' : '没有匹配的命令'}</small>}
       {!!options.length && <small className="command-keys">↑ ↓ 选择 · Tab 补全 · Esc 收起</small>}
     </div>, document.body)}

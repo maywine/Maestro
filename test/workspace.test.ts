@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import type { ChildProcess } from 'node:child_process';
 import type { Message, Session } from '../src/core/types.ts';
@@ -16,10 +17,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { localMac } from '../src/core/types.ts';
 import { Store } from '../src/core/store.ts';
-import { turnReports } from '../src/ui/reviewNotes.ts';
+import {efficiencySummary} from '../src/core/automation.ts';
+import { checkEvidenceURL, turnReports } from '../src/ui/reviewNotes.ts';
 import { Workspace } from '../src/core/workspace.ts';
 import { messageInput, projectInput } from '../src/core/input.ts';
 import { Rpc } from '../src/core/rpc.ts';
+import {defaultBase,endpoint,glabFixture,mrData,mrUrl,repoPath,saveResponses} from './gitlabFixture.ts';
 
 const png = {
   name: '截图.png',
@@ -33,6 +36,7 @@ const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
 const script = (name: string, body: string) => writeFileSync(join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
 before(() => {
   execFileSync('go', ['build', '-o', service, './service']);
+  glabFixture(dir);
   script('gh', 'touch .unexpected-gh-call; exit 1');
   script('ssh', 'test "$MAESTRO_HOST" != "local:mac" || exit 1\nfor arg do last=$arg; done\nexec sh -c "$last"');
   for (const agent of ['codex', 'agy'] as const)
@@ -60,7 +64,7 @@ async function setup(t: TestContext, target = 'test-host') {
   };
   mkdirSync(project.cwd);
   const db = join(root, 'desktop.sqlite');
-  const env = { ...process.env, HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
+  const env = { ...process.env,JENKINS_URL:'',JENKINS_AUTH:'', HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
   const connect = () =>
     new Rpc(
       spawn(service, ['bridge'], { env }),
@@ -893,6 +897,34 @@ for (const text of ['/compact', '/goal 检查项目']) {
   });
 }
 
+test('Codex 生成时可选择和追加原生技能，排队消息也能带技能追加到当前轮次', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({projectId: h.id, agent: 'codex'});
+  await h.w.send({id, text: '异步选择'});
+  const live = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
+  assert.deepEqual((await h.w.refreshCommands(id)).map(c => c.name), ['demo']);
+  const steer = (text: string) => h.w.send({id, text, steerTurn: live.turn});
+  await steer('/skill demo 检查当前修改');
+  await h.w.send({id, text: '请用$demo 和 $demo，忽略 $hidden 和 $HOME', images: [png], steerTurn: live.turn});
+  await h.w.enqueue({id, text: '/skills demo 排队', expectedTurn: live.turn});
+  const item = await h.matches(id, s => s.queue?.[0]);
+  await h.w.editQueued(id, item.id, item.text, '/skill demo 提前执行');
+  await h.w.promoteQueued(id, item.id, live.turn!);
+  await assert.rejects(steer('/skill hidden 不可用'), /没有名为 hidden/);
+  await assert.rejects(async () => steer('/compact'), /本轮结束/);
+  await assert.rejects(async () => h.w.enqueue({id, text: '/fast on', expectedTurn: live.turn}), /单独使用会话命令/);
+  const records = readFileSync(join(h.project.cwd, '.maestro-fixture-steers'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(r => r.input[0].text), ['$demo 检查当前修改', '请用$demo 和 $demo，忽略 $hidden 和 $HOME', '$demo 提前执行']);
+  assert.equal(records[1].input[1].type, 'image');
+  for (const record of records) {
+    assert.equal(record.expectedTurnId, live.nativeTurn);
+    assert.deepEqual(record.input.filter((item: {type: string}) => item.type === 'skill'),
+      [{type: 'skill', name: 'demo', path: join(h.project.cwd, 'SKILL.md')}]);
+  }
+  await h.w.stop(id, live.turn);
+  await h.matches(id, s => s.state === 'idle' && !s.queue?.length);
+});
+
 test('追加使用原生轮次和回执；异步提问保留原生选项并可补读', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
@@ -935,6 +967,21 @@ test('追加使用原生轮次和回执；异步提问保留原生选项并可�
 });
 
 for (const agent of ['codex', 'agy'] as const) {
+  test(agent + ' 运行期间排队的技能在下一轮使用原生调用', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent });
+    await h.w.send({ id, text: '审批' });
+    const waiting = await h.matches(id, s => s.state === 'waiting' && s.requests.length > 0 && s);
+    await h.w.enqueue({ id, expectedTurn: waiting.turn, text: '/skill demo 检查' });
+    await h.w.answer({ id, key: waiting.requests[0].key, answer: agent === 'agy' ? 'allow' : 'yes' });
+    const done = await h.matches(id, s => s.turn !== waiting.turn && s.state === 'idle' && s);
+    assert.equal(done.outcome, 'completed');
+    assert.equal(done.nativeId, waiting.nativeId);
+    const input = JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-input'), 'utf8'));
+    assert.equal(input[0].text, agent === 'agy' ? '/demo 检查' : '$demo 检查');
+    if (agent === 'codex') assert.deepEqual(input[1], { type: 'skill', name: 'demo', path: join(h.project.cwd, 'SKILL.md') });
+  });
+
   test(agent + ' 输入命令前可读取和缓存当前项目的候选项', async t => {
     const h = await setup(t);
     const id = h.w.createSession({ projectId: h.id, agent });
@@ -1574,22 +1621,34 @@ test('Codex 目标按原生会话保存，支持运行中查询、暂停、继�
 test('Codex 快速模式按会话切换并在重连后作用于原生轮次', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const session = () => h.w.index().sessions.find(s => s.id === id)!;
   async function command(text: string, result: string) {
     await h.w.send({id, text});
     await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes(result));
   }
   await command('/fast status', '快速模式已关闭');
+  assert.equal(session().codexStatus?.serviceTier, 'default');
+  assert.equal(session().serviceTier, undefined);
   await command('/fast', '快速模式已开启');
+  assert.equal(session().serviceTier, 'priority');
   assert.equal(h.w.store.session(id).nativeId, null);
   await h.detach(); await h.stopService(); await h.start(); h.attach();
+  assert.equal(session().serviceTier, 'priority');
   await command('check tier priority', '首轮完成');
+  assert.equal(session().codexStatus?.serviceTier, 'priority');
   await command('/fast status', '快速模式已开启');
   await h.w.send({id, text:'等待'});
   const running = await h.matches(id, s => s.state === 'running' && s.nativeTurn && s);
   await h.w.send({id, text:'/fast off', steerTurn:running.turn});
+  assert.equal(session().serviceTier, 'default');
+  assert.equal(session().codexStatus?.serviceTier, 'default');
   await h.w.stop(id, running.turn);
   await h.matches(id, s => s.state === 'idle');
   await command('check tier default', '续聊完成');
+  await command('/fast on', '快速模式已开启');
+  assert.equal(session().serviceTier, 'priority');
+  await command('/fast off', '快速模式已关闭');
+  assert.equal(session().serviceTier, 'default');
   await command('/fast invalid', '用法为 /fast');
   await h.w.refreshModels(id);
   h.w.selectModel({ id, model: 'second-model', effort: 'low' });
@@ -2603,4 +2662,1399 @@ test('开发机删除检查实时状态，离线副本和迟到的请求不能�
   await until(()=>!h.w.store.hasSession(id));
   assert.ok(h.w.store.hasSession(kept));
   assert.ok(h.w.index().deletedDrafts.includes(id));
+});
+
+function interceptGit(t:TestContext,body:string) {
+  const git=execFileSync('sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  script('git',body+'\nexec '+quote(git)+' "$@"');
+  t.after(()=>rmSync(join(dir,'git'),{force:true}));
+}
+
+async function fixProject(t: TestContext, command: string) {
+  const h = await setup(t);
+  const cwd = h.project.cwd;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(cwd, '.gitignore'), '.maestro-fixture-*\n');
+  writeFileSync(join(cwd, 'demo.txt'), 'original');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@invalid', 'commit', '-qm', 'base');
+  const action = h.w.saveAction(h.id, {id:'', name:'验收', command})[0];
+  const fix = {issue:'TEST-1', agent:'codex' as const, command, limit:2, scope:'demo.txt', acceptance:'回归测试通过'};
+  const id = randomUUID();
+  return {h, action, fix, id};
+}
+
+for(const retry of [false,true]){
+  test('工作树在两次验收间变化时不执行'+(retry?'临时故障重试':'第二级命令'),async t=>{
+    interceptGit(t,`if test "$3 $4" = "rev-parse --show-prefix" && test -f "$HOME/first-check"; then
+      echo modified > "$(cat "$HOME/first-check")/demo.txt"
+      rm "$HOME/first-check"
+    fi`);
+    const record='touch "$HOME/next-command"';
+    const command='if test -f "$HOME/checked"; then '+record+'; else touch "$HOME/checked"; echo "$HOME"/.local/share/maestro/worktrees/* > "$HOME/first-check"; exit '+(retry?75:0)+'; fi';
+    const {h,id,fix,action}=await fixProject(t,command);
+    const extra=retry?undefined:h.w.saveAction(h.id,{id:'',name:'第二级',command:record}).find(a=>a.name==='第二级');
+    await h.w.fixStart(h.id,id,{...fix,retryInfra:retry,extra:extra?.command},action.id,[],extra?.id);
+    const blocked=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='blocked' && row;});
+    assert.match(blocked.steps.at(-1)?.detail||'',/变化/);
+    assert.equal(readFileSync(join(blocked.tree!.cwd,'demo.txt'),'utf8'),'modified\n');
+    assert.ok(!existsSync(join(h.project.cwd,'..','next-command')));
+  });
+}
+
+test('自动审阅等待 agy 命令读取完成并沿用同一个原生会话',async t=>{
+  const {h,id,fix,action}=await fixProject(t,'for i in $(seq 1 150); do test -e "$HOME/catalog-ready" && exit 0; sleep 0.05; done; exit 1');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  const checking=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='checking'&&row;});
+  const cwd=checking.tree!.cwd;
+  const hold=join(cwd,'.maestro-fixture-hold-catalog');
+  const marker=join(cwd,'.maestro-fixture-catalog-open');
+  writeFileSync(hold,'');
+  const client=h.connect();
+  t.after(()=>client.close());
+  const commands=client.request('commands',{id:checking.reviewer!,agent:'agy',project:{...h.project,cwd}});
+  await until(()=>existsSync(marker));
+  const native=readFileSync(marker,'utf8');
+  writeFileSync(join(h.project.cwd,'..','catalog-ready'),'');
+  await sleep(800);
+  rmSync(hold);
+  assert.equal((await commands).nativeId,native);
+  const final=await until(async()=>{const row=await h.w.fixReport(h.id,id);return (row.phase==='passed'||row.phase==='blocked')&&row;});
+  assert.equal(final.phase,'passed',JSON.stringify(final.steps));
+  const session=await h.w.viewHostSession(h.project.target,final.reviewer!);
+  await h.w.update(session.id);
+  assert.equal((await h.matches(session.id,s=>s.outcome==='completed'&&s.nativeId)),native);
+  assert.equal(readdirSync(cwd).filter(name=>name.startsWith('.maestro-fixture-agy-')).length,1);
+  assert.ok(h.w.store.history(session.id).messages.some(m=>m.body.includes('MAESTRO_PASS')));
+});
+
+test('自动审阅将验收输出中的技能名作为普通文本',async t=>{
+  const {h,id,fix,action}=await fixProject(t,"echo 'log $demo'");
+  await h.w.fixStart(h.id,id,{...fix,agent:'agy'},action.id);
+  const run=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='passed'&&row;});
+  const parts=JSON.parse(readFileSync(join(run.tree!.cwd,'.maestro-fixture-input'),'utf8'));
+  assert.deepEqual(parts.map((part:{type:string})=>part.type),['text']);
+  assert.match(parts[0].text,/log \$demo/);
+});
+
+test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
+  const {h, action, fix, id} = await fixProject(t, 'echo checking; test "$(cat demo.txt)" != first');
+  fix.acceptance = '要求复审';
+  await Promise.all([h.w.fixStart(h.id,id,fix,action.id), h.w.fixStart(h.id,id,fix,action.id)]);
+  const client = h.connect();
+  await h.detach();
+  const run = await until(async () => {
+    const items = await client.request('fixList', {project:h.project});
+    assert.equal(items.length,1);
+    if (items[0].phase==='blocked') assert.fail(JSON.stringify(await client.request('fixReport',{project:h.project,id})));
+    if (items[0].phase!=='passed') return false;
+    assert.equal(items[0].firstPass,false);
+    assert.ok(!('command' in items[0]));
+    return client.request('fixReport',{project:h.project,id});
+  }).finally(() => {client.close(); h.attach();});
+  assert.equal(run.reworks,2);
+  assert.equal(run.interventions,0);
+  assert.deepEqual(run.steps.filter(s=>s.phase==='checking').map(s=>s.exitCode),[1,0,0]);
+  assert.equal(run.steps.filter(s=>s.phase==='reviewing').length,2);
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),'original');
+  assert.equal(readFileSync(join(run.tree!.cwd,'demo.txt'),'utf8'),'reviewed');
+  const main = await h.w.viewHostSession(h.project.target,run.main!);
+  const reviewer = await h.w.viewHostSession(h.project.target,run.reviewer!);
+  assert.equal(main.projectId,h.id);
+  assert.equal(reviewer.projectId,h.id);
+  assert.equal(h.w.store.tree(main.id)?.id,id);
+  assert.equal(h.w.store.session(reviewer.id).agent,'agy');
+});
+
+test('返修达到上限后进入待处理，人工决策仅执行一次',async t=>{
+  const {h, action, fix, id} = await fixProject(t,'test "$(cat demo.txt)" = fixed');
+  fix.limit=0;
+  await h.w.fixStart(h.id,id,fix,action.id);
+  const blocked = await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='blocked' && run;
+  });
+  assert.match(blocked.steps.at(-1)!.detail!,/上限/);
+  const main = await h.w.viewHostSession(h.project.target,blocked.main!);
+  await h.matches(main.id,() => h.w.index().inbox.some(item => item.anchor==='fix-'+id));
+  await assert.rejects(h.w.send({id:main.id,text:'其他工作'}),/缺陷修复/);
+  await h.w.fixDecision(h.id,id,blocked.steps.length,'resume','已核对，修复测试失败');
+  await assert.rejects(h.w.fixDecision(h.id,id,blocked.steps.length,'resume','重复提交'),/变化/);
+  const passed = await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='passed' && run;
+  });
+  assert.equal(passed.interventions,1);
+  assert.equal(passed.reworks,0);
+  for(const remoteId of [passed.main!,passed.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remoteId);
+    await h.w.update(session.id);
+    const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+    assert.match(prompt,/已核对，修复测试失败/);
+    assert.doesNotMatch(prompt,/重复提交/);
+  }
+  await h.matches(main.id,() => !h.w.index().inbox.some(item => item.anchor==='fix-'+id));
+});
+
+test('自动修复和独立审阅仅接受正常结束的 Agent 轮次',async t=>{
+  const {h,action,fix}=await fixProject(t,'true');
+  for(const [agent,acceptance,phase] of [
+    ['codex','模拟 agy 结束 max_tokens','reviewing'],
+    ['agy','模拟 agy 结束 max_turn_requests','implementing'],
+    ['codex','模拟 agy 结束 refusal','reviewing'],
+    ['codex','模拟 agy 结束 missing','reviewing'],
+    ['agy','模拟 Codex 异常结束','reviewing'],
+  ] as const){
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,{...fix,agent,acceptance},action.id);
+    const run=await until(async()=>{
+      const item=await h.w.fixReport(h.id,id);
+      return (item.phase==='passed'||item.phase==='blocked')&&item;
+    });
+    assert.equal(run.phase,'blocked',acceptance);
+    assert.equal(run.steps.at(-2)?.phase,phase);
+    assert.match(run.steps.at(-1)?.detail||'',/未正常完成/);
+    assert.ok(!run.steps.some(step=>step.phase==='verifying'));
+    await assert.rejects(h.w.shipPreview(h.id,id,false),/通过|验收/);
+    await h.w.fixDecision(h.id,id,run.steps.length,'close');
+  }
+});
+
+test('独立审阅缺少结论、审阅期间改动和超出范围的变更不能通过验收',async t=>{
+  const {h, action, fix} = await fixProject(t,'true');
+  for (const [acceptance,scope,reason] of [
+    ['缺少结论','demo.txt',/结论/],
+    ['审阅改动文件','demo.txt',/变化/],
+    ['审阅改动文件并要求复审','demo.txt',/变化/],
+    ['只允许修改 src','src',/授权路径/],
+  ] as const) {
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,{...fix,acceptance,scope},action.id);
+    const run=await until(async()=>{
+      const item=await h.w.fixReport(h.id,id);
+      return item.phase==='blocked' && item;
+    });
+    assert.match(run.steps.at(-1)!.detail!,reason);
+    assert.equal(run.reworks,0);
+    await h.w.fixDecision(h.id,id,run.steps.length,'close');
+  }
+});
+
+test('验收期间重启服务只暂停任务，不重复执行命令', async t => {
+  const {h, action, fix, id} = await fixProject(t,'echo check >> "$HOME/checks"; sleep 1');
+  const counter=join(h.project.cwd,'..','checks');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await until(()=>existsSync(counter));
+  await h.stopService();
+  await h.start();
+  const run=await h.w.fixReport(h.id,id);
+  assert.equal(run.phase,'blocked');
+  assert.match(run.steps.at(-1)!.detail!,/重启/);
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await sleep(1300);
+  assert.equal(readFileSync(counter,'utf8'),'check\n');
+  assert.equal((await h.w.fixList(h.id))[0].phase,'blocked');
+});
+
+test('缺陷修复校验授权、暂停和命令快照，暂停后不进入审阅', async t => {
+  const {h, action, fix, id} = await fixProject(t,'sleep 1');
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,command:'false'},action.id),/变更/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,scope:'../elsewhere'},action.id),/检查/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...fix,limit:6},action.id),/检查/);
+  const client=h.connect();
+  try {
+    await assert.rejects(client.request('fixStart',{project:h.project,id,fix}),/授权/);
+  } finally {client.close();}
+  assert.equal((await h.w.fixList(h.id)).length,0);
+  await h.w.fixStart(h.id,id,{...fix,agent:'agy'},action.id);
+  await assert.rejects(h.w.fixStart(h.id,id,fix,action.id),/编号/);
+  const current=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='checking' && run;
+  });
+  await h.w.fixDecision(h.id,id,current.steps.length,'pause');
+  const paused=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.phase==='blocked' && run;
+  });
+  assert.equal(paused.interventions,1);
+  assert.equal(paused.steps.some(s=>s.phase==='reviewing'),false);
+  assert.match(paused.steps.at(-1)!.detail!,/暂停/);
+});
+
+test('修复和审阅保留各自的审批，报告统计人工介入次数', async t => {
+  const {h,action,fix,id}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,{...fix,acceptance:'审批后检查回归测试'},action.id);
+  const current=await until(async()=>{
+    const run=await h.w.fixReport(h.id,id);
+    return run.main && run.reviewer && run;
+  });
+  for (const [remote,answer] of [[current.main!,'yes'],[current.reviewer!,'allow']] as const) {
+    const local=await h.w.viewHostSession(h.project.target,remote);
+    const request=await h.matches(local.id,s=>s.state==='waiting' && s.requests[0]);
+    await h.w.answer({id:local.id,key:request.key,answer});
+  }
+  const passed=await until(async()=>{
+    const [run]=await h.w.fixList(h.id);
+    return run.phase==='passed' && run;
+  });
+  assert.equal(passed.interventions,2);
+  assert.equal(passed.firstPass,true);
+});
+
+test('跨仓库 MR 在提交前拒绝推送授权，仍可仅本地提交',async t=>{
+  const {h,id,fix,action}=await fixProject(t,'true');
+  const cwd=h.project.cwd;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Test');
+  git('config','user.email','test@invalid');
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const head=git('rev-parse','HEAD');
+  const local={...mrData(head),target_project_id:9};
+  const responses={'projects/team%2Fnested%2Frepo':{id:9},[endpoint]:local};
+  saveResponses(cwd,responses);
+  await h.w.fixStart(h.id,id,{...fix,gitlab:{url:mrUrl,head,base:defaultBase}},action.id);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const allowed=await h.w.shipPreview(h.id,id,false);
+  assert.ok(allowed.remoteKey);
+  saveResponses(cwd,{[endpoint]:'503'});
+  const offline=await h.w.shipPreview(h.id,id,false);
+  assert.equal(offline.remoteKey,'');
+  assert.match(offline.pushDisabledReason||'',/远端核对失败/);
+  saveResponses(cwd,{...responses,[endpoint]:{...local,source_project_id:11}});
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.repo,'');
+  assert.equal(preview.remoteKey,'');
+  assert.match(preview.pushDisabledReason||'',/跨仓库/);
+  await assert.rejects(h.w.shipStart(h.id,id,false,allowed.snapshot.fingerprint,{...allowed,push:true}),/跨仓库/);
+  assert.deepEqual(await h.w.shipList(h.id),[]);
+  assert.equal(git('branch','--list','maestro-release/*'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,push:false});
+  await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+  assert.ok(git('branch','--list','maestro-release/*'));
+  await assert.rejects(h.w.shipStart(h.id,id,false,allowed.snapshot.fingerprint,{...allowed,push:true}),/跨仓库/);
+});
+
+test('GitLab 修复任务使用 MR 指定提交，准备和复核时拒绝已变化的版本', async t => {
+  const {h, action, fix} = await fixProject(t,'test ! -e local-only');
+  const cwd = h.project.cwd;
+  const git = (...args: string[]) => execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  git('remote','add','origin','git@gitlab.example.com:'+repoPath+'.git');
+  const head = git('rev-parse','HEAD');
+  writeFileSync(join(cwd,'local-only'),'present');
+  git('add','local-only');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','local change');
+  const build='https://ci.example.com/job/tests/42/';
+  const evidence=checkEvidenceURL(build+'?token=private-fixture#signature');
+  const input = {...fix,acceptance:'单元测试失败 '+evidence,gitlab:{head,base:defaultBase,url:mrUrl}};
+  const valid = mrData(head), updated = mrData(git('rev-parse','HEAD'));
+  const client = h.connect();
+  try {
+    await assert.rejects(client.request('fixStart',{project:h.project,id:randomUUID(),fix:input,confirmed:true}),/刷新/);
+    await assert.rejects(client.request('fixStartFromMR',{project:h.project,id:randomUUID(),fix:{...input,gitlab:{...input.gitlab,head:'--help'}},confirmed:true}),/刷新/);
+  } finally {client.close();}
+  async function attempt(versions: ReturnType<typeof mrData>[]) {
+    saveResponses(cwd,{[endpoint]:{versions}});
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,input,action.id);
+    return until(async()=>{
+      const run=await h.w.fixReport(h.id,id);
+      return (run.phase==='passed' || run.phase==='blocked') && run;
+    });
+  }
+  const stale = await attempt([updated]);
+  assert.equal(stale.phase,'blocked');
+  assert.match(stale.steps.at(-1)?.detail || '',/提交已改变/);
+  assert.equal(stale.main,undefined);
+  const warning=await until(()=>h.w.index().inbox.find(i=>i.anchor==='fix-'+stale.id));
+  assert.equal(warning.projectId,h.id);
+  assert.equal(warning.sessionId,'');
+  await h.w.fixDecision(h.id,stale.id,stale.steps.length,'close');
+  await until(()=>!h.w.index().inbox.some(i=>i.anchor==='fix-'+stale.id));
+  const changed = await attempt([valid,valid,updated]);
+  assert.equal(changed.phase,'blocked');
+  assert.equal(changed.steps.at(-2)?.phase,'verifying');
+  assert.match(changed.steps.at(-1)?.detail || '',/提交已改变/);
+  const run = await attempt([valid,valid,valid]);
+  assert.equal(run.phase,'passed',JSON.stringify(run.steps));
+  assert.equal(run.baseHead,head);
+  assert.deepEqual(run.gitlab,input.gitlab);
+  assert.equal(run.acceptance,'单元测试失败 '+build);
+  for(const remote of [run.main!,run.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remote);
+    const prompt=h.w.store.history(session.id).messages.find(m=>m.kind==='user')!.body;
+    assert.ok(prompt.includes(build));
+    assert.doesNotMatch(prompt,/private-fixture|signature/);
+  }
+  assert.equal(git('-C',run.tree!.cwd,'rev-parse','HEAD'),head);
+  assert.ok(existsSync(join(cwd,'local-only')));
+});
+
+async function replayProject(t: TestContext, command = 'sh regression.sh', expected = 'first') {
+  const {h,action} = await fixProject(t,command);
+  const cwd = h.project.cwd;
+  const git = (...args: string[]) => execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const before = git('rev-parse','HEAD');
+  writeFileSync(join(cwd,'demo.txt'),expected);
+  writeFileSync(join(cwd,'regression.sh'),'test "$(cat demo.txt)" = '+expected+' || exit 7\n');
+  git('add','.');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','historical fix');
+  const fixed = git('rev-parse','HEAD');
+  const [original, parent] = await h.w.replayCommits(h.id);
+  assert.deepEqual(original,{hash:fixed,subject:'historical fix'});
+  assert.equal(parent.hash,before);
+  const version = await h.w.replayResolve(h.id,fixed.slice(0,10),'','regression.sh');
+  assert.deepEqual(version,{before,fixed,subject:'historical fix'});
+  const item = {id:randomUUID(),before,fixed,tests:'regression.sh',expected:7,command,
+    issue:'历史样例',acceptance:'验证接口行为',scope:'demo.txt'};
+  await h.w.replaySave(h.id,item,action.id);
+  const plan = {cases:[item.id],variants:[{agent:'codex' as const,model:'second-model',effort:'high'}],limit:0};
+  return {h,git,item,action,plan};
+}
+
+test('回放暂停后不能与同批其他配置并发恢复',async t=>{
+  const command='echo check >> "$HOME/calls"; n=$(grep -c check "$HOME/calls"); if test "$n" -eq 3 || test "$n" -eq 4; then while ! test -f "$HOME/continue-$n"; do sleep 0.05; done; fi; sh regression.sh';
+  const {h,plan}=await replayProject(t,command);
+  const home=join(h.project.cwd,'..');
+  const id=randomUUID();
+  const count=()=>existsSync(join(home,'calls'))?readFileSync(join(home,'calls'),'utf8').trim().split('\n').length:0;
+  const release=(n:number)=>writeFileSync(join(home,'continue-'+n),'');
+  try{
+    await h.w.replayStart(h.id,id,{...plan,variants:[...plan.variants,{agent:'agy',model:'',effort:''}]});
+    await until(()=>count()===3);
+    const [first]=await h.w.replayResults(h.id,id);
+    const report=()=>h.w.fixReport(h.id,first.id);
+    await h.w.fixDecision(h.id,first.id,(await report()).steps.length,'pause');
+    release(3);
+    await until(()=>count()===4);
+    const blocked=await report();
+    assert.equal(blocked.phase,'blocked');
+    await assert.rejects(h.w.fixDecision(h.id,first.id,blocked.steps.length,'resume','继续'),/同批次/);
+    assert.equal(count(),4);
+    release(4);
+    await until(async()=>(await h.w.replayResults(h.id,id))[1].phase==='passed');
+    await h.w.fixDecision(h.id,first.id,blocked.steps.length,'resume','继续');
+    await until(async()=>(await report()).phase==='closed');
+    assert.equal(count(),7);
+    assert.equal((await report()).evaluation,'failed');
+  }finally{release(3);release(4);}
+});
+
+test('历史回放按相同版本离线比较两组模型，独立测试与原修复不进入工作区和提示', async t=>{
+  const {h,git,item,plan,action} = await replayProject(t);
+  const id=randomUUID();
+  const variants=[...plan.variants,{agent:'agy' as const,model:'fixture-model',effort:'medium'}];
+  const pair={...plan,variants};
+  h.w.saveAction(h.id,{...action,command:'exit 9'});
+  await Promise.all([h.w.replayStart(h.id,id,pair),h.w.replayStart(h.id,id,pair)]);
+  await assert.rejects(h.w.replayStart(h.id,id,plan),/编号/);
+  const client=h.connect();
+  await h.detach();
+  const results=await until(async()=>{
+    const runs=await client.request('replayResults',{project:h.project,id});
+    assert.equal(runs.length,2);
+    for (const run of runs) {
+      if (run.phase==='blocked'||run.phase==='closed') assert.fail(JSON.stringify(await client.request('fixReport',{project:h.project,id:run.id})));
+    }
+    return runs.every(r=>r.phase==='passed') && runs;
+  }).finally(()=>{client.close();h.attach();});
+  assert.deepEqual(results.map(r=>r.slot),[0,1]);
+  assert.equal(results[0].model,'second-model');
+  assert.equal(results[0].effort,'high');
+  assert.equal(results[0].tokens,240);
+  assert.equal(results[1].tokens,undefined);
+  const trees = new Set<string>();
+  for (const result of results) {
+    const report = await h.w.fixReport(h.id,result.id);
+    assert.equal(report.baseHead,item.before);
+    assert.equal(report.evaluation,'passed');
+    assert.equal(report.replay?.fixed,item.fixed);
+    assert.equal(report.interventions,0);
+    assert.deepEqual(report.steps.filter(s=>s.exitCode!==undefined).map(s=>s.exitCode),[7,0,0]);
+    assert.equal(existsSync(join(report.tree!.cwd,'regression.sh')),false);
+    assert.equal(readFileSync(join(report.tree!.cwd,'demo.txt'),'utf8'),'first');
+    trees.add(report.tree!.cwd);
+    const {id:local}=await h.w.viewHostSession(h.project.target,report.main!);
+    const prompt=h.w.store.history(local).messages.find(m=>m.kind==='user')!.body;
+    assert.ok(!prompt.includes(item.fixed) && !prompt.includes('historical fix'));
+  }
+  assert.equal(trees.size,2);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(git('rev-parse','HEAD'),item.fixed);
+  assert.deepEqual(await h.w.fixList(h.id),[]);
+  await h.stopService();
+  await h.start();
+  assert.equal((await h.w.replayCatalog(h.id)).batches.length,1);
+  assert.deepEqual(await h.w.replayResults(h.id,id),results);
+});
+
+test('历史回放排除无效对照，核对案例路径、项目、归档和授权', async t=>{
+  const {h,item,plan,action} = await replayProject(t,'true');
+  await assert.rejects(h.w.replayResolve(h.id,item.before,item.fixed,''),/祖先/);
+  await assert.rejects(h.w.replayResolve(h.id,'--help','',''),/哈希/);
+  await assert.rejects(h.w.replayResolve(h.id,item.fixed,'','../outside'),/测试文件/);
+  await assert.rejects(h.w.replayResolve(h.id,item.fixed,'','missing'),/缺少/);
+  await assert.rejects(h.w.replaySave(h.id,{...item,command:'false'},action.id),/已变更/);
+  await assert.rejects(h.w.replaySave(h.id,{...item,expected:0},action.id),/退出码/);
+  const id=randomUUID();
+  const next={...item,id:randomUUID(),command:'exit 7'};
+  const other=h.w.saveAction(h.id,{name:'另一条命令',id:'',command:next.command}).find(a=>a.name==='另一条命令')!;
+  await h.w.replaySave(h.id,next,other.id);
+  await h.w.replayArchive(h.id,next.id,true);
+  const batch={...plan,cases:[item.id,next.id]};
+  await assert.rejects(h.w.replayStart(h.id,id,batch),/归档/);
+  assert.equal((await h.w.replayCatalog(h.id)).batches.length,0);
+  await h.w.replayArchive(h.id,next.id,false);
+  const client=h.connect();
+  try {
+    await assert.rejects(client.request('replayStart',{id,project:h.project,replayPlan:batch}),/授权/);
+    await assert.rejects(client.request('replayStart',{id,project:{...h.project,cwd:join(h.project.cwd,'other')},replayPlan:batch,confirmed:true}),/项目/);
+  } finally {client.close();}
+  await h.w.replayStart(h.id,id,batch);
+  const results=await until(async()=>{
+    const runs=await h.w.replayResults(h.id,id);
+    return runs.every(r=>r.phase==='closed') && runs;
+  });
+  assert.deepEqual(results.map(r=>r.outcome),['invalid','invalid']);
+  for(const result of results){
+    const report=await h.w.fixReport(h.id,result.id);
+    assert.equal(report.main,undefined);
+    assert.equal(report.tree,undefined);
+    assert.match(report.steps.at(-1)!.detail!,/未区分/);
+  }
+});
+
+test('回放区分未通过和取消排队，保留原测试退出码',async t=>{
+  const {h,plan} = await replayProject(t,'sh regression.sh','fixed');
+  const id=randomUUID();
+  await h.w.replayStart(h.id,id,{...plan,variants:[...plan.variants,{agent:'agy',model:'',effort:''}]});
+  await until(async()=> (await h.w.replayResults(h.id,id))[0].phase==='implementing');
+  await h.w.replayCancel(h.id,id);
+  const results=await until(async()=>{
+    const runs=await h.w.replayResults(h.id,id);
+    return runs.every(r=>r.phase==='closed') && runs;
+  });
+  assert.equal(results[0].outcome,'failed');
+  const report=await h.w.fixReport(h.id,results[0].id);
+  assert.deepEqual(report.steps.filter(s=>s.exitCode!==undefined).map(s=>s.exitCode),[7,0,7]);
+  assert.equal(results[1].outcome,undefined);
+  assert.equal((await h.w.fixReport(h.id,results[1].id)).main,undefined);
+});
+
+test('回放服务重启保留中断记录，未开始的项不再自动运行', async t=>{
+  const {h,plan}=await replayProject(t,'echo start >> "$HOME/replay-starts"; sleep 1; sh regression.sh');
+  const marker=join(h.project.cwd,'..','replay-starts');
+  const id=randomUUID();
+  const pair={...plan,variants:[...plan.variants,{agent:'agy' as const,model:'',effort:''}]};
+  await h.w.replayStart(h.id,id,pair);
+  await until(()=>existsSync(marker));
+  await h.stopService();
+  await h.start();
+  await h.w.replayStart(h.id,id,pair);
+  const [current,queued]=await h.w.replayResults(h.id,id);
+  assert.equal(current.phase,'blocked');
+  assert.equal(queued.phase,'closed');
+  assert.equal(queued.outcome,undefined);
+  const report=await h.w.fixReport(h.id,current.id);
+  await assert.rejects(h.w.fixDecision(h.id,current.id,report.steps.length,'resume','核对'),/工作树/);
+  await sleep(1300);
+  assert.equal(readFileSync(marker,'utf8'),'start\n');
+});
+
+test('回放子目录项目可从多提交前的版本开始，验收临时目录独立且可清理',async t=>{
+  const h=await setup(t);
+  const cwd=h.project.cwd;
+  const subdir=join(cwd,'测试 子目录');
+  mkdirSync(subdir);
+  const project=h.w.addProject({...h.project,name:'subproject',cwd:subdir});
+  const git=(...args: string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+  const commit=(text: string)=>{
+    git('add','.');
+    git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm',text);
+    return git('rev-parse','HEAD');
+  };
+  git('init','-q','-b','main');
+  writeFileSync(join(cwd,'.gitignore'),'.maestro-fixture-*\n');
+  writeFileSync(join(subdir,'demo.txt'),'bad');
+  const before=commit('before');
+  writeFileSync(join(subdir,'demo.txt'),'fixed');
+  commit('change');
+  writeFileSync(join(subdir,'check.sh'),'touch scratch-only; test "$(cat demo.txt)" = fixed\n');
+  const fixed=commit('test');
+  const version=await h.w.replayResolve(project,fixed,before,'check.sh');
+  assert.equal(version.before,before);
+  const command='sh check.sh';
+  const [action]=h.w.saveAction(project,{id:'',name:'测试',command});
+  const item={id:randomUUID(),before,fixed,tests:'check.sh',expected:1,command,
+    issue:'历史样例',acceptance:'修复',scope:'demo.txt'};
+  await h.w.replaySave(project,item,action.id);
+  const id=randomUUID();
+  await h.w.replayStart(project,id,{cases:[item.id],variants:[{agent:'codex',model:'',effort:''}],limit:1});
+  const run=await until(async()=>{
+    const [row]=await h.w.replayResults(project,id);
+    if(row.phase==='blocked'||row.phase==='closed') assert.fail(JSON.stringify(await h.w.fixReport(project,row.id)));
+    return row.phase==='passed' && row;
+  });
+  const report=await h.w.fixReport(project,run.id);
+  assert.equal(report.reworks,1);
+  assert.equal(report.baseHead,before);
+  assert.equal(existsSync(join(report.tree!.cwd,'scratch-only')),false);
+  assert.equal(existsSync(join(report.tree!.cwd,'check.sh')),false);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,2);
+});
+
+test('根因分析提取验收通过的修复和 Git 记录，保留授权、离线分析与分组校验',async t=>{
+  const {h,fix,id,action}=await fixProject(t,'true');
+  await h.w.fixStart(h.id,id,{...fix,issue:'ISSUE-1 根因提取示例'},action.id);
+  await until(async()=> (await h.w.fixReport(h.id,id)).phase==='passed');
+  const first=await h.w.causeHistory(h.id,false);
+  assert.equal(first.evidence.length,1);
+  assert.equal(first.evidence[0].finding.cause,'缺少次键');
+  const git=(...args:string[])=>execFileSync('git',['-C',h.project.cwd,...args],{encoding:'utf8'}).trim();
+  const commit=(message:string)=>git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm',message);
+  writeFileSync(join(h.project.cwd,'old.txt'),'before');
+  git('add','.');
+  commit('feat: add feature');
+  writeFileSync(join(h.project.cwd,'old.txt'),'after');
+  git('add','.');
+  commit('fix(api): ISSUE-2 分页修复\n\nRoot cause: sort order');
+  const old='git:'+git('rev-parse','HEAD');
+  const history=await h.w.causeHistory(h.id,true);
+  assert.equal(history.evidence.length,2);
+  assert.equal(history.evidence.find(item=>item.id===old)?.finding.cause,'sort order');
+  const key=randomUUID(), ids=[old,'fix:'+id];
+  const client=h.connect();
+  try {
+    await assert.rejects(client.request('causeAnalyze',{project:h.project,id:key,causeIds:ids,agent:'codex'}),/确认授权/);
+    await assert.rejects(h.w.causeAnalyze(h.id,key,['fix:unknown'],'codex'),/不可用/);
+    const session=await h.w.causeAnalyze(h.id,key,ids,'codex');
+    assert.equal(await h.w.causeAnalyze(h.id,key,ids,'codex'),session);
+    await assert.rejects(h.w.causeAnalyze(h.id,key,[old],'codex'),/编号/);
+    await h.detach();
+    const updated=await until(async()=>{
+      const result=await client.request('causeHistory',{project:h.project});
+      return result.analysis?.state==='completed' && result;
+    }).finally(()=>h.attach());
+    assert.equal(updated.evidence[0].finding.cause,'分页排序不稳定');
+    assert.equal(updated.analysis?.session,session);
+    assert.equal((await h.w.causeHistory(h.id,true)).evidence.find(item=>item.id===old)?.analysis,session);
+    writeFileSync(join(h.project.cwd,'old.txt'),'another');
+    git('add','.');
+    commit('fix: 越界分组');
+    await h.w.causeAnalyze(h.id,randomUUID(),['fix:'+id,'git:'+git('rev-parse','HEAD')],'agy');
+    const rejected=await until(async()=>{
+      const result=await h.w.causeHistory(h.id,false);
+      return result.analysis?.state==='failed' && result;
+    });
+    assert.equal(rejected.evidence[0].analysis,session);
+  } finally {client.close();}
+});
+
+test('修复引用已选经验的快照，独立回放不进入根因分析', async t=>{
+  const {h,item,action,plan,git}=await replayProject(t);
+  writeFileSync(join(h.project.cwd,'demo.txt'),'regression');
+  git('add','demo.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','new regression');
+  const other=h.w.addProject({...h.project,name:'other',cwd:join(h.project.cwd,'other')});
+  const draft={cause:'数据竞争',keywords:'并发',prevention:'检查两个写入者的执行顺序',shared:true,applied:false};
+  h.w.saveLesson(other,draft,['ticket:PRIVATE-1']);
+  const option=h.w.lessonOptions(h.id)[0];
+  const input={issue:'并发测试',acceptance:'检查',scope:'demo.txt',command:item.command,limit:0,agent:'codex' as const};
+  const id=randomUUID();
+  await h.w.fixStart(h.id,id,input,action.id,[option]);
+  h.w.saveLesson(other,{...draft,shared:false,previous:option},[]);
+  await assert.rejects(h.w.fixStart(h.id,randomUUID(),input,action.id,[option]),/重新选择/);
+  const report=await until(async()=>{
+    const data=await h.w.fixReport(h.id,id);
+    return data.phase==='passed' && data;
+  });
+  assert.equal(report.guidance,draft.cause+'\n'+draft.prevention);
+  for(const remote of [report.main!,report.reviewer!]){
+    const local=await h.w.viewHostSession(h.project.target,remote);
+    const prompt=h.w.store.history(local.id).messages.find(m=>m.kind==='user')!.body;
+    assert.ok(prompt.includes(draft.prevention));
+    assert.ok(!prompt.includes('PRIVATE-1'));
+  }
+  const batch=randomUUID();
+  await h.w.replayStart(h.id,batch,plan);
+  const trial=await until(async()=>{
+    const [row]=await h.w.replayResults(h.id,batch);
+    return row.phase==='passed' && row;
+  });
+  assert.equal((await h.w.fixReport(h.id,trial.id)).guidance,undefined);
+  assert.equal((await h.w.causeHistory(h.id,false)).evidence.length,1);
+});
+
+async function batchProject(t:TestContext,command='true') {
+  const {h,fix,action,id}=await fixProject(t,command);
+  const base=await h.w.fixBatchBase(h.id);
+  const items=[1,2,3].map(i=>({issue:'TEST-'+i,acceptance:fix.acceptance,scope:fix.scope}));
+  const plan={name:'分页修复',base,parallel:1,items,agent:fix.agent,command,limit:0};
+  const report=()=>h.w.fixBatchReport(h.id,id);
+  return {h,action,id,plan,report};
+}
+
+test('批量修复校验整批授权和版本，重复请求只创建一批，离线时跳过阻塞项并固定基准',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const start=()=>h.w.fixBatchStart(h.id,id,plan,action.id);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  assert.equal(plan.base.head,git('rev-parse','HEAD'));
+  await assert.rejects(client.request('fixBatchStart',{id,fixBatch:plan,project:h.project}),/授权/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,command:'false'},action.id),/变更/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,parallel:4},action.id),/并发/);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,base:{...plan.base,head:'a'.repeat(40)}},action.id),/基准/);
+  plan.items[2].scope='../private';
+  await assert.rejects(start(),/第 3 项/);
+  assert.deepEqual(await h.w.fixBatches(h.id),[]);
+  assert.deepEqual(await h.w.fixList(h.id),[]);
+  plan.items[2].scope='demo.txt';
+  plan.items[0].acceptance='缺少结论';
+  assert.deepEqual(await Promise.all([start(),start()]),[id,id]);
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,name:'另一个批次'},action.id),/编号/);
+  const first=await report();
+  assert.equal(first.queued,2);
+  assert.equal(first.total,3);
+  assert.equal(first.items[0].batch,id);
+  assert.ok(!('command' in first.items[0]));
+  const other={...h.project,cwd:h.project.cwd+'-other'};
+  await assert.rejects(client.request('fixBatchReport',{project:other,id}),/没有该批次/);
+  await assert.rejects(client.request('fixBatchChange',{project:other,id,revision:first.revision,key:'cancel',confirmed:true}),/批次已变化/);
+  await h.w.fixBatchChange(h.id,id,first.revision,'pause');
+  await assert.rejects(h.w.fixBatchChange(h.id,id,first.revision,'cancel'),/批次已变化/);
+  git('checkout','-q','-b','other');
+  writeFileSync(join(h.project.cwd,'another.txt'),'next');
+  git('add','another.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','new base');
+  assert.equal(await start(),id);
+  const blocked=await until(async()=>{const row=await report();return row.blocked===1 && row;});
+  assert.equal(blocked.queued,2);
+  assert.equal(blocked.paused,true);
+  assert.match(blocked.items[0].reason!,/结论/);
+  await h.w.fixBatchChange(h.id,id,blocked.revision,'resume');
+  const failed=await h.w.fixReport(h.id,first.items[0].id);
+  await assert.rejects(h.w.fixDecision(h.id,failed.id,failed.steps.length,'resume','核对完成'),/并发/);
+  await h.detach();
+  const result=await until(async()=>{
+    const row=await client.request('fixBatchReport',{project:h.project,id});
+    return row.completed===2 && row;
+  }).finally(()=>h.attach());
+  assert.deepEqual(result.items.map(item=>item.phase),['blocked','passed','passed']);
+  assert.deepEqual(result.items[1].paths,['demo.txt']);
+  const last=await h.w.fixReport(h.id,result.items[2].id);
+  assert.equal(last.baseHead,plan.base.head);
+  assert.equal(last.tree!.base,'refs/heads/main');
+  assert.notEqual(last.tree!.cwd,failed.tree!.cwd);
+  assert.ok(!existsSync(join(last.tree!.cwd,'another.txt')));
+  await h.w.fixDecision(h.id,failed.id,failed.steps.length,'close');
+  assert.equal((await h.w.fixBatches(h.id))[0].completed,3);
+  assert.equal((await h.w.causeHistory(h.id,false)).evidence.length,2);
+});
+
+test('批量修复并行执行，聚合两轮审批，取消排队不停止已运行的任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  plan.parallel=2;
+  plan.items[0].acceptance='审批后检查回归测试';
+  plan.items[1].acceptance='审批后核对范围';
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const active=await until(async()=>{const row=await report();return row.items.filter(item=>item.waiting).length===2 && row;});
+  assert.equal(active.queued,1);
+  await h.w.fixBatchChange(h.id,id,active.revision,'cancel');
+  for(const answer of ['yes','allow']){
+    const stage=answer==='yes'?'implementing':'reviewing';
+    const row=await until(async()=>{const data=await report();return data.items.filter(item=>item.phase===stage && item.waiting).length===2 && data;});
+    for(const item of row.items.slice(0,2)){
+      const local=await h.w.viewHostSession(h.project.target,item.waiting!);
+      const request=await h.matches(local.id,s=>s.state==='waiting' && s.requests[0]);
+      await h.w.answer({id:local.id,key:request.key,answer});
+    }
+  }
+  const done=await until(async()=>{const row=await report();return row.completed===3 && row;});
+  assert.deepEqual(done.items.map(item=>item.phase),['passed','passed','closed']);
+  assert.deepEqual(done.items.map(item=>item.interventions),[2,2,0]);
+  const canceled=await h.w.fixReport(h.id,done.items[2].id);
+  assert.equal(canceled.tree,undefined);
+  assert.match(canceled.steps.at(-1)!.detail!,/取消排队/);
+});
+
+test('批量修复重启后保留队列，显式恢复派发才会执行剩余任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t,'echo ran >> "$HOME/counter"; sleep 1');
+  plan.items.pop();
+  const counter=join(h.project.cwd,'..','counter');
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  await until(()=>existsSync(counter));
+  await h.stopService();
+  await h.start();
+  const recover=await report();
+  assert.equal(recover.paused,true);
+  assert.deepEqual(recover.items.map(item=>item.phase),['blocked','queued']);
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  assert.equal((await report()).queued,1);
+  await h.w.fixBatchChange(h.id,id,recover.revision,'resume');
+  const done=await until(async()=>{const row=await report();return row.completed===1 && row;});
+  assert.deepEqual(done.items.map(item=>item.phase),['blocked','passed']);
+  assert.equal(readFileSync(counter,'utf8'),'ran\nran\n');
+});
+
+async function integrationProject(t:TestContext,command:string) {
+  const batch=await batchProject(t,command);
+  const {h,plan}=batch;
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  const original='first-line\nmiddle\nlast-line\n';
+  writeFileSync(join(h.project.cwd,'demo.txt'),original);
+  git('add','demo.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','fixture');
+  plan.base=await h.w.fixBatchBase(h.id);
+  plan.parallel=2;
+  plan.items.pop();
+  for(const [i,item] of plan.items.entries()){
+    item.acceptance=i===0?'集成样例首行':'集成样例末行';
+    item.scope='demo.txt\n'+(i===0?'first.txt':'last.txt');
+  }
+  return {...batch,git,original};
+}
+
+test('集成验收在全批通过后离线合并同一文件和新文件，原始工作树和分支不变',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then grep changed-first demo.txt && grep changed-last demo.txt && cat first.txt last.txt || exit 31; echo combined >> "$HOME/check-log"; fi';
+  const {h,id,action,plan,original,git,report}=await integrationProject(t,command);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const auto={...plan,autoCheck:true};
+  await assert.rejects(client.request('fixBatchStart',{project:h.project,id,fixBatch:auto,confirmed:true}),/授权/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  const waiting=await report();
+  assert.equal(waiting.checks?.[0].state,'waiting');
+  assert.equal(waiting.checkCommand,command);
+  await h.detach();
+  const done=await until(async()=>{
+    const data=await client.request('fixBatchReport',{project:h.project,id});
+    return !!data.checks?.[0].ended && data;
+  }).finally(()=>h.attach());
+  const result=done.checks![0];
+  assert.equal(result.state,'passed',JSON.stringify(result));
+  assert.deepEqual(result.sources,done.items.map(item=>item.id));
+  assert.equal(result.automatic,true);
+  assert.equal(result.count,3);
+  assert.equal(done.checkState,'passed');
+  assert.equal(done.checkSize,2);
+  assert.equal(result.exitCode,0);
+  assert.equal(result.fingerprint?.length,64);
+  assert.match(result.output!,/changed-first\nchanged-last\nonetwo/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal((await report()).checks?.length,1);
+  assert.equal(readFileSync(join(h.project.cwd,'..','check-log'),'utf8'),'combined\n');
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),original);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+  for(const [i,item] of done.items.entries()){
+    const fix=await h.w.fixReport(h.id,item.id);
+    assert.equal(readFileSync(join(fix.tree!.cwd,'demo.txt'),'utf8'),i===0?original.replace('first-line','changed-first'):original.replace('last-line','changed-last'));
+    assert.equal(existsSync(join(fix.tree!.cwd,i===0?'last.txt':'first.txt')),false);
+  }
+});
+
+test('集成验收要求明确授权，按批次验证来源并去重，单项通过但组合失败会保留退出码',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then echo regression; sleep 0.5; exit 17; fi';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const items=await until(async()=>{const data=await report();return data.completed===2 && data.items;});
+  const ids=items.map(item=>item.id);
+  const client=h.connect();
+  t.after(()=>client.close());
+  assert.deepEqual((await report()).checks,[]);
+  const op=randomUUID();
+  const start=(sources=ids)=>h.w.fixBatchCheck(h.id,id,op,sources,command);
+  await assert.rejects(client.request('fixBatchCheck',{project:h.project,id,operation:op,checkIds:ids,message:{text:command}}),/授权/);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,op,ids,'false'),/命令/);
+  await assert.rejects(start([ids[0],randomUUID()]),/不属于/);
+  await assert.rejects(start([ids[0],ids[0]]),/重复/);
+  await assert.rejects(start([ids[0]]),/两项/);
+  await assert.rejects(client.request('fixBatchCheck',{project:{...h.project,cwd:h.project.cwd+'other'},id,operation:op,checkIds:ids,message:{text:command},confirmed:true}),/项目/);
+  assert.deepEqual(await Promise.all([start(),start(ids.toReversed())]),[op,op]);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command),/正在集成/);
+  const failed=await until(async()=>{const data=await report();return !!data.checks?.[0]?.ended && data;});
+  assert.equal(failed.checks!.length,1);
+  assert.equal(failed.checks![0].state,'failed',JSON.stringify(failed.checks));
+  assert.equal(failed.checks![0].exitCode,17);
+  assert.match(failed.checks![0].output!,/regression/);
+  assert.ok(failed.items.every(item=>item.phase==='passed'));
+  const first=await h.w.fixReport(h.id,ids[0]);
+  writeFileSync(join(first.tree!.cwd,'first.txt'),'changed after review');
+  const newID=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  const stale=await until(async()=>{const row=(await report()).checks?.[0];return row?.id===newID && !!row.ended && row;});
+  assert.equal(stale.state,'stale');
+  assert.equal(stale.source,ids[0]);
+  assert.equal(stale.exitCode,undefined);
+  assert.equal(await start(),op);
+  assert.equal((await report()).checks?.length,2);
+});
+
+test('集成验收发现真实冲突时不运行命令，撤销自动验收后仍可手动选择已通过的修复',async t=>{
+  const command='echo once >> "$HOME/log-check"';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  plan.items.push({issue:'TEST-3',scope:'demo.txt',acceptance:'标准修复'});
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const waiting=(await report()).checks![0];
+  await h.w.fixBatchSkipCheck(h.id,id,waiting.id);
+  await assert.rejects(h.w.fixBatchSkipCheck(h.id,id,waiting.id),/刷新/);
+  const done=await until(async()=>{const data=await report();return data.completed===3 && data;});
+  assert.equal(done.checks![0].state,'skipped');
+  const ids=[done.items[0].id,done.items[2].id];
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  const conflict=await until(async()=>{const row=(await report()).checks?.[0];return row?.id===op && !!row.ended && row;});
+  assert.equal(conflict.state,'conflict',JSON.stringify(conflict));
+  assert.deepEqual(conflict.conflicts,['demo.txt']);
+  assert.equal(conflict.exitCode,undefined);
+  const [summary]=await h.w.fixBatches(h.id);
+  assert.equal(summary.checkState,'conflict');
+  assert.equal(summary.checkSize,2);
+  assert.equal(readFileSync(join(h.project.cwd,'..','log-check'),'utf8'),'once\nonce\nonce\n');
+});
+
+test('集成验收期间改动受验内容会使结果失效，服务重启后不重放验收命令',async t=>{
+  const command='if [ -f first.txt ] && [ -f last.txt ]; then echo run >> "$HOME/combined"; if [ -f "$HOME/wait" ]; then sleep 1; else echo tampered > demo.txt; fi; fi';
+  const {h,id,plan,action,report}=await integrationProject(t,command);
+  const counter=join(h.project.cwd,'..','combined');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const completed=await until(async()=>{const row=await report();return !!row.checks?.[0]?.ended && row;});
+  assert.equal(completed.checkState,'invalid');
+  assert.match(completed.checks![0].detail!,/内容发生变化/);
+  const ids=completed.items.map(i=>i.id);
+  writeFileSync(join(h.project.cwd,'..','wait'),'');
+  const operation=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,command);
+  await until(()=>readFileSync(counter,'utf8')==='run\nrun\n');
+  await h.stopService();
+  await h.start();
+  const recovery=await report();
+  assert.equal(recovery.checks![0].state,'interrupted');
+  assert.equal(recovery.checks![1].state,'invalid');
+  assert.equal(await h.w.fixBatchCheck(h.id,id,operation,ids,command),operation);
+  await sleep(1250);
+  assert.equal(readFileSync(counter,'utf8'),'run\nrun\n');
+  assert.equal((await report()).checks?.length,2);
+});
+
+test('集成验收只自动处理全批通过的修复，阻塞项关闭后仍能验收其余任务',async t=>{
+  const {h,id,plan,action,report}=await integrationProject(t,'true');
+  plan.items.push({issue:'TEST-3',acceptance:'缺少结论',scope:'demo.txt'});
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},action.id);
+  const current=await until(async()=>{const row=await report();return row.completed===2 && row.blocked===1 && row;});
+  assert.equal(current.checkState,'waiting');
+  const invalid=current.items.map(item=>item.id);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),invalid,'true'),/未通过/);
+  const blocked=await h.w.fixReport(h.id,invalid[2]);
+  await h.w.fixDecision(h.id,blocked.id,blocked.steps.length,'close');
+  assert.equal((await report()).checkState,'skipped');
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),invalid.slice(0,2),'true');
+  const partial=await until(async()=>{const row=await report();return row.checks?.[0].id===op && !!row.checks[0].ended && row;});
+  assert.equal(partial.checkState,'passed');
+  assert.equal(partial.checkSize,2);
+  assert.equal(partial.total,3);
+});
+
+test('交付工作树移动失败后回收分支，可用相同编号重试',async t=>{
+  interceptGit(t,`if test "$3 $4" = "worktree move" && ! test -f "$HOME/move-failed"; then
+    basename "$6" > "$HOME/move-failed"
+    echo "move failed" >&2
+    exit 1
+  fi`);
+  const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const check=await until(async()=>{const item=(await report()).checks?.[0];return item?.delivery?.state==='failed' && item;});
+  assert.match(check.delivery!.detail!,/move failed/);
+  const treeId=readFileSync(join(h.project.cwd,'..','move-failed'),'utf8').trim();
+  assert.equal(git('branch','--list','maestro/'+treeId),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+  assert.equal(await h.w.fixBatchDeliver(h.id,id,check.id,check.fingerprint!),treeId);
+  const ready=await until(async()=>{const item=(await report()).checks![0].delivery!;return item.state!=='creating' && item;});
+  assert.equal(ready.state,'ready',JSON.stringify(ready));
+  assert.equal(ready.tree!.id,treeId);
+});
+
+test('批量归档在签署提交前拒绝超长授权范围，仍可取消归档后提交',async t=>{
+  const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+  git('config','user.name','Test');
+  git('config','user.email','test@invalid');
+  for(const item of plan.items)item.scope+='\n'+item.issue+'/src'.repeat(300);
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const check=await until(async()=>{const c=(await report()).checks?.[0];return c?.delivery?.state==='ready' && c;});
+  const preview=await h.w.shipPreview(h.id,check.id,true);
+  await assert.rejects(h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,archive:true}),/2000/);
+  assert.deepEqual(await h.w.shipList(h.id),[]);
+  await h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,archive:false});
+  await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+});
+
+for(const length of [3300,4100]){
+  test('批量交付归档保留每个任务的完整验收条件 '+length,async t=>{
+    const {h,id,action,plan,git,report}=await integrationProject(t,'true');
+    git('config','user.name','Test');
+    git('config','user.email','test@invalid');
+    for(const item of plan.items){
+      item.acceptance+='条件开始'+'验'.repeat(length)+'条件结束';
+      item.scope+='\n'+'src/'.repeat(300)+'lib';
+    }
+    const expected=plan.items.map(item=>item.issue+' '+item.acceptance).join('\n');
+    await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+    const check=await until(async()=>{const item=(await report()).checks?.[0];return item?.delivery?.state==='ready' && item;});
+    const preview=await h.w.shipPreview(h.id,check.id,true);
+    await h.w.shipStart(h.id,check.id,true,preview.snapshot.fingerprint,{...preview,push:false,archive:true});
+    await until(async()=>(await h.w.shipList(h.id))[0]?.state==='done');
+    const [saved]=(await h.w.replayCatalog(h.id)).cases;
+    assert.equal(saved.scope.split('\n').length,4);
+    assert.equal(saved.acceptance.length,expected.length);
+    assert.equal(saved.acceptance,expected);
+    if(length===4100){
+      const trial={cases:[saved.id],variants:[{agent:plan.agent,model:'',effort:''}],limit:0};
+      await assert.rejects(h.w.replayStart(h.id,randomUUID(),trial),/验收条件.*8000/);
+      assert.equal((await h.w.replayCatalog(h.id)).batches.length,0);
+    }
+  });
+}
+
+test('交付工作树在全批集成验收通过后离线创建，支持会话审阅和复核，重复请求不会覆盖文件',async t=>{
+  const previousPath=process.env.PATH;
+  process.env.PATH=dir+':'+previousPath;
+  t.after(()=>{process.env.PATH=previousPath;});
+  const cmd='if [ -f first.txt ] && [ -f last.txt ]; then echo ok >> "$HOME/delivery-log"; fi';
+  const {h,id,action,plan,original,git,report}=await integrationProject(t,cmd);
+  const client=h.connect();
+  t.after(()=>client.close());
+  const auto={...plan,autoCheck:true,autoDeliver:true};
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...auto,autoCheck:false},action.id),/授权/);
+  await assert.rejects(client.request('fixBatchAutoStart',{project:h.project,id,fixBatch:auto,confirmed:true}),/授权/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal((await report()).checks?.[0].delivery?.state,'waiting');
+  await h.detach();
+  const check=await until(async()=>{
+    const row=await client.request('fixBatchReport',{project:h.project,id});
+    const item=row.checks![0];
+    return item.delivery && !['waiting','creating'].includes(item.delivery.state) && item;
+  }).finally(()=>h.attach());
+  const delivery=check.delivery!;
+  assert.equal(delivery.state,'ready',JSON.stringify(delivery));
+  assert.equal(check.state,'passed');
+  const tree=delivery.tree!;
+  assert.equal(tree.branch,'maestro/'+tree.id);
+  assert.equal(tree.base,plan.base.branch);
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:tree.cwd,encoding:'utf8'}).trim(),plan.base.head);
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'changed-first\nmiddle\nchanged-last\n');
+  assert.equal(readFileSync(join(tree.cwd,'first.txt'),'utf8'),'one');
+  assert.equal(readFileSync(join(tree.cwd,'last.txt'),'utf8'),'two');
+  assert.equal(readFileSync(join(h.project.cwd,'demo.txt'),'utf8'),original);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(readFileSync(join(h.project.cwd,'..','delivery-log'),'utf8'),'ok\n');
+  const opened=await h.w.viewHostSession(h.project.target,delivery.session!);
+  assert.equal(opened.projectId,h.id);
+  assert.equal(h.w.store.tree(opened.id)?.id,tree.id);
+  assert.equal(h.w.store.session(opened.id).nativeId,null);
+  assert.deepEqual((await h.w.reviewFiles(opened.id)).files.sort(),['demo.txt','first.txt','last.txt']);
+  assert.match(await h.w.reviewDiff(opened.id,'','demo.txt'),/changed-last/);
+  const note=h.w.store.history(opened.id).messages.find(item=>item.kind==='notice');
+  assert.ok(note?.body.includes(check.fingerprint!));
+  assert.equal((await h.w.fixBatches(h.id))[0].deliveryState,'ready');
+  const verify=()=>h.w.fixDeliveryVerify(h.id,id,check.id,check.fingerprint!);
+  assert.equal(await verify(),true);
+  writeFileSync(join(tree.cwd,'demo.txt'),'hand edit');
+  await assert.rejects(verify(),/交付内容/);
+  await h.w.fixBatchStart(h.id,id,auto,action.id);
+  assert.equal(await h.w.fixBatchDeliver(h.id,id,check.id,check.fingerprint!),tree.id);
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'hand edit');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,4);
+});
+
+test('交付工作树只取手动验收选中的修复，校验授权、项目和内容，验证失败可安全重试',async t=>{
+  const {h,id,action,plan,git,report,original}=await integrationProject(t,'true');
+  plan.items.push({issue:'TEST-3',scope:'demo.txt',acceptance:'标准修复'});
+  await h.w.fixBatchStart(h.id,id,plan,action.id);
+  const all=await until(async()=>{const row=await report();return row.completed===3 && row;});
+  const ids=all.items.slice(0,2).map(i=>i.id);
+  const op=await h.w.fixBatchCheck(h.id,id,randomUUID(),ids,plan.command);
+  const check=await until(async()=>{const row=(await report()).checks?.[0];return !!row?.ended && row;});
+  assert.equal(check.state,'passed');
+  assert.equal(check.delivery,undefined);
+  const fingerprint=check.fingerprint!;
+  const client=h.connect();
+  t.after(()=>client.close());
+  const params={project:h.project,id,operation:op,key:fingerprint};
+  await assert.rejects(client.request('fixBatchDeliver',params),/授权/);
+  await assert.rejects(client.request('fixBatchDeliver',{...params,confirmed:true,project:{...h.project,cwd:h.project.cwd+'other'}}),/本批次/);
+  await assert.rejects(h.w.fixBatchDeliver(h.id,id,op,'0'.repeat(64)),/验收内容/);
+  await assert.rejects(h.w.fixBatchDeliver(h.id,randomUUID(),op,fingerprint),/本批次/);
+  const first=await h.w.fixReport(h.id,ids[0]);
+  const file=join(first.tree!.cwd,'first.txt');
+  writeFileSync(file,'unverified');
+  const deliver=()=>h.w.fixBatchDeliver(h.id,id,op,fingerprint);
+  const intended=await deliver();
+  const failed=await until(async()=>{const d=(await report()).checks?.[0].delivery;return d?.state==='failed' && d;});
+  assert.match(failed.detail!,/工作树/);
+  assert.equal(git('branch','--list','maestro/'+intended),'');
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,4);
+  writeFileSync(file,'one');
+  git('checkout','-qb','newer');
+  writeFileSync(join(h.project.cwd,'new.txt'),'from a later version');
+  git('add','new.txt');
+  git('-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','newer');
+  assert.deepEqual(await Promise.all([deliver(),deliver()]),[intended,intended]);
+  const ready=await until(async()=>{const d=(await report()).checks?.[0].delivery;return d?.state!=='creating' && d;});
+  assert.equal(ready.state,'ready',JSON.stringify(ready));
+  const tree=ready.tree!;
+  assert.equal(tree.id,intended);
+  assert.ok(!existsSync(join(tree.cwd,'new.txt')));
+  assert.equal(readFileSync(join(tree.cwd,'demo.txt'),'utf8'),'changed-first\nmiddle\nchanged-last\n');
+  const session=await h.w.viewHostSession(h.project.target,ready.session!);
+  const notice=h.w.store.history(session.id).messages.find(item=>item.kind==='notice')!;
+  assert.match(notice.body,/2\/3/);
+  assert.doesNotMatch(notice.body,/TEST-3/);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,5);
+  await h.stopService();
+  await h.start();
+  assert.equal(await deliver(),intended);
+  assert.equal((await report()).checks![0].delivery!.session,ready.session);
+  h.w.archiveTree(tree.id,true);
+  await assert.rejects(h.w.cleanTree(tree.id,await h.w.inspectTree(tree.id)),/尚有文件/);
+  writeFileSync(join(tree.cwd,'demo.txt'),original);
+  rmSync(join(tree.cwd,'first.txt'));
+  rmSync(join(tree.cwd,'last.txt'));
+  await h.w.cleanTree(tree.id,await h.w.inspectTree(tree.id));
+  assert.equal((await report()).checks![0].delivery!.state,'cleaned');
+  await assert.rejects(deliver(),/已清理/);
+});
+
+test('交付工作树不为集成验收失败的结果创建分支',async t=>{
+  const {h,id,action,plan,git,report}=await integrationProject(t,'test ! -f first.txt || test ! -f last.txt');
+  await h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true,autoDeliver:true},action.id);
+  const item=await until(async()=>{const row=(await report()).checks?.[0];return !!row?.ended && row;});
+  assert.equal(item.state,'failed');
+  assert.equal(item.delivery?.state,'skipped');
+  await assert.rejects(h.w.fixBatchDeliver(h.id,id,item.id,item.fingerprint!),/已通过/);
+  assert.equal(git('worktree','list','--porcelain').match(/^worktree /gm)?.length,3);
+});
+
+test('发布分支创建后清理失败，重启后复用已签署提交',async t=>{
+  interceptGit(t,`if test "$3 $4" = "worktree remove" && ! test -e "$HOME/cleanup-failed"; then
+    touch "$HOME/cleanup-failed"
+    echo "cleanup failed" >&2
+    exit 1
+  fi`);
+  const {h,fix,id,action}=await fixProject(t,'true');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Fixture');
+  git('config','user.email','test@invalid');
+  await h.w.fixStart(h.id,id,fix,action.id);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const preview=await h.w.shipPreview(h.id,id,false);
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false});
+  const stopped=await until(async()=>{const [row]=await h.w.shipList(h.id);return row.stopped&&row;});
+  assert.equal(stopped.state,'commit');
+  assert.match(stopped.detail,/cleanup failed/);
+  const commit=git('rev-parse','refs/heads/'+preview.branch);
+  await h.stopService();
+  await h.start();
+  await h.w.shipControl(h.id,id,stopped.updated,'continue');
+  const final=await until(async()=>{const [row]=await h.w.shipList(h.id);return (row.stopped||row.state==='done')&&row;});
+  assert.equal(final.state,'done',final.detail);
+  assert.equal(final.commit,commit);
+  assert.equal(git('rev-parse','refs/heads/'+preview.branch),commit);
+  assert.equal((await h.w.replayCatalog(h.id)).cases[0].fixed,commit);
+});
+
+test('发布链路在隔离远端签署提交、创建 MR、按 CI 与讨论自动返修并复核新版本',async t=>{
+  const {h,fix,id,action}=await fixProject(t,'test "$(cat demo.txt)" != first');
+  fix.limit=0;
+  const root=join(h.project.cwd,'..');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Fixture');
+  git('config','user.email','test@invalid');
+  git('init','-q','--bare',join(root,'remote.git'));
+  git('push','-q',join(root,'remote.git'),'HEAD:refs/heads/main','HEAD:refs/heads/stable');
+  const bridge=join(root,'bridge.sh');
+  writeFileSync(bridge,'#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "$HOME/remote.git";; *git-receive-pack*) exec git-receive-pack "$HOME/remote.git";; *) exit 1;; esac\n',{mode:0o700});
+  git('config','core.sshCommand',quote(bridge));
+  git('remote','add','origin','git@gitlab.example.com:team/repo.git');
+  writeFileSync(join(root,'release-fixture.py'),`
+import subprocess, sys, json
+from pathlib import Path
+home=Path.home()
+log=home/'writes'
+def git(*args):
+    return subprocess.check_output(['git','-C',str(home/'remote.git'),*args]).decode().strip()
+method=sys.argv[5]
+endpoint=sys.argv[-1]
+if method!='GET':
+    with log.open('a') as output:
+        print(method,endpoint,file=output)
+    payload=json.load(sys.stdin)
+if endpoint=='projects/team%2Frepo':
+    if (home/'reject-first-push').exists():
+        sys.exit(1)
+    print(json.dumps(dict(id=9,default_branch='main')))
+    sys.exit(0)
+ref=git('for-each-ref','--format=%(refname:short)','refs/heads/maestro-release')
+head=git('rev-parse',ref)
+base=git('rev-list','--max-parents=0',ref)
+fixed=git('show',head+':demo.txt')=='ci-fixed'
+info=dict(iid=1,title='test',state='opened',source_branch=ref,target_branch='stable',sha=head,
+          web_url='https://gitlab.example.com/team/repo/-/merge_requests/1',source_project_id=9,
+          changes_count='1',diff_refs=dict(head_sha=head,base_sha=base),
+          head_pipeline=dict(id=11,sha=head,status='success' if fixed else 'failed'))
+threads={'ab':5,'cd':7}
+def discussion(key):
+    notes=[dict(id=threads[key],resolvable=True,resolved=(home/('resolved-'+key)).exists(),body='远端返修样例 $demo',
+                position=dict(new_path='demo.txt',new_line=threads[key]+10))]
+    if (home/('posted-'+key)).exists():notes.append(json.loads((home/('posted-'+key)).read_text()))
+    if key=='cd' and (home/'new-reply').exists():notes.append(dict(id=10,body='新增意见'))
+    return dict(id=key,notes=notes)
+if '/merge_requests?' in endpoint: result=[]
+elif endpoint.endswith('/notes'):
+    assert head in payload['body']
+    key=endpoint.split('/')[-2]
+    result=dict(id=threads[key]+1,body=payload['body'],author=dict(id=18,username='fixture'))
+    with (home/('posted-'+key)).open('x') as posted:json.dump(result,posted)
+elif '/discussions/' in endpoint:
+    key=endpoint.split('/')[-1]
+    if method=='PUT':
+        if key=='cd' and not (home/'failed-put').exists():
+            (home/'failed-put').touch()
+            sys.exit(1)
+        (home/('resolved-'+key)).touch(exist_ok=False)
+    result=discussion(key)
+elif '/discussions?' in endpoint:result=[discussion(key) for key in threads]
+elif '/diffs?' in endpoint:result=[dict(new_path='demo.txt')]
+elif '/statuses?' in endpoint:
+    result=[dict(name='unit',sha=head,ref=ref,pipeline_id=11,status='success' if fixed else 'failed'),
+            dict(name='deploy',sha=head,ref=ref,pipeline_id=11,status='skipped')]
+    if fixed:
+        ci=json.loads((home/'.config/maestro/jenkins.json').read_text())['url']
+        result.append(dict(name='old-build',sha=head,ref=ref,pipeline_id=11,status='failed',target_url=ci+'/job/unit/1/console'))
+        result.extend([dict(name='other-branch',sha=head,ref='other',pipeline_id=12,status='failed'),
+                       dict(name='old-pipeline',sha=head,ref=ref,pipeline_id=10,status='failed')])
+elif '/jobs?' in endpoint:result=[dict(name='unit',commit=dict(id=head),failure_reason='script_failure')]
+else:
+    if method=='GET' and (home/'closed').exists():info['state']='closed'
+    result=info
+print(json.dumps(result))
+`);
+  await h.w.fixStart(h.id,id,fix,action.id);
+  const decision=await until(async()=>{const run=await h.w.fixReport(h.id,id);return run.phase==='blocked'&&run;});
+  await h.w.fixDecision(h.id,id,decision.steps.length,'resume','必须保留既有排序');
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.repo,'gitlab.example.com/team/repo');
+  assert.deepEqual(preview.paths,['demo.txt']);
+  const builds:string[]=[];
+  const queueReads:number[]=[];
+  let queued=true;
+  let running=true;
+  const ci=createServer((req,res)=>{
+    if (req.method==='POST'){
+      let data='';
+      req.on('data',chunk=>data+=chunk);
+      req.on('end',()=>{
+        const sha=new URLSearchParams(data).get('GIT_COMMIT')!;
+        builds.push(sha);
+        res.writeHead(201,{Location:base+'/queue/item/'+(100+builds.length)+'/'}).end();
+      });
+      return;
+    }
+    const queue=req.url?.match(/^\/queue\/item\/(\d+)\/api\//);
+    if(queue){
+      const id=Number(queue[1]);
+      queueReads.push(id);
+      const number=id-100;
+      const executable=number===2 && queued?undefined:{number,url:base+'/job/unit/'+number+'/'};
+      return res.end(JSON.stringify({id,cancelled:false,executable}));
+    }
+    const number=Number(req.url?.match(/^\/job\/unit\/(\d+)\/api\//)?.[1]);
+    if(!number)return res.writeHead(404).end();
+    res.end(JSON.stringify({number,queueId:number+100,building:number===2 && running,result:'SUCCESS',
+      actions:[{lastBuiltRevision:{SHA1:builds[number-1]}}]}));
+  });
+  ci.listen(0,'127.0.0.1');
+  await once(ci,'listening');
+  t.after(()=>{ci.close();});
+  const address=ci.address();
+  assert.ok(address&&typeof address==='object');
+  const base='http://127.0.0.1:'+address.port;
+  mkdirSync(join(root,'.config/maestro'),{recursive:true});
+  writeFileSync(join(root,'.config/maestro/jenkins.json'),JSON.stringify({url:base}),{mode:0o600});
+  const policy={...preview,target:'stable',push:true,archive:true,review:true,reply:true,resolve:true,limit:1,jenkins:base+'/job/unit/',trigger:true};
+  await assert.rejects(h.w.shipStart(h.id,id,false,'bad',policy),/发布内容/);
+  await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,remoteKey:'bad'}),/仓库/);
+  for(const target of ['bad branch','not-created',preview.branch]){
+    await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,target}),/分支/);
+  }
+  assert.equal(git('branch','--list','maestro-release/*'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false});
+  const saved=await until(async()=>{const [s]=await h.w.shipList(h.id);return s.state==='done' && s;});
+  const original=await h.w.fixReport(h.id,id);
+  writeFileSync(join(original.tree!.cwd,'demo.txt'),'later edits');
+  const signed=await h.w.shipPreview(h.id,id,false);
+  assert.equal(signed.commit,saved.commit);
+  assert.deepEqual(signed.paths,['demo.txt']);
+  git('update-ref','refs/heads/'+saved.local,saved.base);
+  await assert.rejects(h.w.shipPreview(h.id,id,false),/本地提交/);
+  git('update-ref','refs/heads/'+saved.local,saved.commit!);
+  writeFileSync(join(root,'reject-first-push'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...policy,target:'main'});
+  const stopped=await until(async()=>{const [s]=await h.w.shipList(h.id);return s.stopped && s;});
+  assert.equal(stopped.state,'push');
+  assert.ok(stopped.canPublishCommit);
+  assert.equal((await h.w.shipPreview(h.id,id,false)).commit,saved.commit);
+  rmSync(join(root,'reject-first-push'));
+  writeFileSync(join(root,'closed'),'');
+  await h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,policy);
+  const waitForShipment=async(jenkinsState?:string)=>{
+    const end=Date.now()+65000;
+    while(Date.now()<end){
+      const [row]=await h.w.shipList(h.id);
+      assert.doesNotMatch(row.detail,/需核对检查 .*SKIPPED/);
+      if(row.stopped || row.detail.includes('等待人工确认合并') ||
+        (jenkinsState && !row.busy && row.checks?.some(c=>c.name==='Jenkins' && c.state===jenkinsState)))return row;
+      await sleep(200);
+    }
+    assert.fail('等待发布状态超时');
+  };
+  const stale=await waitForShipment();
+  assert.equal(stale.state,'trigger',JSON.stringify(stale));
+  assert.equal(stale.target,'stable');
+  assert.equal(builds.length,0);
+  await h.w.shipControl(h.id,id,stale.updated,'continue');
+  const stillClosed=await waitForShipment();
+  assert.equal(stillClosed.state,'trigger');
+  assert.equal(builds.length,0);
+  rmSync(join(root,'closed'));
+  await h.w.shipControl(h.id,id,stillClosed.updated,'continue');
+  const failed=await waitForShipment();
+  assert.ok(failed.stopped && failed.state==='reply',JSON.stringify(failed));
+  assert.ok(existsSync(join(root,'resolved-ab')) && existsSync(join(root,'posted-cd')));
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  await h.stopService();
+  await h.start();
+  writeFileSync(join(root,'new-reply'),'');
+  await h.w.shipControl(h.id,id,failed.updated,'continue');
+  const changed=await waitForShipment();
+  assert.ok(changed.stopped && changed.state==='reply',JSON.stringify(changed));
+  assert.match(changed.detail,/新回复/);
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  rmSync(join(root,'new-reply'));
+  const replyPath=join(root,'posted-cd');
+  const originalReply=JSON.parse(readFileSync(replyPath,'utf8'));
+  writeFileSync(replyPath,JSON.stringify({...originalReply,body:'仍未修复，请勿关闭'}));
+  await h.w.shipControl(h.id,id,changed.updated,'continue');
+  const edited=await waitForShipment('QUEUED');
+  assert.ok(edited.stopped && edited.state==='reply',JSON.stringify(edited));
+  assert.match(edited.detail,/回复.*变化/);
+  assert.ok(!existsSync(join(root,'resolved-cd')));
+  writeFileSync(replyPath,JSON.stringify(originalReply));
+  await h.w.shipControl(h.id,id,edited.updated,'continue');
+  const waiting=await waitForShipment('QUEUED');
+  assert.ok(!waiting.stopped && waiting.detail.includes('等待本次提交'),JSON.stringify(waiting));
+  queued=false;
+  await h.w.shipControl(h.id,id,waiting.updated,'refresh');
+  const active=await waitForShipment('IN_PROGRESS');
+  assert.ok(!active.stopped && active.detail.includes('等待本次提交'),JSON.stringify(active));
+  running=false;
+  await h.w.shipControl(h.id,id,active.updated,'refresh');
+  const row=await waitForShipment();
+  assert.ok(!row.stopped && row.detail.includes('等待人工确认合并'),JSON.stringify(row));
+  assert.equal(row.repairs?.length,1);
+  const repair=await h.w.fixReport(h.id,row.repairs![0]);
+  for(const remoteId of [repair.main!,repair.reviewer!]){
+    const session=await h.w.viewHostSession(h.project.target,remoteId);
+    await h.w.update(session.id);
+    const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+    assert.equal(prompt.match(/必须保留既有排序/g)?.length,1);
+  }
+  const input=JSON.parse(readFileSync(join(repair.tree!.cwd,'.maestro-fixture-input'),'utf8'));
+  assert.deepEqual(input.map((part:{type:string})=>part.type),['text']);
+  assert.match(input[0].text,/远端返修样例 \$demo/);
+  assert.match(repair.acceptance,/unit FAILURE/);
+  assert.match(repair.acceptance,/demo.txt:15 .*#note_5/);
+  assert.match(repair.acceptance,/demo.txt:17 .*#note_7/);
+  assert.doesNotMatch(repair.acceptance,/deploy|other-branch|old-pipeline/);
+  assert.equal(builds.length,2);
+  assert.deepEqual(queueReads,[101,102,102]);
+  assert.equal(builds.at(-1),row.commit);
+  assert.equal(row.checks?.find(c=>c.name==='Jenkins')?.state,'SUCCESS');
+  assert.equal(row.checks?.find(c=>c.name==='deploy')?.state,'SKIPPED');
+  assert.ok(!row.checks?.some(c=>c.state==='FAILURE'));
+  assert.equal(git('show',row.commit+':demo.txt'),'ci-fixed');
+  assert.match(git('show','-s','--format=%B',row.commit!),/Signed-off-by: Fixture/);
+  assert.equal(git('status','--porcelain'),'');
+  const writes=readFileSync(join(root,'writes'),'utf8').trim().split('\n');
+  assert.deepEqual(writes.map(line=>line.replace(/ projects.*?merge_requests(\/1\/discussions\/)?/,' ').trim()),
+    ['POST','POST ab/notes','PUT ab','POST cd/notes','PUT cd','PUT cd']);
+  assert.ok(existsSync(join(root,'resolved-cd')));
+  assert.equal((await h.w.replayCatalog(h.id)).cases.length,1);
+  await h.w.shipControl(h.id,id,row.updated,'stop');
+  assert.ok((await h.w.shipList(h.id))[0].stopped);
+});
+
+test('效率记录区分人工投入和等待，二级验收按顺序执行且临时失败仅重试一次',async t=>{
+  const {h,action,fix,id}=await fixProject(t,'if ! test -f "$HOME/retried"; then touch "$HOME/retried"; exit 75; fi; echo first');
+  const extra=h.w.saveAction(h.id,{id:'',name:'补充',command:'echo second'}).find(a=>a.name==='补充')!;
+  await h.w.fixStart(h.id,id,{...fix,retryInfra:true,extra:extra.command,issue:'根因提取示例'},action.id,[],extra.id);
+  const done=await until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='passed'&&r;});
+  const text=done.steps.find(step=>step.phase==='checking')?.detail!;
+  assert.match(text,/已重试.*[\s\S]*first[\s\S]*second/);
+  await h.w.effortSave(h.id,id,12);
+  assert.equal((await h.w.efficiency(h.id))[0].minutes,12);
+  const alias=h.w.addProject({...h.project,name:'同目录入口'});
+  const all=efficiencySummary([...await h.w.efficiency(h.id),...await h.w.efficiency(alias)]);
+  assert.equal(all.total,1);
+  assert.equal(all.minutes,12);
+  assert.equal(await h.w.collectLessons(h.id),1);
+  assert.equal(await h.w.collectLessons(h.id),0);
+  const [option]=h.w.lessonOptions(h.id);
+  assert.ok(option.local);
+  const legacy=h.w.saveLesson(h.id,{cause:'历史建议',keywords:'有效',prevention:'检查',shared:false,applied:false},[]);
+  h.w.store.db.prepare("UPDATE cause_lessons SET keywords='C' WHERE id=?").run(legacy);
+  writeFileSync(join(h.project.cwd,'page.txt'),'排序');
+  execFileSync('git',['add','page.txt'],{cwd:h.project.cwd});
+  execFileSync('git',['-c','user.name=Test','-c','user.email=test@invalid','commit','-qm','pagination'],{cwd:h.project.cwd});
+  assert.equal((await h.w.preventionScan(h.id,option))[0]?.path,'page.txt');
+  assert.equal(h.w.preventionWatch(h.id,true).watching,true);
+  const suggestions=await until(()=>h.w.preventionWatch(h.id).matches[0]);
+  assert.match(h.w.preventionWatch(h.id).error||'',/跳过 1 条/);
+  assert.deepEqual(suggestions.paths,['page.txt']);
+  assert.equal(h.w.preventionWatch(h.id,false).watching,false);
+  assert.equal(h.w.collectionSetting(h.id,true),true);
+  assert.equal(h.w.collectionSetting(h.id,false),false);
+  const prevention={...fix,scope:'demo.txt\nregression.test.ts',regression:true,testPath:'regression.test.ts'};
+  const protectedId=randomUUID();
+  await h.w.fixStart(h.id,protectedId,prevention,action.id,[option]);
+  const blocked=await until(async()=>{const r=await h.w.fixReport(h.id,protectedId);return r.phase==='blocked'&&r;});
+  assert.match(blocked.steps.at(-1)!.detail!,/回归测试变更/);
+  await h.w.fixDecision(h.id,protectedId,blocked.steps.length,'close');
+  const closed=(await h.w.efficiency(h.id)).find(r=>r.id===protectedId)!;
+  assert.equal(closed.reasons.close,1);
+  assert.ok(closed.wait>0);
+  const checked=randomUUID();
+  await h.w.fixStart(h.id,checked,{...prevention,acceptance:'添加测试样例'},action.id,[option]);
+  await until(async()=>(await h.w.fixReport(h.id,checked)).phase==='passed');
+});
+
+test('回放策略允许同模型的单 Agent 和交叉审阅对比，并保存定期评估计划',async t=>{
+  const {h,plan}=await replayProject(t);
+  const batch=randomUUID();
+  await h.w.replayStart(h.id,batch,{...plan,variants:[{...plan.variants[0],solo:true,attempts:1},plan.variants[0]]});
+  await h.w.evaluationSave(h.id,batch,24);
+  assert.equal((await h.w.evaluationList(h.id)).batch,batch);
+  const rows=await until(async()=>{const runs=await h.w.replayResults(h.id,batch);return runs.every(r=>r.phase==='passed')&&runs;});
+  for (const [idx,item] of rows.entries()){
+    const run=await h.w.fixReport(h.id,item.id);
+    assert.equal(run.steps.some(s=>s.phase==='reviewing'),idx===1);
+  }
+  const database=new DatabaseSync(join(h.project.cwd,'..','sessions.db'));
+  database.exec("UPDATE evaluations SET due=1");
+  database.close();
+  const scheduled=await until(async()=>(await h.w.evaluationList(h.id)).latest);
+  assert.notEqual(scheduled,batch);
+  for(let i=0;i<2;i++)await until(async()=>{const runs=await h.w.replayResults(h.id,scheduled);return runs[i]?.phase==='passed';});
+  await h.w.evaluationSave(h.id,batch,0);
+  assert.equal((await h.w.evaluationList(h.id)).hours,0);
 });

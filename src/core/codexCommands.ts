@@ -220,12 +220,16 @@ export async function fastCommand(ctx: AgentContext, rpc: Pick<Connection, 'requ
   const fast = option?.serviceTiers?.find(tier => tier.name.toLowerCase() === 'fast' || tier.id === 'priority')?.id
     ?? (option?.additionalSpeedTiers?.some(tier => tier === 'fast' || tier === 'priority') ? 'priority' : undefined);
   const enabled = !!fast && config.features?.fast_mode !== false;
-  const knownTier = thread?.tier ?? ctx.session.serviceTier ?? ctx.previousStatus?.serviceTier;
+  const knownTier = thread?.tier ?? ctx.session.serviceTier ?? (ctx.session.nativeId ? ctx.previousStatus?.serviceTier : undefined);
   if (enabled && knownTier === undefined && (thread || ctx.session.nativeId) && (args === '' || args === 'status'))
     return '尚无法确认此会话的快速档位。请使用 /fast on 或 /fast off 明确设置。';
   const current = knownTier ?? config.service_tier ?? option?.defaultServiceTier;
   const on = enabled && current === fast;
-  if (args === 'status') return enabled ? '快速模式' + (on ? '已开启。' : '已关闭。') : '当前模型或配置不支持快速模式。';
+  if (args === 'status') {
+    if (!enabled) return '当前模型或配置不支持快速模式。';
+    if (knownTier === undefined) ctx.codexStatus({ ...ctx.previousStatus, serviceTier: current ?? 'default' });
+    return on ? '快速模式已开启。' : '快速模式已关闭。';
+  }
   const enable = args === 'on' || !on;
   if (enable && !enabled) throw new Error('当前模型或配置不支持快速模式。可用 /model 查看其他模型。');
   return setTier(enable ? fast! : 'default');

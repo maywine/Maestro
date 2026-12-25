@@ -4,7 +4,7 @@ import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
 import { messageInput, projectInput } from '../core/input.ts';
 import { jsonLines } from '../core/jsonLines.ts';
-import { probeProject, hostDiagnostics, inspectWorktree } from '../core/ssh.ts';
+import { probeProject, hostDiagnostics, inspectHost, inspectWorktree } from '../core/ssh.ts';
 import type { Rpc } from '../core/rpc.ts';
 import { connectAgent } from './agent.ts';
 import { UnconfirmedGoalError } from '../core/codexCommands.ts';
@@ -65,6 +65,22 @@ function control(packet: Control) {
 }
 async function run(job: Job) {
   job.project = projectInput({ ...job.project, target: process.env.MAESTRO_HOST || 'maestro-host' });
+  if (job.mode==='releaseCommit' || job.mode==='releasePreview' || job.mode==='preventionScan') return inspectWorktree(job.project,job,120000);
+  if (job.mode==='releasePreflight'||job.mode==='releaseTrigger' || job.mode==='releaseJenkins') return inspectHost(job.project,'jenkins',{
+    checkOnly:job.mode==='releasePreflight',job:job.ship!.jenkins,commit:job.ship!.commit,trigger:job.mode==='releaseTrigger',
+    queueId:job.ship!.jenkinsQueueId,buildNumber:job.ship!.jenkinsBuild
+  },60000);
+  if (job.mode==='releaseOrigin' || job.mode==='releaseTarget' || job.mode==='releaseValidate' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
+    return inspectHost(job.project,'gitlab',{cwd:job.project.cwd,ship:job.ship,action:job.mode},240000);
+  if (job.mode === 'fixBatchCheck') return inspectWorktree(job.project,job,31 * 60 * 1000);
+  if (job.mode === 'fixBatchDeliver') return inspectWorktree(job.project,job,5 * 60 * 1000);
+  if (job.mode === 'fixDeliveryVerify') return inspectWorktree(job.project,job);
+  if (job.mode === 'fixInspect') {
+    const expected = job.tree?.gitlab;
+    if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);
+    return inspectWorktree(job.project,job,31 * 60 * 1000);
+  }
+  if (job.mode === 'fixBatchBase' || job.mode === 'causeCommits' || job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);
@@ -99,6 +115,8 @@ async function run(job: Job) {
     }
   }
   const ctx: AgentContext = {
+    measureUsage: job.measureUsage,
+    literalPrompt: job.literalPrompt,
     session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },

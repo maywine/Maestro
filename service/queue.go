@@ -147,7 +147,7 @@ func acceptQueuedMessage(tx *sql.Tx, s *session, j job) error {
 
 func (sv *server) launch(next job) {
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &task{input: make(chan control, 32), cancel: cancel, steers: make(map[string]pendingSteer)}
+	t := &task{finished: make(chan struct{}), input: make(chan control, 32), cancel: cancel, steers: make(map[string]pendingSteer)}
 	if next.FromQueue {
 		t.queueKey = next.Operation
 	}

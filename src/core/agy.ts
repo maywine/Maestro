@@ -187,6 +187,8 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
     return { goalStatus, failed: true, note: 'Antigravity 目标已暂停。' + (reasons[reason] || '未知停止原因') + '（' + (reason || '未提供') + '）。' };
   }
   if (result.stopReason === 'cancelled' || cancelled) return '已停止。';
+  if (ctx.literalPrompt && result.stopReason !== 'end_turn')
+    throw new Error('Antigravity 未正常完成自动任务。停止原因是 ' + (result.stopReason || '未知') + '。');
   if (result.stopReason && result.stopReason !== 'end_turn') return 'Antigravity 已结束本轮：' + result.stopReason;
   if (command?.name === 'compact' && result.stopReason === 'end_turn') return 'agy 已处理上下文压缩命令。';
 }

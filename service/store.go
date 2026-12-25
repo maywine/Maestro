@@ -43,6 +43,7 @@ type agentStatus struct {
 	} `json:"context,omitempty"`
 }
 type codexStatus struct {
+	TotalTokens *int64 `json:"totalTokens,omitempty"`
 	agentStatus
 	ServiceTier string `json:"serviceTier,omitempty"`
 	Weekly      *struct {
@@ -51,6 +52,11 @@ type codexStatus struct {
 	} `json:"weekly,omitempty"`
 }
 type session struct {
+	WaitingSince    int64           `json:"waitingSince,omitempty"`
+	DeliveryID      string          `json:"deliveryId,omitempty"`
+	FixMain         bool            `json:"fixMain,omitempty"`
+	FixID           string          `json:"fixId,omitempty"`
+	FixPhase        string          `json:"fixPhase,omitempty"`
 	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
 	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
 	GoalAction      goalAction      `json:"goalAction,omitempty"`
@@ -116,7 +122,7 @@ func openJournal(dir string) (*journal, error) {
  CREATE TABLE IF NOT EXISTS steer_results(operation TEXT PRIMARY KEY,error TEXT);
  UPDATE steer_results SET error='服务重启前未收到追加回执，请核对原会话。' WHERE error IS NULL;`)
 	if err == nil {
-		_, err = db.Exec(directorySchema)
+		_, err = db.Exec(directorySchema + shippingSchema + insightsSchema + fixSchema + fixBatchSchema + integrationSchema + deliverySchema + replaySchema + causeSchema)
 	}
 	if err == nil {
 		_, err = db.Exec("INSERT INTO service SELECT ? WHERE NOT EXISTS (SELECT 1 FROM service)", rand.Text())
@@ -234,6 +240,11 @@ func (j *journal) sync(id string, after int64) (any, error) {
 		err = tx.QueryRow("SELECT d.title,v.revision FROM session_directory d CROSS JOIN directory_version v WHERE d.id=?", id).Scan(&title, &revision)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if s.FixID != "" {
+			if err = tx.QueryRow("SELECT phase FROM fix_runs WHERE id=?", s.FixID).Scan(&s.FixPhase); err != nil {
+				return err
+			}
 		}
 		s.Queue, err = queued(tx, id)
 		if err != nil {

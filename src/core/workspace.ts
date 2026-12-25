@@ -1,6 +1,11 @@
-import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type { Agent, Command, Model, ModelPreference, Probe, ProjectInput, ProjectProbe, SendInput, SyncPage, TurnState, WorkspaceIndex, FixInput, ReplayCase, ReplayPlan, RoutineInput, TreeInspection, MessageInput } from './types.ts';
+import type {ShipPolicy} from './automation.ts';
+import {normalizeCause,scannableLessons,searchKeywords} from './causes.ts';
+import type { BatchAction, FixBatchPlan } from './fixBatches.ts';
+import type { LessonDraft, LessonRef } from './causes.ts';
+import { lessonLibrary, lessonOptions, manageLessons, saveLesson, selectedGuidance } from './lessonStore.ts';
 import { localMac, usesDefaultMacCodex } from './types.ts';
-import { projectAction, pullRequest, type ProjectAction } from './projectTools.ts';
+import { projectAction, pullRequest, jenkinsBuild, type ReviewQuery, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, serviceUpdates, type Release } from './maintenance.ts';
 import { SessionDirectory } from './sessionDirectory.ts';
@@ -12,7 +17,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { agentName, directoryPath, messageInput, projectInput, sshTarget } from './input.ts';
 import { connectService, createRemoteDirectory, readRemoteDirectory, hostExec, listDistributions } from './transport.ts';
-import { liveSessionCommand, sessionCommand } from './commands.ts';
+import { canQueueMessage, liveSessionCommand, sessionCommand, skillCommand } from './commands.ts';
 import { agyVariant } from './models.ts';
 
 type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
@@ -117,16 +122,31 @@ export class Workspace extends EventEmitter {
       const preference = this.store.modelPreference(s.id);
       return {...s, state: 'idle' as const, requests: [], imported: !!s.nativeId && !replica?.cursor, ...meta, ...preference,
         modelPending: !!preference, offline: this.offline.get(s.id) || '', pending, handoff:handoffs.get(s.id),
-        worktree: this.store.tree(s.id), deletionBlock: deletionBlock(meta.state,pending,meta.queue?.length)};
+        worktree: this.store.tree(s.id), deletionBlock: meta.fixPhase && !['closed','passed'].includes(meta.fixPhase)
+          ? '请先结束缺陷修复任务。' : deletionBlock(meta.state,pending,meta.queue?.length)};
     });
+    const projects=this.store.sidebarProjects();
+    const decisions:WorkspaceIndex['inbox'] = sessions.filter(s => s.fixMain && s.fixPhase === 'blocked').map(s => ({
+      sessionId:s.id, anchor:'fix-'+s.fixId, title:'缺陷修复等待决策'
+    }));
+    const seen=new Set<string>();
+    for(const project of projects){
+      for(const fix of this.directory.blockedFixes.get(project.target)??[]){
+        const key=JSON.stringify([fix.service,fix.id]);
+        if(fix.cwd!==project.cwd || seen.has(key))continue;
+        seen.add(key);
+        if(sessions.some(s=>s.fixMain && s.fixId===fix.id && this.store.replica(s.id)?.service===fix.service))continue;
+        decisions.push({projectId:project.id,sessionId:'',anchor:'fix-'+fix.id,title:'缺陷修复等待决策 · '+fix.issue});
+      }
+    }
     const alerts = sessions.filter(s => s.state === 'unknown' || s.outcome === 'failed').map(s => ({
       sessionId:s.id, anchor:'outcome-'+s.turn, title:s.state === 'unknown' ? '检查远端轮次状态' : '查看本轮失败原因'
     }));
     return {
       hosts: this.store.hosts(), worktrees: this.store.worktrees(),
       reconnects: Array.from(this.retries, ([target, {retryAt}]) => ({target, retryAt})),
-      inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),alerts),
-      projects: this.store.sidebarProjects(),
+      inbox: sessions.flatMap(s => s.requests.map(q => ({sessionId:s.id,anchor:'request-'+q.key,title:q.title}))).concat(this.store.inbox(),decisions,alerts),
+      projects,
       deletedDrafts: this.store.db.prepare('SELECT id FROM deleted_session_drafts ORDER BY id').all().map(row => row.id as string),
       sessions: sessions.toSorted((a, b) => a.sidebarPosition - b.sidebarPosition),
     };
@@ -162,6 +182,7 @@ export class Workspace extends EventEmitter {
     const {rpc,identity} = await this.remote({target:host});
     const page = await rpc.request('sync',{id:remoteId,after:0});
     if (page.missing || !page.session.project) throw new Error('服务没有返回此会话。');
+    if (page.session.fixId || page.session.deliveryId) await this.directory.refreshNow(host);
     const project = projectInput({...page.session.project,target:host});
     const agent = agentName(page.session.agent);
     const id = this.store.transaction(()=>{
@@ -359,19 +380,24 @@ export class Workspace extends EventEmitter {
   reviewFiles(id: string, base = '') { return reviewFiles(this.store.effectiveProject(id),base); }
   reviewDiff(id: string, base: string, path: string) { return reviewDiff(this.store.effectiveProject(id),base,path); }
 
-  async pullRequest(id: string) {
-    const pr = await pullRequest(this.store.effectiveProject(id));
+  jenkinsBuild(id: string, url: string) {
+    return jenkinsBuild(this.store.effectiveProject(id),url);
+  }
+
+  async pullRequest(id: string, query?: ReviewQuery) {
+    const pr = await pullRequest(this.store.effectiveProject(id),query);
     if (!pr) return null;
     const reviews = this.store.db.prepare('SELECT reviewer,base,head,result FROM commit_reviews WHERE source=? AND url=? ORDER BY rowid DESC')
       .all(id,pr.url) as {reviewer: string; base: string; head: string; result: string | null}[];
     return {...pr, reviews};
   }
 
-  async createCommitReview(id: string, url: string, base: string, head: string) {
-    const pr = await pullRequest(this.store.effectiveProject(id));
+  async createCommitReview(id: string, url: string, base: string, head: string, query?: ReviewQuery) {
+    const pr = await pullRequest(this.store.effectiveProject(id),query);
     if (!pr || pr.url !== url || pr.base !== base || pr.head !== head ||
         ![base,head].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha)))
-      throw new Error('PR 提交已改变，请刷新后重新选择。');
+      throw new Error('待审提交已改变，请刷新后重新选择。');
+    const label = (pr.provider === 'gitlab' ? 'MR !' : 'PR #') + pr.number;
     const files: string[] = [];
     let length = 0;
     for (const path of pr.paths) {
@@ -381,7 +407,7 @@ export class Workspace extends EventEmitter {
       files.push(file);
     }
     const text = [
-      '请审阅 PR #' + pr.number + ' ' + url,
+      '请审阅 ' + label + ' ' + url,
       '基准提交 ' + base, '待审提交 ' + head,
       '仅检查 git diff ' + base + '...' + head + ' 对应的改动。请核对提交对象，无法读取时说明原因。',
       '请保持工作区原样。逐项给出文件、行号、问题和影响。如果没有发现问题，请说明已检查的范围。',
@@ -390,12 +416,263 @@ export class Workspace extends EventEmitter {
     const reviewer = this.store.transaction(() => {
       const existing = this.store.db.prepare('SELECT reviewer FROM commit_reviews WHERE source=? AND url=? AND base=? AND head=?').get(id,url,base,head);
       if (existing) return String(existing.reviewer);
-      const target = this.insertHandoff(id,messageInput({text}).text,'审阅 PR #' + pr.number + ' · ' + head.slice(0,8));
+      const target = this.insertHandoff(id,messageInput({text}).text,'审阅 ' + label + ' · ' + head.slice(0,8));
       this.store.db.prepare('INSERT INTO commit_reviews(source,reviewer,url,base,head) VALUES(?,?,?,?,?)').run(id,target,url,base,head);
       return target;
     });
     this.change(reviewer);
     return reviewer;
+  }
+
+  async replayCommits(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCommits',{project});
+  }
+
+  async replayResolve(projectId: string, fixed: string, before: string, tests: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayResolve',{project,replayCase:{fixed,before,tests}});
+  }
+
+  async replaySave(projectId: string, replayCase: ReplayCase, actionId: string) {
+    this.checkAcceptanceCommand(projectId, actionId, replayCase.command);
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replaySave',{project,replayCase});
+  }
+
+  async replayArchive(projectId: string, id: string, archived: boolean) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayArchive',{project,id,archived});
+  }
+
+  async replayCatalog(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCatalog',{project});
+  }
+
+  async replayStart(projectId: string, id: string, replayPlan: ReplayPlan) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request(replayPlan.variants.some(v=>v.solo||v.attempts)?'replayCompare':'replayStart',{project,id,replayPlan,confirmed:true});
+  }
+
+  async replayResults(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayResults',{project,id});
+  }
+
+  async replayCancel(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('replayCancel',{project,id,confirmed:true});
+  }
+
+  async replayModels(projectId: string, agent: Agent) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('models',{project,agent:agentName(agent)},100000);
+  }
+
+  private checkAcceptanceCommand(projectId: string, actionId: string, command: string) {
+    const action = this.projectActions(projectId).find(item => item.id === actionId);
+    if (!action || action.command !== command) throw new Error('验收命令已变更，请重新选择。');
+  }
+
+  async shipList(projectId:string) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('shipList',{project});
+  }
+  async shipPreview(projectId:string,id:string,delivery:boolean) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('shipPreview',{project,id,key:delivery?'delivery':'fix'},120000);
+  }
+  async shipStart(projectId:string,id:string,delivery:boolean,fingerprint:string,policy:ShipPolicy) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('shipStart',{project,id,key:delivery?'delivery':'fix',answer:fingerprint,policy,confirmed:true},120000);
+  }
+  async shipControl(projectId:string,id:string,after:number,key:'stop'|'refresh'|'continue'|'abandon') {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('shipControl',{project,id,after,key,confirmed:true});
+  }
+  async efficiency(projectId:string) {
+    const project=this.store.project(projectId),{rpc,identity}=await this.remote(project);
+    return (await rpc.request('efficiency',{project})).map(row=>({...row,service:identity}));
+  }
+  async effortSave(projectId:string,id:string,minutes:number) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('effortSave',{project,id,revision:minutes,confirmed:true});
+  }
+  async evaluationList(projectId:string) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('evaluationList',{project});
+  }
+  async evaluationSave(projectId:string,batch:string,hours:number) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('evaluationSave',{project,evaluation:{batch,hours},confirmed:true});
+  }
+  async preventionScan(projectId:string,ref:LessonRef) {
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    const item=this.lessonOptions(projectId).find(o=>o.id===ref.id && o.revision===ref.revision);
+    if(!item) throw new Error('建议已更新或已取消共享。');
+    const checkIds=searchKeywords(item.keywords);
+    if (!checkIds.length) return [];
+    return rpc.request('preventionScan',{project,checkIds,confirmed:true},120000);
+  }
+  private watchAt=0;
+  private watchResults=new Map<string,{time:number;error:string;matches:{id:string;revision:number;paths:string[]}[]}>();
+  private scanning=new Set<string>();
+  preventionWatch(projectId:string,enabled?:boolean) {
+    this.store.project(projectId);
+    if(enabled!==undefined){
+      this.store.db.prepare(enabled?'INSERT OR IGNORE INTO prevention_watch VALUES(?)':'DELETE FROM prevention_watch WHERE projectId=?').run(projectId);
+      this.watchResults.delete(projectId);
+      this.watchAt=0;
+    }
+    const watching=!!this.store.db.prepare('SELECT 1 FROM prevention_watch WHERE projectId=?').get(projectId);
+    const current=watching?this.watchResults.get(projectId):undefined;
+    const options=this.lessonOptions(projectId);
+    return {watching,time:current?.time,error:current?.error,matches:current?.matches.flatMap(hit=>{
+      const option=options.find(o=>o.id===hit.id&&o.revision===hit.revision);
+      return option?[{option,paths:hit.paths}]:[];
+    })??[]};
+  }
+  private async inspectPrevention(projectId:string) {
+    if(this.scanning.has(projectId))return;
+    this.scanning.add(projectId);
+    const matches:{id:string;revision:number;paths:string[]}[]=[];
+    try{
+      const {valid,warning}=scannableLessons(this.lessonOptions(projectId));
+      for(const option of valid){
+        if(this.closed||!this.preventionWatch(projectId).watching)return;
+        const rows=await this.preventionScan(projectId,option);
+        if (rows.length)matches.push({id:option.id,revision:option.revision,paths:[...new Set(rows.map(r=>r.path))]});
+      }
+      if(!this.closed&&this.preventionWatch(projectId).watching)
+        this.watchResults.set(projectId,{time:Date.now(),matches,error:warning});
+    }catch(e){
+      this.watchResults.set(projectId,{time:Date.now(),matches,error:e instanceof Error?e.message:String(e)});
+    }finally{this.scanning.delete(projectId);}
+  }
+  private collectAt=0;
+  private collecting=new Set<string>();
+  collectionSetting(projectId:string,enabled?:boolean) {
+    this.store.project(projectId);
+    if(enabled!==undefined){
+      this.store.db.prepare(enabled?'INSERT OR IGNORE INTO lesson_collection VALUES(?)':'DELETE FROM lesson_collection WHERE projectId=?').run(projectId);
+      this.collectAt=0;
+    }
+    return !!this.store.db.prepare('SELECT 1 FROM lesson_collection WHERE projectId=?').get(projectId);
+  }
+  async collectLessons(projectId:string,background=false) {
+    const project=this.store.project(projectId);
+    const history=await this.causeHistory(projectId,false);
+    if(this.closed || background&&!this.collectionSetting(projectId))return 0;
+    const current=this.store.project(projectId);
+    if(current.target!==project.target || current.cwd!==project.cwd)return 0;
+    const known=new Set(this.lessonLibrary(projectId).lessons.map(l=>normalizeCause(l.cause)));
+    let count=0;
+    const seen=this.store.db.prepare('SELECT 1 FROM lesson_sources WHERE projectId=? AND source=?');
+    const remember=this.store.db.prepare('INSERT OR IGNORE INTO lesson_sources VALUES(?,?)');
+    for (const {id,finding} of history.evidence) {
+      if(seen.get(projectId,id))continue;
+      const key=normalizeCause(finding.cause);
+      if (!key||!finding.prevention.trim()||!searchKeywords(finding.keywords).length) continue;
+      if(known.has(key)){remember.run(projectId,id);continue;}
+      this.saveLesson(projectId,{...finding,shared:false,applied:false},[]);
+      remember.run(projectId,id);count++; known.add(key);
+    }
+    return count;
+  }
+  async fixBatchBase(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchBase',{project},100000);
+  }
+
+  async fixBatchStart(projectId: string, id: string, fixBatch: FixBatchPlan, actionId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
+    const method = fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
+    return rpc.request(method,{project,id,fixBatch,confirmed:true},100000);
+  }
+
+  async fixBatchDeliver(projectId: string, id: string, operation: string, fingerprint: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchDeliver',{project,id,operation,key:fingerprint,confirmed:true});
+  }
+
+  async fixDeliveryVerify(projectId: string, id: string, operation: string, fingerprint: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixDeliveryVerify',{project,id,operation,key:fingerprint},100000);
+  }
+
+  async fixBatchCheck(projectId: string, id: string, operation: string, checkIds: string[], command: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchCheck',{project,id,operation,checkIds,message:{text:command},confirmed:true});
+  }
+
+  async fixBatchSkipCheck(projectId: string, id: string, operation: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchSkipCheck',{project,id,operation,confirmed:true});
+  }
+
+  async fixBatches(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatches',{project});
+  }
+
+  async fixBatchReport(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchReport',{project,id});
+  }
+
+  async fixBatchChange(projectId: string, id: string, revision: number, key: BatchAction) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixBatchChange',{project,id,revision,key,confirmed:true});
+  }
+
+  async causeHistory(projectId: string, includeGit: boolean) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('causeHistory', {project,includeGit},100000);
+  }
+
+  async causeAnalyze(projectId: string, id: string, causeIds: string[], agent: Agent) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('causeAnalyze',{project,id,causeIds,agent:agentName(agent),confirmed:true},100000);
+  }
+
+  lessonLibrary(projectId: string) {
+    return lessonLibrary(this.store,projectId);
+  }
+
+  saveLesson(projectId: string, draft: LessonDraft, keys: string[]) {
+    return saveLesson(this.store,projectId,draft,keys);
+  }
+
+  manageLessons(projectId: string, keys: string[], operation: 'assign'|'restore'|'ignore'|'remove', ref?: LessonRef) {
+    manageLessons(this.store,projectId,keys,operation,ref);
+  }
+
+  lessonOptions(projectId: string) {
+    return lessonOptions(this.store,projectId);
+  }
+
+  async fixStart(projectId: string, id: string, fix: FixInput, actionId: string, lessons: LessonRef[] = [], extraId = '') {
+    const project = this.store.project(projectId);
+    this.checkAcceptanceCommand(projectId,actionId,fix.command);
+    const {rpc} = await this.remote(project);
+    if (fix.extra) this.checkAcceptanceCommand(projectId,extraId,fix.extra);
+    const guidance = selectedGuidance(this.store,projectId,lessons);
+    const method = fix.extra || fix.retryInfra || fix.regression ? 'fixStartAdvanced' : guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
+    return rpc.request(method, {project, id, fix:{...fix,guidance}, confirmed:true});
+  }
+  async fixList(projectId: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixList', {project});
+  }
+  async fixReport(projectId: string, id: string) {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixReport', {project, id});
+  }
+  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause', answer = '') {
+    const project = this.store.project(projectId), {rpc} = await this.remote(project);
+    return rpc.request('fixDecision', {project, id, revision, key, answer, confirmed:true});
   }
 
   async routineList(projectId: string) {
@@ -547,7 +824,8 @@ export class Workspace extends EventEmitter {
     if (this.uploading.has(id)) throw new Error('请等待会话文件上传完成。');
     const meta: Partial<TurnState> = JSON.parse(this.store.replica(id)?.meta || '{}');
     const pending = this.sending.has(id) || this.store.db.prepare('SELECT 1 FROM outbox WHERE sessionId=?').get(id);
-    const blocked = deletionBlock(meta.state, !!pending, meta.queue?.length);
+    const blocked = meta.fixPhase && !['closed','passed'].includes(meta.fixPhase)
+      ? '请先结束缺陷修复任务。' : deletionBlock(meta.state, !!pending, meta.queue?.length);
     if (blocked) throw new Error(title ? '请先处理会话「' + title + '」。' + blocked : blocked);
   }
 
@@ -840,7 +1118,8 @@ export class Workspace extends EventEmitter {
         ...(expectedTurn !== undefined ? { turn: expectedTurn } : {}) });
     }
     if (steerTurn) {
-      if (command) throw new Error('请在本轮结束后使用此命令。运行期间可追加文字和图片。');
+      if (command && (agent !== 'codex' || !skillCommand(command)?.name))
+        throw new Error('请在本轮结束后使用此命令。运行期间可追加文字、图片或使用 /skill 技能名 任务。');
       if (expectedNativeTurn !== undefined) return this.queue('answerQuestion', id, { turn: steerTurn, expectedNativeTurn, message });
       return this.queue('steer', id, { turn: steerTurn, message });
     }
@@ -849,7 +1128,7 @@ export class Workspace extends EventEmitter {
   }
   enqueue({id,text,images,expectedTurn}: SendInput) {
     const message = messageInput({text,images});
-    if (sessionCommand(message.text)) throw new Error('请单独使用会话命令。');
+    if (!canQueueMessage(message.text)) throw new Error('请单独使用会话命令。');
     return this.queue('enqueue',id,{turn:expectedTurn,message,preference:this.store.modelPreference(id)});
   }
   async queuedText(id: string, key: string) {
@@ -861,7 +1140,7 @@ export class Workspace extends EventEmitter {
     return text;
   }
   editQueued(id: string, key: string, previousText: string, text: string) {
-    if (typeof text !== 'string' || text.length > 200000 || sessionCommand(text.trim())) throw new Error('请输入 20 万字符以内的消息，命令请单独发送。');
+    if (typeof text !== 'string' || text.length > 200000 || !canQueueMessage(text)) throw new Error('请输入 20 万字符以内的消息，命令请单独发送。');
     return this.queue('editQueued',id,{key,previousText,message:{text:text.trim()}});
   }
   promoteQueued(id: string, key: string, turn: string) { return this.queue('promoteQueued',id,{turn,key}); }
@@ -879,6 +1158,19 @@ export class Workspace extends EventEmitter {
   refresh() {
     if (this.closed) return;
     this.directory.refresh(this.retries);
+    if(this.watchAt<=Date.now()){
+      this.watchAt=Date.now()+30*60000;
+      for(const row of this.store.db.prepare('SELECT projectId FROM prevention_watch').all())void this.inspectPrevention(String(row.projectId));
+    }
+    if(this.collectAt<=Date.now()){
+      this.collectAt=Date.now()+60000;
+      for(const row of this.store.db.prepare('SELECT projectId FROM lesson_collection').all()){
+        const id=String(row.projectId);
+        if(this.collecting.has(id)) continue;
+        this.collecting.add(id);
+        this.collectLessons(id,true).catch(()=>{}).finally(()=>this.collecting.delete(id));
+      }
+    }
     const capacity = 8 - this.updates.size;
     if (capacity <= 0) return;
     const now = Date.now();

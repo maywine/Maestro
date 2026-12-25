@@ -74,6 +74,7 @@ export interface AgentStatus {
 }
 export interface QuotaBucket { group: string; window: string; remaining: number; resetsAt?: string }
 export interface CodexStatus extends AgentStatus {
+  totalTokens?: number;
   serviceTier?: string;
   weekly?: { remaining: number; resetsAt?: number };
 }
@@ -95,6 +96,86 @@ export interface TreeInspection {
   merged: 'merged' | 'unmerged' | 'unknown';
   changes: string[];
   missing: boolean;
+}
+export interface GitLabVersion {
+  url: string;
+  base: string;
+  head: string;
+}
+export interface FixInput {
+  extra?:string;
+  retryInfra?:boolean;
+  regression?:boolean;
+  testPath?:string;
+  gitlab?: GitLabVersion;
+  issue: string;
+  acceptance: string;
+  scope: string;
+  agent: Agent;
+  command: string;
+  limit: number;
+}
+export interface ReplaySource {
+  before: string;
+  fixed: string;
+  tests: string;
+  expected: number;
+}
+export interface ReplayCase extends ReplaySource, Pick<FixInput,'issue' | 'acceptance' | 'scope' | 'command'> {
+  id: string;
+  archived?: boolean;
+}
+export interface ReplayVariant {
+  solo?:boolean;
+  attempts?:number;
+  agent: Agent;
+  model: string;
+  effort: string;
+}
+export interface ReplayPlan {
+  cases: string[];
+  variants: ReplayVariant[];
+  limit: number;
+}
+export interface ReplayBatch {
+  id: string;
+  started: number;
+  plan: ReplayPlan;
+}
+export type ReplayOutcome = 'invalid' | 'failed' | 'passed';
+export interface ReplayResult extends FixSummary {
+  caseId: string;
+  slot: number;
+  reworks: number;
+  outcome?: ReplayOutcome;
+  model?: string;
+  effort?: string;
+  tokens?: number;
+}
+export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface FixRun extends FixInput {
+  batch?: string;
+  guidance?: string;
+  replay?: ReplaySource & {caseId: string; batch: string; slot: number; model: string; effort: string};
+  evaluation?: ReplayOutcome;
+  reportedModel?: string;
+  reportedEffort?: string;
+  tokens?: number;
+  id: string;
+  phase: FixPhase;
+  steps: {phase: FixPhase; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
+  interventions: number;
+  stopping: boolean;
+  reworks: number;
+  baseHead?: string;
+  tree?: Omit<Worktree,'projectId'>;
+  main?: string;
+  reviewer?: string;
+}
+export interface FixSummary extends Pick<FixRun,'id' | 'batch' | 'issue' | 'phase' | 'stopping' | 'interventions'> {
+  started: number;
+  ended?: number;
+  firstPass: boolean;
 }
 export interface RoutineInput {
   id: string;
@@ -127,6 +208,7 @@ export interface FileChange {
   newText?: string;
 }
 export interface InboxItem {
+  projectId?: string;
   sessionId: string;
   anchor: string;
   title: string;
@@ -141,6 +223,10 @@ export interface HostActivity {
   queued: number;
 }
 export interface TurnState {
+  deliveryId?: string;
+  fixId?: string;
+  fixMain?: boolean;
+  fixPhase?: FixPhase;
   contextStart?: number;
   contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];
@@ -152,6 +238,7 @@ export interface TurnState {
   compacting?: boolean;
   requests: AgentRequest[];
   imported?: boolean;
+  serviceTier?: string;
   codexStatus?: CodexStatus;
   agyStatus?: AgentStatus;
   model?: string;

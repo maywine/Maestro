@@ -185,7 +185,35 @@ func switchLocalService(dir string) error {
 		return err
 	}
 	defer db.Close()
-	const activity = `SELECT EXISTS(SELECT 1 FROM sessions WHERE COALESCE(json_extract(CAST(meta AS TEXT),'$.state'),'unknown')!='idle') OR EXISTS(SELECT 1 FROM queued_messages)`
+	activity := `SELECT EXISTS(SELECT 1 FROM sessions WHERE COALESCE(json_extract(CAST(meta AS TEXT),'$.state'),'unknown')!='idle') OR EXISTS(SELECT 1 FROM queued_messages)`
+	var hasFixes, hasBatches, hasChecks, hasDeliveries bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_runs'),
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_batches'),
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_integrations'),
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_deliveries')`).Scan(&hasFixes, &hasBatches, &hasChecks, &hasDeliveries); err != nil {
+		return err
+	}
+	var hasShipments bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='shipments')").Scan(&hasShipments); err != nil {
+		return err
+	}
+	if hasShipments {
+		activity += " OR EXISTS(SELECT 1 FROM shipments WHERE busy=1)"
+	}
+	if hasDeliveries {
+		activity += " OR EXISTS(SELECT 1 FROM fix_deliveries WHERE state='creating')"
+	}
+	if hasChecks {
+		activity += " OR EXISTS(SELECT 1 FROM fix_integrations WHERE state='running')"
+	}
+	if hasFixes {
+		activity += " OR EXISTS(SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')"
+		if hasBatches {
+			activity += ` AND NOT (phase='queued' AND id IN (
+ SELECT m.run FROM fix_batch_members m JOIN fix_batches b ON m.batch=b.id WHERE b.paused=1))`
+		}
+		activity += ")"
+	}
 	for {
 		var busy bool
 		if err := db.QueryRow(activity).Scan(&busy); err != nil {

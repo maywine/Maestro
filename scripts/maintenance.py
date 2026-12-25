@@ -58,6 +58,26 @@ def activity(db):
                                request=" · ".join(q["title"] for q in requests), queued=queued.get(sid, 0)))
     return result
 
+def busy(db):
+    if activity(db):
+        return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='shipments'").fetchone():
+        if db.execute("SELECT 1 FROM shipments WHERE busy=1 LIMIT 1").fetchone():
+            return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_deliveries'").fetchone():
+        if db.execute("SELECT 1 FROM fix_deliveries WHERE state='creating' LIMIT 1").fetchone():
+            return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_integrations'").fetchone():
+        if db.execute("SELECT 1 FROM fix_integrations WHERE state='running' LIMIT 1").fetchone():
+            return True
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_runs'").fetchone():
+        query = "SELECT 1 FROM fix_runs WHERE phase NOT IN ('passed','closed','blocked')"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='fix_batches'").fetchone():
+            query += """ AND NOT (phase='queued' AND id IN (
+                SELECT m.run FROM fix_batch_members m JOIN fix_batches b ON m.batch=b.id WHERE b.paused=1))"""
+        return bool(db.execute(query + " LIMIT 1").fetchone())
+    return False
+
 def inspect():
     current = json.loads(status.read_text(encoding="utf-8")) if status.exists() else {}
     if current.get("phase") in ("building","preparing","waiting","installing"):
@@ -108,14 +128,14 @@ def upgrade(root, digest, version, image_id, guard):
             phase("waiting")
             with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5)) as db:
                 expected = db.execute("SELECT identity FROM service").fetchone()[0]
-                if prior and activity(db) and output("docker","inspect","-f","{{.State.Running}}",prior) != "true":
+                if prior and busy(db) and output("docker","inspect","-f","{{.State.Running}}",prior) != "true":
                     subprocess.run(["docker","start",prior], check=True, timeout=40)
                     wait_ready(expected)
                 while True:
-                    if not activity(db):
+                    if not busy(db):
                         db.execute("BEGIN IMMEDIATE")
                         try:
-                            if not activity(db):
+                            if not busy(db):
                                 if prior:
                                     if output("docker","inspect","-f","{{.Id}}",container) != prior:
                                         raise RuntimeError("服务容器已更换，请重新检查。")

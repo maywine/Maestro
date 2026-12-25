@@ -3,9 +3,14 @@ import type { Store } from '../core/store.ts';
 import type { UpdateProxy } from '../core/updateProxy.ts';
 
 export const workspaceMethods = [
+  'replayCommits', 'replayResolve', 'replaySave', 'replayArchive', 'replayCatalog', 'replayStart', 'replayResults', 'replayCancel', 'replayModels',
+  'shipList', 'shipPreview', 'shipStart', 'shipControl', 'efficiency', 'effortSave', 'evaluationList', 'evaluationSave', 'preventionScan', 'preventionWatch', 'collectLessons', 'collectionSetting',
+  'causeHistory', 'causeAnalyze', 'lessonLibrary', 'saveLesson', 'manageLessons', 'lessonOptions',
+  'fixBatchBase', 'fixBatchStart', 'fixBatches', 'fixBatchReport', 'fixBatchChange', 'fixBatchCheck', 'fixBatchSkipCheck', 'fixBatchDeliver', 'fixDeliveryVerify',
+  'fixStart', 'fixList', 'fixReport', 'fixDecision',
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
-  'pullRequest', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
+  'pullRequest', 'jenkinsBuild', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',
   'index', 'editProject', 'deleteProject', 'moveProject', 'openHistory', 'listHistory', 'readCodexStatus', 'readAgyStatus', 'agyQuota', 'readQuestionChoices',
   'dismissQuestion', 'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',

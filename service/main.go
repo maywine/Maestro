@@ -23,23 +23,42 @@ func waitsForSteerReceipt(method string) bool {
 	return method == "steer" || method == "promoteQueued" || method == "codexCommand" || method == "answerQuestion"
 }
 
+func (sv *server) lockAgyOpening(ctx context.Context, id string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		wait, busy := sv.agyOpening.LoadOrStore(id, done)
+		if !busy {
+			return func() { sv.agyOpening.Delete(id); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait.(chan struct{}):
+		}
+	}
+}
+
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
 	if p.Agent == "agy" && (method == "deleteSession" || method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
-		done := make(chan struct{})
-		for {
-			wait, busy := sv.agyOpening.LoadOrStore(p.ID, done)
-			if !busy {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-wait.(chan struct{}):
-			}
+		unlock, err := sv.lockAgyOpening(ctx, p.ID)
+		if err != nil {
+			return nil, err
 		}
-		defer func() { sv.agyOpening.Delete(p.ID); close(done) }()
+		defer unlock()
 	}
 	switch method {
+	case "shipPreview", "shipList", "shipStart", "shipControl":
+		return sv.shipRequest(ctx, method, p)
+	case "efficiency", "effortSave", "evaluationSave", "evaluationList", "preventionScan":
+		return sv.insightsRequest(ctx, method, p)
+	case "fixBatchDeliveryStart", "fixBatchDeliver", "fixDeliveryVerify", "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
+		return sv.fixBatchRequest(ctx, method, p)
+	case "causeHistory", "causeAnalyze":
+		return sv.causeRequest(ctx, method, p)
+	case "replayCompare", "replayCommits", "replayResolve", "replaySave", "replayCatalog", "replayArchive", "replayStart", "replayResults", "replayCancel":
+		return sv.replayRequest(ctx, method, p)
+	case "fixStartAdvanced", "fixStart", "fixStartFromMR", "fixStartWithGuidance", "fixList", "fixReport", "fixDecision":
+		return sv.fixRequest(method, p)
 	case "routineList", "routineSave", "routineDelete", "routineRun", "routineHistory":
 		return sv.routineRequest(method, p)
 	case "treeInspect", "treeClean":
@@ -225,6 +244,9 @@ func run() error {
 		worker = "src/service/worker.ts"
 	}
 	sv := &server{j: j, worker: worker, tasks: make(map[string]*task)}
+	if err = sv.recoverFixes(); err != nil {
+		return err
+	}
 	if err = sv.recoverTasks(); err != nil {
 		return err
 	}
@@ -245,6 +267,7 @@ func run() error {
 		return err
 	}
 	go sv.scheduleRoutines(schedulerCtx)
+	go sv.scheduleShipping(schedulerCtx)
 	for {
 		c, err := listener.Accept()
 		if err != nil {

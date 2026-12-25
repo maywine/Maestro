@@ -4,17 +4,20 @@ import { api, Dialog, ErrorLine, explain, useReviewHistory } from './shared.tsx'
 
 import { useSessionDraft } from './sessionDraft.ts';
 import { DiffViewer } from './DiffViewer.tsx';
-import { ActionRunner, PullRequest } from './ProjectActions.tsx';
+import { ActionRunner } from './ProjectActions.tsx';
+import { PullRequest } from './PullRequest.tsx';
+import type { MergeFix } from './Fixes.tsx';
 
 import { editReviewNote, locateReviewLines, readReviewNotes, reportedLines, savedReviewEntries, selectedLineText, turnReports, type ReviewNote } from './reviewNotes.ts';
 
 export function ReviewPanel({
-  id, contextStart, open, reviewer,
+  id, contextStart, open, reviewer, fixMerge,
   projectId, cwd,
   close,
   attach,
 }: {
   id: string; contextStart: number; open: (id: string) => void; reviewer: string;
+  fixMerge: (seed: MergeFix) => void;
   projectId: string; cwd: string;
   close: () => void;
   attach: (body: string, clearReview?: boolean) => void;
@@ -119,9 +122,9 @@ export function ReviewPanel({
   return (
     <Dialog wide title={reading ? '代码变更' : '审阅变更'} close={close} onEscape={reading ? () => setExpanded(false) : undefined}>
       <nav className="tool-buttons" aria-label="审阅工具">
-        {Object.entries({diff:'代码变更',actions:'项目命令',pr:'PR 与 CI'}).map(([key,title])=><button className="btn small" aria-pressed={pageKind === key} key={key} onClick={()=>setPageKind(key)}>{title}</button>)}
+        {Object.entries({diff:'代码变更',actions:'项目命令',pr:'PR / MR 与 CI'}).map(([key,title])=><button className="btn small" aria-pressed={pageKind === key} key={key} onClick={()=>setPageKind(key)}>{title}</button>)}
       </nav>
-      {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd} attach={addToDraft}/> : pageKind === 'pr' ? <PullRequest id={id} open={open} reviewer={reviewer} attach={addToDraft}/> : <>
+      {pageKind === 'actions' ? <ActionRunner id={id} projectId={projectId} cwd={cwd} attach={addToDraft}/> : pageKind === 'pr' ? <PullRequest fixMerge={seed => {close(); fixMerge(seed);}} id={id} open={open} reviewer={reviewer} attach={addToDraft}/> : <>
       <div className="review-fields">
         <label>
           变更范围

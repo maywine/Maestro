@@ -26,6 +26,18 @@ type message struct {
 }
 
 type params struct {
+	Policy     *shipPolicy         `json:"policy,omitempty"`
+	Evaluation *evaluationSchedule `json:"evaluation,omitempty"`
+
+	CheckIDs           []string         `json:"checkIds,omitempty"`
+	FixBatch           *fixBatchPlan    `json:"fixBatch,omitempty"`
+	IncludeGit         bool             `json:"includeGit,omitempty"`
+	CauseIDs           []string         `json:"causeIds,omitempty"`
+	ReplayCase         *replayCase      `json:"replayCase,omitempty"`
+	ReplayPlan         *replayPlan      `json:"replayPlan,omitempty"`
+	Archived           bool             `json:"archived,omitempty"`
+	Fix                *fixSpec         `json:"fix,omitempty"`
+	Revision           int              `json:"revision,omitempty"`
 	Directory          []directoryEntry `json:"directory,omitempty"`
 	ExpectedNativeTurn string           `json:"expectedNativeTurn,omitempty"`
 	Routine            *routineSpec     `json:"routine,omitempty"`
@@ -49,11 +61,16 @@ type params struct {
 	Cursor       string  `json:"cursor,omitempty"`
 }
 type job struct {
-	FromQueue       bool            `json:"-"`
-	GoalAction      goalAction      `json:"goalAction,omitempty"`
-	GoalNeedsResume bool            `json:"goalNeedsResume,omitempty"`
-	GoalCheckpoint  *goalCheckpoint `json:"goalCheckpoint,omitempty"`
-	ServiceTier     string          `json:"serviceTier,omitempty"`
+	Shipping        *shipment           `json:"ship,omitempty"`
+	Snapshots       []integrationSource `json:"snapshots,omitempty"`
+	CauseSources    []string            `json:"-"`
+	MeasureUsage    bool                `json:"measureUsage,omitempty"`
+	LiteralPrompt   bool                `json:"literalPrompt,omitempty"`
+	FromQueue       bool                `json:"-"`
+	GoalAction      goalAction          `json:"goalAction,omitempty"`
+	GoalNeedsResume bool                `json:"goalNeedsResume,omitempty"`
+	GoalCheckpoint  *goalCheckpoint     `json:"goalCheckpoint,omitempty"`
+	ServiceTier     string              `json:"serviceTier,omitempty"`
 	params
 	BusyDirectories []string     `json:"busyDirectories,omitempty"`
 	Effort          string       `json:"effort,omitempty"`
@@ -96,6 +113,7 @@ type pendingSteer struct {
 	queuedKey string
 }
 type task struct {
+	finished chan struct{}
 	queueKey string
 	steers   map[string]pendingSteer
 	input    chan control
@@ -119,7 +137,14 @@ func (sv *server) workerCommand(ctx context.Context) *exec.Cmd {
 }
 
 func (sv *server) inspect(ctx context.Context, j job) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	timeout := 90 * time.Second
+	if j.Mode == "fixBatchDeliver" || strings.HasPrefix(j.Mode, "release") {
+		timeout = 6 * time.Minute
+	}
+	if j.Mode == "fixBatchCheck" || j.Mode == "fixInspect" && runsCheck(j.Key) {
+		timeout = 32 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := sv.workerCommand(ctx)
 	data, err := json.Marshal(j)
@@ -236,6 +261,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 	err := sv.j.transact(func(tx *sql.Tx) error {
 		s, err := mutationSession(tx, method, p)
 		if err != nil {
+			return err
+		}
+		if err := checkFixMutation(tx, s, method); err != nil {
 			return err
 		}
 		if t != nil && (method == "withdraw" || method == "editQueued" || method == "promoteQueued") {
@@ -601,6 +629,9 @@ func (sv *server) process(j job, t *task, p packet) error {
 			}
 		case "question":
 			if s.State != "stopping" {
+				if len(s.Requests) == 0 {
+					s.WaitingSince = time.Now().UnixMilli()
+				}
 				s.Requests = append(s.Requests, p.Question)
 				s.State = "waiting"
 			}
@@ -621,6 +652,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 	return err
 }
 func (sv *server) run(ctx context.Context, t *task, j job) {
+	defer close(t.finished)
 	p, err := sv.exchange(ctx, t, j)
 	t.cancel()
 	sv.mu.Lock()
@@ -688,6 +720,11 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 				e.Key = s.Turn + "/error"
 			}
 			if err := add(tx, s, e); err != nil {
+				return err
+			}
+		}
+		if len(j.CauseSources) > 0 {
+			if err := finishCauseAnalysis(tx, s, j); err != nil {
 				return err
 			}
 		}
