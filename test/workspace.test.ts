@@ -4591,3 +4591,42 @@ test('独立审阅仅给出通过但缺少逐项证据时暂停',async t=>{
   assert.match(r.steps.at(-1)?.detail||'',/未获证实/);
   assert.equal(r.coverage?.[0].state,'unverified');
 });
+
+test('只有匹配成功结果的同项目 Codex 命令可复用，保留失败后成功的证据',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const home=join(h.project.cwd,'..','.codex');
+  mkdirSync(home,{recursive:true});
+  const db=new DatabaseSync(join(home,'state_5.sqlite'));
+  db.exec('CREATE TABLE threads(cwd TEXT,updated_at INTEGER,rollout_path TEXT)');
+  const path=join(home,'audit.jsonl');
+  db.prepare('INSERT INTO threads VALUES(?,1,?)').run(h.project.cwd,path);
+  db.close();
+  const call=(call_id:string,cmd:string,workdir=h.project.cwd)=>({type:'function_call',name:'exec_command',call_id,arguments:JSON.stringify({cmd,workdir})});
+  const done=(call_id:string,code:number,output='ok')=>({type:'function_call_output',call_id,output:'Process exited with code '+code+'\nOutput:\n'+output});
+  const cmd='go test -short ./disk';
+  const payloads=[{type:'user_message',message:'磁盘分页测试，private user data'},
+    call('1',cmd),done('1',1,'private failed log'),call('2',cmd),done('2',0),
+    call('3','make validate'),done('3',2),call('4','go test ./empty'),done('4',0,'[no test files]'),
+    call('5','go test ./secret -token private'),done('5',0),call('6','npm test','/other'),done('6',0),
+    call('7','make unittest'),done('different',0),call('8','go test ./bad && echo private'),done('8',0),
+    {type:'custom_tool_call',call_id:'9',name:'exec',input:'text(await tools.exec_command({cmd:"make check"}))'},
+    {type:'custom_tool_call_output',call_id:'9',output:JSON.stringify({exit_code:0,output:'ok'})}];
+  writeFileSync(path,payloads.map(payload=>JSON.stringify({payload})).join('\n'));
+  const start=async(key:string,history:boolean)=>{
+    await h.w.fixStart(h.id,key,{...autoFix('磁盘分页越界'),planning:{kind:'auto',history}});
+    return until(async()=>{const row=await h.w.fixReport(h.id,key);return row.phase==='blocked'&&row;});
+  };
+  const r=await start(id,true);
+  assert.deepEqual(r.methods?.map(m=>m.command),[cmd,'make check']);
+  assert.deepEqual(r.methods?.[0].matches,['磁盘','分页']);
+  assert.equal(r.methods?.[0].caught,1);
+  assert.equal(r.methods?.[0].failed,1);
+  const session=await h.w.viewHostSession(h.project.target,r.main!);
+  await h.w.update(session.id);
+  const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+  assert.match(prompt,/go test -short \.\/disk/);
+  assert.doesNotMatch(prompt,/private user data|private failed log|-token private|validate|secret|unittest|\.\/bad/);
+  const off=await start(randomUUID(),false);
+  assert.equal(off.methods,undefined);
+  assert.equal(off.historyHints,undefined);
+});

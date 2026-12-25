@@ -321,49 +321,138 @@ def replay_check(request, cwd, prefix, candidate=None):
             return dict(exitCode=code, output=output)
 
 
+def history_result(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            match = re.search(r"(?m)^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$", value[:640])
+            if not match or len(re.findall(r"(?m)^Process exited with code ", value)) > 1:
+                return None
+            return int(match[1]), value
+    if not isinstance(value, dict):
+        return None
+    meta = value.get("metadata") or {}
+    code = value.get("exit_code", meta.get("exit_code") if isinstance(meta, dict) else None)
+    if type(code) is not int or value.get("session_id"):
+        return None
+    return code, str(value.get("output", ""))
+
+
+def history_tags(text):
+    topics = {
+        "故障切换": r"切主|故障转移|高可用|failover|switchover|重连|reconnect|\bcdc\b",
+        "升级": r"升级|upgrade|预检|precheck",
+        "数据迁移": r"迁移|migration|postgres|etcd",
+        "磁盘": r"磁盘|disk|盘符",
+        "分页": r"分页|pagination|paging",
+        "并发": r"并发|竞态|race|concurrent|goroutine",
+        "性能": r"性能|压测|吞吐|延迟|benchmark|latency",
+        "集群": r"节点|集群|cluster|node",
+        "国际化": r"国际化|i18n|翻译",
+    }
+    return [tag for tag, pattern in topics.items() if re.search(pattern, text, re.I)]
+
+
+def history_command(command):
+    if len(command) > 220 or "\n" in command or ".." in command.replace("/...", ""):
+        return False
+    return bool(re.fullmatch(r"(?:go (?:test|vet)(?: (?:-(?:v|short|race|count=\d+)|-run[ =]\^?Test[\w/]+\$?|\./[\w./-]+))+|"
+                             r"\./run-ut\.sh [\w.-][\w./-]*_test\.go|make (?:unittest|validate|test|check|lint)|"
+                             r"npm (?:test|run (?:lint|check|typecheck))|(?:python3 -m )?pytest [\w.-][\w./-]*\.py)", command))
+
+
+def history_arguments(payload):
+    if payload.get("type") == "function_call" and payload.get("name") == "exec_command":
+        return json.loads(payload["arguments"])
+    if payload.get("type") != "custom_tool_call" or payload.get("name") != "exec":
+        return None
+    wrapper = re.fullmatch(r'\s*text\(\s*await tools\.exec_command\((\{[^{}]+\})\)\s*\);?\s*', payload["input"])
+    if not wrapper:
+        return None
+    return json.loads(re.sub(r'([{,]\s*)(cmd|workdir|yield_time_ms|max_output_tokens)\s*:', r'\1"\2":', wrapper[1]))
+
+
 def test_history(cwd):
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-    pattern = re.compile(r"(?<![\w./-])(?:\./run-ut\.sh [\w.-][\w./-]*_test\.go|go test(?: -(?:v|race|short|count=\d+))* \./[\w./-]+|make (?:unittest|validate|test|check)|npm test|pytest [\w.-][\w./-]*\.py)(?![\w./-])")
-    hints = []
-    budget = 12 * 1024 * 1024
+    hints, stats = [], {}
+    budget = 36 * 1024 * 1024
     try:
         import sqlite3
-        db = next(home.glob("state_*.sqlite"))
+        db = max(home.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime_ns, default=None)
+        if not db:
+            return dict(hints=[], methods=[])
         with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
-            paths = connection.execute("SELECT rollout_path FROM threads WHERE cwd=? ORDER BY updated_at DESC LIMIT 16", (str(cwd),)).fetchall()
+            paths = connection.execute("SELECT DISTINCT rollout_path FROM threads WHERE cwd=? ORDER BY updated_at DESC LIMIT 80", (str(cwd),)).fetchall()
         for (name,) in paths:
+            if not isinstance(name, str):
+                continue
             path = Path(name).resolve()
             if home not in path.parents or path.suffix != ".jsonl" or not path.is_file():
                 continue
-            with path.open("rb") as log:
-                log.seek(max(0, path.stat().st_size - 1024 * 1024))
-                sample = log.read(min(budget, 1024 * 1024))
+            try:
+                with path.open("rb") as log:
+                    sample = log.read(min(65536, budget))
+                    size = path.stat().st_size
+                    if size > len(sample):
+                        log.seek(max(len(sample), size - 1536 * 1024))
+                        sample += b"\n" + log.read(min(budget - len(sample), 1536 * 1024))
+            except OSError:
+                continue
             budget -= len(sample)
-            for line in reversed(sample.splitlines()):
-                if b'_call"' not in line[:250]:
-                    continue
+            calls, failed, topics = {}, set(), []
+            for line in sample.splitlines():
                 try:
                     payload = json.loads(line)["payload"]
-                    if payload.get("type") == "function_call" and payload.get("name") == "exec_command":
-                        command = json.loads(payload["arguments"])["cmd"]
-                    elif payload.get("type") == "custom_tool_call" and payload.get("name") == "exec":
-                        command = payload["input"]
-                    else:
+                    kind = payload.get("type")
+                    key = payload.get("call_id")
+                    if kind == "user_message":
+                        topics = history_tags(str(payload.get("message", ""))[:2000])
                         continue
-                    for hint in pattern.findall(command):
-                        if len(hint) <= 150 and ".." not in hint.replace("/...", "") and hint not in hints:
+                    args = history_arguments(payload)
+                    if args is not None:
+                        if args.get("workdir") and Path(args["workdir"]).resolve() != cwd:
+                            continue
+                        command = args["cmd"].strip()
+                        prefix = re.match(r"^(go test(?: -(?:short|race|v|count=\d+))* \./[\w./-]+)(?: |$)", command)
+                        hint = prefix[1] if prefix else command
+                        if len(hints) < 8 and history_command(hint) and hint not in hints:
                             hints.append(hint)
-                            if len(hints) == 8:
-                                return hints
-                except (ValueError, KeyError, TypeError, AttributeError):
+                        if key and history_command(command):
+                            calls[key] = (command, topics)
+                    elif kind in ("function_call_output", "custom_tool_call_output") and key in calls:
+                        command, tags = calls.pop(key)
+                        result = history_result(payload.get("output"))
+                        if result is None:
+                            continue
+                        code, output = result
+                        if code < 0 or code in (75, 126, 127) or re.search(r"no tests (?:to run|found|ran|collected)|ran 0 tests", output, re.I):
+                            continue
+                        if "[no test files]" in output and not re.search(r"(?m)^ok\s+", output):
+                            continue
+                        if command not in stats and len(stats) >= 240:
+                            continue
+                        item = stats.setdefault(command, dict(command=command, passed=0, failed=0, caught=0,
+                                                              topics=[], source="codex"))
+                        if code:
+                            failed.add(command)
+                            item["failed"] += 1
+                        else:
+                            item["passed"] += 1
+                            if command in failed:
+                                item["caught"] += 1
+                                failed.remove(command)
+                            item["topics"] = sorted(set(item["topics"] + tags + history_tags(command)))
+                except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError):
                     continue
             if not budget:
                 break
-    except (OSError, StopIteration, ImportError):
+    except (OSError, ImportError, RuntimeError):
         pass
     except sqlite3.Error:
         pass
-    return hints
+    return dict(hints=hints, methods=[v for v in stats.values() if v["passed"]])
+
 
 
 def baseline_check(request, root, head, prefix, lock):
@@ -402,7 +491,7 @@ def baseline_check(request, root, head, prefix, lock):
                 check_index(root)
                 if checkout_contents(root) != original or value(root, "write-tree") != value(root, "rev-parse", head + "^{tree}"):
                     raise ValueError("只读阶段工作树偏离基准，请核对并恢复后再试。")
-                return dict(hints=test_history(Path.cwd()) if tree.get("history") else [])
+                return test_history(Path.cwd()) if tree.get("history") else dict(hints=[])
             revision = candidate.fingerprint if candidate else head
             if tree.get("expectedFingerprint", revision) != revision:
                 raise ValueError("基准版本已变化，停止验证。")

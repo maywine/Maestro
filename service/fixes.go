@@ -69,11 +69,12 @@ type fixStep struct {
 }
 
 type fixRun struct {
-	Coverage        []criterionResult `json:"coverage,omitempty"`
-	AutoShip        *shipPolicy       `json:"autoShip,omitempty"`
-	Destination     *shipPolicy       `json:"destination,omitempty"`
-	DeliveryProblem string            `json:"deliveryProblem,omitempty"`
-	Team            string            `json:"team,omitempty"`
+	Methods         []verificationMethod `json:"methods,omitempty"`
+	Coverage        []criterionResult    `json:"coverage,omitempty"`
+	AutoShip        *shipPolicy          `json:"autoShip,omitempty"`
+	Destination     *shipPolicy          `json:"destination,omitempty"`
+	DeliveryProblem string               `json:"deliveryProblem,omitempty"`
+	Team            string               `json:"team,omitempty"`
 	labParent       bool
 	DraftLab        bool                 `json:"draftLab,omitempty"`
 	LabPlan         *labPlan             `json:"labPlan,omitempty"`
@@ -646,7 +647,8 @@ func fixResponse(tx *sql.Tx, s session) (string, error) {
 }
 
 type fixInspection struct {
-	Hints []string `json:"hints"`
+	Methods []verificationMethod `json:"methods"`
+	Hints   []string             `json:"hints"`
 	fixChanges
 	Tree        *directoryTree `json:"tree"`
 	Head        string         `json:"head"`

@@ -254,6 +254,9 @@ export interface ReplayResult extends FixSummary {
   tokens?: number;
 }
 export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface VerificationMethod {
+  source:'codex'|'maestro';topics?:string[];matches?:string[];command?:string;procedure?:string[];passed:number;failed:number;caught:number;
+}
 export interface CriterionResult {
   index:number;criterion:string;state:'passed'|'failed'|'not_run'|'unverified';evidence:string;
 }
@@ -281,6 +284,7 @@ export interface FixRun extends FixInput {
   labAnalysis?:CheckComparison;
   restoreCheck?:CheckEvidence;
   historyHints?: string[];
+  methods?:VerificationMethod[];
   paths?: string[];
   batch?: string;
   guidance?: string;

@@ -88,7 +88,7 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
       {action && scope.trim() && kind==='fix' && <label className="lesson-option"><input type="checkbox" name="autoRun"/>方案符合以上范围且仅使用此命令时，授权自动修复和验收</label>}
       <LabName projectId={projectId}/>
       <small>填入环境名后，实机验证需单独授权。同一开发机账号下的同名环境互斥使用。</small>
-      <label className="lesson-option"><input type="checkbox" name="history"/>从当前项目近期 Codex 记录提取常用测试入口，供规划参考</label>
+      <label className="lesson-option"><input type="checkbox" name="history"/>参考本项目 Codex 和 Maestro 的成功验证方法，不沿用授权</label>
       {(kind==='auto'||kind==='fix') && <label className="lesson-option"><input type="checkbox" name="mr"/>在验收方案中核对 GitLab MR 交付选项，默认仅预览</label>}
     </> : <>
     <h4>分级验收与临时故障重试</h4>

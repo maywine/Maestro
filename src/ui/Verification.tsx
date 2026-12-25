@@ -138,7 +138,19 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
     <p>{plan.reproduce}</p>
     {plan.external&&<p className="ci-warning">需要实机验证　{plan.external}</p>}
     {run.capabilities&&<details><summary>本次规划使用的验证能力</summary><CapabilityList info={run.capabilities}/></details>}
-    {run.historyHints?.length ? <details><summary>规划参考的历史测试入口</summary><pre>{run.historyHints.join('\n')}</pre></details>:null}
+    {run.planning?.history&&<details open={!!run.methods?.some(m=>m.matches?.length)}>
+      <summary>已核对的历史验证方法 · {run.methods?.length||0}</summary>
+      <p>按相关场景、失败后通过的记录和成功比例排序。历史结果不能代替本轮验证。</p>
+      {!run.methods?.length&&<p>未找到有成功证据的方法。可继续按当前代码规划。</p>}
+      {run.methods?.map((m,i)=><section key={i} className="verification-check">
+        <p>{m.source==='codex'?'Codex':'Maestro'} · 成功 {m.passed} 次 · 失败 {m.failed} 次 · 失败后通过 {m.caught} 次</p>
+        <small>{m.matches?.length?'匹配 '+m.matches.join('、'):m.topics?.join('、')||'常规验证'}</small>
+        {m.command&&<pre>{m.command}</pre>}
+        {m.procedure?.length&&<p>{m.procedure.join(' → ')}</p>}
+        {editable&&m.command&&m.command!==plan.command&&<button type="button" className="btn small" disabled={busy||stages.length>=7||stages.some(s=>s.command===m.command)}
+          onClick={()=>setStages([...stages,{name:'历史检查 '+(i+1),mode:'compare',command:m.command!}])}>添加到本次方案</button>}
+      </section>)}
+    </details>}
     {cross&&<div>
       <p>建议仓库　{plan.repository}。重新规划只带入问题和补充要求，原任务保留。</p>
       <ErrorLine>{error}</ErrorLine>
