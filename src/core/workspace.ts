@@ -731,10 +731,10 @@ export class Workspace extends EventEmitter {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('fixReport', {project, id});
   }
-  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause' | 'approve' | 'lab' | 'replan' | 'planLab' | 'executeLab', answer = '', plan?: import('./types.ts').VerificationPlan, actionId = '', command = '', permit?:import('./types.ts').LabPermit) {
+  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause' | 'approve' | 'lab' | 'replan' | 'planLab' | 'executeLab' | 'approveDelivery', answer = '', plan?: import('./types.ts').VerificationPlan, actionId = '', command = '', permit?:import('./types.ts').LabPermit, policy?:import('./automation.ts').ShipPolicy) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     if (key === 'lab') this.checkAcceptanceCommand(projectId,actionId,command);
-    return rpc.request('fixDecision', {project, id, revision, key, answer, plan, permit, message:{text:command}, confirmed:true});
+    return rpc.request('fixDecision', {project, id, revision, key, answer, plan, permit, policy, message:{text:command}, confirmed:true});
   }
 
   async routineList(projectId: string) {

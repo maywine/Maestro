@@ -183,6 +183,7 @@ export interface StageRun {
   mrComparison?:CheckComparison;
 }
 export interface VerificationPlan {
+  mr?:import('./automation.ts').MRMetadata;
   stages?: VerificationStage[];
   metrics?:string;
   kind: WorkKind;
@@ -254,6 +255,9 @@ export interface ReplayResult extends FixSummary {
 }
 export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  autoShip?:import('./automation.ts').ShipPolicy;
+  destination?:import('./automation.ts').ShipPolicy;
+  deliveryProblem?:string;
   team?:string;
   capabilities?:ProjectCapabilities;
   request?: FixInput;

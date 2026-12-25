@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { Shipment, ShipPolicy } from '../core/automation.ts';
+import { MetadataFields } from './DeliveryOptions.tsx';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-const stages:Record<string,string>={commit:'本地提交',push:'推送与 MR',trigger:'触发 Jenkins',poll:'跟踪检查',repair:'自动返修',reply:'回复讨论',done:'已结束'};
+const stages:Record<string,string>={preflight:'核对发布目标',commit:'本地提交',push:'推送与 MR',trigger:'触发 Jenkins',poll:'跟踪检查',repair:'自动返修',reply:'回复讨论',done:'已结束'};
 
 function Plan({projectId,id,delivery,started,cancel,local,previewMR}: {
   previewMR?:boolean;
@@ -30,7 +31,7 @@ function Plan({projectId,id,delivery,started,cancel,local,previewMR}: {
     event.preventDefault();
     if(busy||push&&pushDisabled)return;
     wait(true);fail('');
-    const policy={title:title.trim(),repo,remoteKey,branch,target:target.trim(),push,limit:push?limit:0,review:push&&limit>0&&review,
+    const policy={metadata:push?draft.metadata:undefined,title:title.trim(),repo,remoteKey,branch,target:target.trim(),push,limit:push?limit:0,review:push&&limit>0&&review,
       reply:push&&limit>0&&review&&reply,resolve:push&&limit>0&&review&&reply&&resolve,archive,jenkins:push?jenkins.trim():'',trigger:push&&trigger};
     try{await api.shipStart(projectId,id,delivery,draft.snapshot.fingerprint,policy);started();}
     catch(e){fail(explain(e));}finally{wait(false);}
@@ -47,6 +48,7 @@ function Plan({projectId,id,delivery,started,cancel,local,previewMR}: {
       {push && <div className="ship-remote">
         <p>{draft.mr?.url}</p><p>推送分支 <code>{branch}</code></p>
         <label>目标分支<input required readOnly={!!draft.mr?.url} maxLength={240} value={target} onChange={e=>patch({target:e.target.value})}/></label>
+        <MetadataFields meta={draft.metadata} change={metadata=>patch({metadata})}/>
         <label>远端自动返修上限<input disabled={!!draft.needsLab} type="number" min={0} max={5} required value={limit} onChange={e=>patch({limit:Number(e.target.value)})}/></label>
         {draft.needsLab?<small>本次修复需要实机验证。远端只监控检查结果，返修后须重新授权实机操作。</small>:<small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收命令。</small>}
         <details><summary>核对返修范围与命令</summary><pre>{draft.template.scope}</pre><pre>{draft.template.command}</pre>{draft.template.extra&&<pre>{draft.template.extra}</pre>}
@@ -107,6 +109,9 @@ export function Shipments({projectId,id,delivery=false,select,previewMR=false}:{
       <div className="batch-nav"><strong>{row.title}</strong><span data-phase={row.stopped?'blocked':row.state==='done'?'passed':''}>{row.stopped&&row.state!=='done'?'已暂停 · ':''}{stages[row.state]}</span></div>
       <p className="lesson-text">{row.detail}</p>
       {row.stopped&&['trigger','push','reply','commit'].includes(row.state)&&<p className="ci-warning">上次操作可能已生效。请先核对分支、MR、讨论和构建记录，继续可能再次发起请求。</p>}
+      {row.stopped&&row.state==='preflight'&&!row.busy&&
+        (editing===row.id?<Plan projectId={projectId} id={row.id} delivery={delivery} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
+          <button className="btn small" onClick={()=>edit(row.id)}>更正并重新授权</button>)}
       {row.local&&<p className="fix-note">{row.local} · {row.commit}</p>}
       {(row.canPublishCommit||!row.push&&row.state==='done'&&row.commit)&&
         (editing===row.id?<Plan projectId={projectId} id={row.id} delivery={delivery} local={row} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:

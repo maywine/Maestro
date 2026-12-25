@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { CheckComparison, CheckEvidence, FixRun, LabPermit, VerificationStage, Project, VerificationPlan } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
+import { DeliveryOptions } from './DeliveryOptions.tsx';
+import type { ShipPolicy } from '../core/automation.ts';
 import { useLabs } from './Labs.tsx';
 import { CapabilityList } from './Capabilities.tsx';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-export type Authorize = (key:'approve'|'lab'|'planLab'|'executeLab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit)=>void;
+export type Authorize = (key:'approve'|'approveDelivery'|'lab'|'planLab'|'executeLab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit,policy?:ShipPolicy)=>void;
 const kinds = {fix:'修复缺陷',diagnose:'定位问题',regression:'回归验证',review:'独立审阅'};
 
 export function Comparison({label,diff}:{label:string;diff?:CheckComparison}){
@@ -108,6 +110,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
   run:FixRun; projectId:string; busy:boolean; authorize:Authorize; settings:()=>void; redirect:(project:Project)=>void;
 }){
   const [projects,setProjects]=useState<Project[]>([]);
+  const [policy,setPolicy]=useState<ShipPolicy>();
   const plan=run.plan;
   const [stages,setStages]=useState<VerificationStage[]>(()=>plan?.stages||[]);
   function updateStage(index:number,patch:Partial<VerificationStage>){
@@ -130,6 +133,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
   const local=run.localCheck, base=run.baseline;
   return <section className="verify-plan" aria-label="验收方案与证据">
     <h3>{kinds[plan.kind]} · {run.approved?'已确认的方案':cross?'请核对仓库':'验收方案'}</h3>
+    {run.autoShip&&<p className="ci-warning">已授权自动交付 · {run.autoShip.repo} · {run.autoShip.branch} → {run.autoShip.target}</p>}
     {run.request?.acceptance&&<p>原始要求　{run.request.acceptance}</p>}
     <p>{plan.reproduce}</p>
     {plan.external&&<p className="ci-warning">需要实机验证　{plan.external}</p>}
@@ -144,8 +148,8 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       e.preventDefault();
       const data=new FormData(e.currentTarget);
       const field=(key:string)=>String(data.get(key)||'').trim();
-      authorize('approve',{...plan,stages,acceptance:field('criteria'),scope:field('scope'),command:String(data.get('command')),
-        metrics:field('metrics'),failure:field('failure'),tests:field('tests')});
+      authorize(policy?'approveDelivery':'approve',{...plan,stages,acceptance:field('criteria'),scope:field('scope'),command:String(data.get('command')),
+        metrics:field('metrics'),failure:field('failure'),tests:field('tests')},undefined,undefined,undefined,policy);
     }}>
       <label>验收标准<textarea required name="criteria" defaultValue={plan.acceptance} maxLength={4000}/></label>
       {fix&&<label>允许修改的路径<textarea required className="mono" name="scope" defaultValue={plan.scope} maxLength={2000}/>
@@ -190,7 +194,9 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
         <small>每行一个测试文件。指定后，同一用例必须在原代码上失败，在修复后通过。</small>
       </details>}
       <p className="fix-note">{fix?'命令将在基准和修复版本的独立检出目录运行。每次返修后会复测。':'只运行检查和独立审阅，不会发起代码修复。'}请只授权可信的本地检查。命令以开发机账号执行，输出会提供给 Agent。禁止填写凭据或实机操作。</p>
-      <button type="submit" className="btn primary" disabled={busy}>{fix?'确认方案并启动修复':'确认方案并核查'}</button>
+      {run.deliveryProblem&&<p className="ci-warning">{run.deliveryProblem}</p>}
+      {run.destination&&<DeliveryOptions destination={run.destination} policy={policy} change={setPolicy}/>}
+      <button type="submit" className="btn primary" disabled={busy}>{policy?'授权修复及通过后自动发布':fix?'确认方案并启动修复':'确认方案并核查'}</button>
     </form>:<>
       <p>{plan.acceptance}</p>
       {plan.metrics&&<pre>{plan.metrics}</pre>}

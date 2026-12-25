@@ -1,6 +1,11 @@
 import type {FixSummary, GitLabVersion} from './types.ts';
 
+export interface MRMetadata {
+  title?:string; description?:string; reviewers?:string; assignees?:string;
+  labels?:string; milestone?:string; squash?:boolean; removeSource?:boolean;
+}
 export interface ShipPolicy {
+  metadata?:MRMetadata;
   title:string; branch:string; target:string; remoteKey:string; repo:string;
   push:boolean; jenkins:string; trigger:boolean; review:boolean; reply:boolean; resolve:boolean; limit:number; archive:boolean;
 }

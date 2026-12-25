@@ -88,7 +88,7 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
       <LabName projectId={projectId}/>
       <small>填入环境名后，实机验证需单独授权。同一开发机账号下的同名环境互斥使用。</small>
       <label className="lesson-option"><input type="checkbox" name="history"/>从当前项目近期 Codex 记录提取常用测试入口，供规划参考</label>
-      {(kind==='auto'||kind==='fix') && <label className="lesson-option"><input type="checkbox" name="mr"/>通过后打开 GitLab MR 发布预览，提交和推送单独授权</label>}
+      {(kind==='auto'||kind==='fix') && <label className="lesson-option"><input type="checkbox" name="mr"/>在验收方案中核对 GitLab MR 交付选项，默认仅预览</label>}
     </> : <>
     <h4>分级验收与临时故障重试</h4>
       <label>第一级通过后执行<select value={extraId} onChange={e=>setExtra(e.target.value)}>
@@ -151,7 +151,7 @@ function FixReport({ projectId,run, busy, visit, decide, authorize, settings, re
       </div> : <button className="btn subtle" disabled={busy} onClick={() => setClosing(true)}>结束任务…</button>}
     </div>}
     {terminal(run) && <p>{last.detail}</p>}
-    {run.phase==='passed' && !run.replay && (!run.plan||run.plan.kind==='fix') && <Shipments projectId={projectId} id={run.id} previewMR={run.planning?.delivery==='mr'}/>}
+    {run.phase==='passed' && !run.replay && (!run.plan||run.plan.kind==='fix') && <Shipments projectId={projectId} id={run.id} previewMR={!!run.autoShip||run.planning?.delivery==='mr'}/>}
     {!run.replay && <Minutes projectId={projectId} run={run}/>}
     <div className="tool-buttons">
       {run.main && <button className="btn" disabled={busy} onClick={() => visit(run.main!)}>{agents[run.agent]} 修复会话</button>}
@@ -287,8 +287,8 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
           setOperations(false); setBatchId(run.batch); overview();
         }}>查看所在批次</button>}
         {run ? <FixReport projectId={project.id} key={run.id} run={run} busy={busy} settings={settings}
-          authorize={(key,plan,environment,action,permit)=>act(async()=>{
-            await api.fixDecision(project.id,run.id,run.steps.length,key,environment,plan,action?.id,action?.command,permit);
+          authorize={(key,plan,environment,action,permit,policy)=>act(async()=>{
+            await api.fixDecision(project.id,run.id,run.steps.length,key,environment,plan,action?.id,action?.command,permit,policy);
           })}
           redirect={other=>act(async()=>{
             const input=run.request!;

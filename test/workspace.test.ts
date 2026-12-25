@@ -4522,3 +4522,59 @@ test('跨仓库协作分别确认方案，联合验证已通过的两份修复�
   writeFileSync(join(r.tree!.cwd,'demo.txt'),'unreviewed');
   await assert.rejects(h.w.jointPreview(h.id,{name:'过期修复',command:'grep first demo.txt',members:tasks}),/不一致|变化/);
 });
+
+test('自动交付在验收和独立审阅后签署提交，解析并校验 MR 属性',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const root=join(h.project.cwd,'..');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:h.project.cwd,encoding:'utf8'}).trim();
+  git('config','user.name','Fixture');
+  git('config','user.email','test@invalid');
+  git('init','-q','--bare',join(root,'remote.git'));
+  git('push','-q',join(root,'remote.git'),'HEAD:refs/heads/main');
+  const bridge=join(root,'bridge.sh');
+  writeFileSync(bridge,'#!/bin/sh\ncase "$*" in *git-upload-pack*) exec git-upload-pack "$HOME/remote.git";; *git-receive-pack*) exec git-receive-pack "$HOME/remote.git";; *) exit 1;; esac\n',{mode:0o700});
+  git('config','core.sshCommand',quote(bridge));
+  git('remote','add','origin','git@gitlab.example.com:team/repo.git');
+  writeFileSync(join(root,'release-fixture.py'),`
+import subprocess, sys, json
+from pathlib import Path
+home=Path.home()
+method=sys.argv[5]
+endpoint=sys.argv[-1]
+def git(*args):
+    return subprocess.check_output(['git','-C',str(home/'remote.git'),*args]).decode().strip()
+if endpoint=='user':result=dict(id=7,username='owner')
+elif endpoint.startswith('users?'):result=[dict(id=8,username='dev')]
+elif '/milestones?' in endpoint:result=[dict(id=11,title='OSPX_6.5.100.0',state='active')]
+elif '/labels?' in endpoint:result=[dict(name='fix')]
+elif endpoint=='projects/team%2Frepo':result=dict(id=9,default_branch='main')
+elif '/merge_requests?' in endpoint:result=[]
+elif method=='POST':
+    body=json.load(sys.stdin)
+    (home/'created.json').write_text(json.dumps(body))
+    result=dict(body,state='opened',web_url='https://gitlab.example.com/team/repo/-/merge_requests/1')
+elif '/discussions?' in endpoint or '/statuses?' in endpoint or '/diffs?' in endpoint:result=[]
+else:
+    body=json.loads((home/'created.json').read_text())
+    sha=git('rev-parse',body['source_branch'])
+    result=dict(body,state='opened',iid=1,sha=sha,source_project_id=9,target_project_id=9,
+        web_url='https://gitlab.example.com/team/repo/-/merge_requests/1',
+        labels=['fix'],reviewers=[dict(id=7)],assignees=[dict(id=8)],milestone=dict(id=11),
+        diff_refs=dict(base_sha=git('rev-parse','main'),head_sha=sha),changes_count='1')
+print(json.dumps(result))
+`);
+  await h.w.fixStart(h.id,id,{...autoFix('自动发布测试'),planning:{kind:'fix',delivery:'mr'}});
+  const r=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='blocked'&&row;});
+  assert.ok(r.destination,JSON.stringify(r.steps));
+  assert.equal((await h.w.shipList(h.id)).length,0);
+  const policy={...r.destination,target:'main',metadata:{reviewers:'@me',assignees:'dev',labels:'fix',milestone:'OSPX_6.5.100.0',title:'fix demo',description:'Regression',squash:true}};
+  await assert.rejects(h.w.fixDecision(h.id,id,r.steps.length,'approveDelivery','',r.plan,'','',undefined,{...policy,remoteKey:'wrong'}),/自动交付/);
+  await h.w.fixDecision(h.id,id,r.steps.length,'approveDelivery','',r.plan,'','',undefined,policy);
+  await until(async()=>(await h.w.fixReport(h.id,id)).phase==='passed');
+  const release=await until(async()=>{const row=(await h.w.shipList(h.id))[0];return (row?.stopped||row?.state==='poll')&&row;});
+  assert.equal(release.state,'poll',JSON.stringify(release));
+  assert.match(git('log','-1','--pretty=%B',release.commit!),/Signed-off-by:/);
+  const body=JSON.parse(readFileSync(join(root,'created.json'),'utf8'));
+  assert.deepEqual(body,{reviewer_ids:[7],assignee_ids:[8],milestone_id:11,labels:'fix',description:'Regression',title:'fix demo',source_branch:policy.branch,target_branch:'main',squash:true});
+  assert.equal((await h.w.fixReport(h.id,id)).steps.at(-2)?.phase,'verifying');
+});

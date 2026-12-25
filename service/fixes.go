@@ -69,31 +69,34 @@ type fixStep struct {
 }
 
 type fixRun struct {
-	Team         string `json:"team,omitempty"`
-	labParent    bool
-	DraftLab     bool                 `json:"draftLab,omitempty"`
-	LabPlan      *labPlan             `json:"labPlan,omitempty"`
-	LabResults   []labResult          `json:"labResults,omitempty"`
-	LabAnalysis  *checkComparison     `json:"labAnalysis,omitempty"`
-	LabPermit    labPermit            `json:"permit,omitzero"`
-	LabProfile   *labProfile          `json:"labProfile,omitempty"`
-	RestoreCheck *checkEvidence       `json:"restoreCheck,omitempty"`
-	Capabilities *projectCapabilities `json:"capabilities,omitempty"`
-	StageRuns    []stageRun           `json:"stageRuns,omitempty"`
-	stageName    string
-	ParentCheck  *checkEvidence    `json:"parentCheck,omitempty"`
-	MRComparison *checkComparison  `json:"mrComparison,omitempty"`
-	Analysis     *checkComparison  `json:"analysis,omitempty"`
-	BatchCommand string            `json:"batchCommand,omitempty"`
-	Request      *fixSpec          `json:"request,omitempty"`
-	Plan         *verificationPlan `json:"plan,omitempty"`
-	Approved     bool              `json:"approved,omitempty"`
-	Baseline     *checkEvidence    `json:"baseline,omitempty"`
-	LocalCheck   *checkEvidence    `json:"localCheck,omitempty"`
-	LabCheck     *checkEvidence    `json:"labCheck,omitempty"`
-	AwaitingLab  bool              `json:"awaitingLab,omitempty"`
-	LabCommand   string            `json:"labCommand,omitempty"`
-	HistoryHints []string          `json:"historyHints,omitempty"`
+	AutoShip        *shipPolicy `json:"autoShip,omitempty"`
+	Destination     *shipPolicy `json:"destination,omitempty"`
+	DeliveryProblem string      `json:"deliveryProblem,omitempty"`
+	Team            string      `json:"team,omitempty"`
+	labParent       bool
+	DraftLab        bool                 `json:"draftLab,omitempty"`
+	LabPlan         *labPlan             `json:"labPlan,omitempty"`
+	LabResults      []labResult          `json:"labResults,omitempty"`
+	LabAnalysis     *checkComparison     `json:"labAnalysis,omitempty"`
+	LabPermit       labPermit            `json:"permit,omitzero"`
+	LabProfile      *labProfile          `json:"labProfile,omitempty"`
+	RestoreCheck    *checkEvidence       `json:"restoreCheck,omitempty"`
+	Capabilities    *projectCapabilities `json:"capabilities,omitempty"`
+	StageRuns       []stageRun           `json:"stageRuns,omitempty"`
+	stageName       string
+	ParentCheck     *checkEvidence    `json:"parentCheck,omitempty"`
+	MRComparison    *checkComparison  `json:"mrComparison,omitempty"`
+	Analysis        *checkComparison  `json:"analysis,omitempty"`
+	BatchCommand    string            `json:"batchCommand,omitempty"`
+	Request         *fixSpec          `json:"request,omitempty"`
+	Plan            *verificationPlan `json:"plan,omitempty"`
+	Approved        bool              `json:"approved,omitempty"`
+	Baseline        *checkEvidence    `json:"baseline,omitempty"`
+	LocalCheck      *checkEvidence    `json:"localCheck,omitempty"`
+	LabCheck        *checkEvidence    `json:"labCheck,omitempty"`
+	AwaitingLab     bool              `json:"awaitingLab,omitempty"`
+	LabCommand      string            `json:"labCommand,omitempty"`
+	HistoryHints    []string          `json:"historyHints,omitempty"`
 	fixChanges
 	InheritedDecisions []string `json:"inheritedDecisions,omitempty"`
 	Batch              string   `json:"batch,omitempty"`
@@ -325,7 +328,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 		switch p.Key {
 		case "close":
 			f.conclude("closed", "已结束任务，保留工作树和会话。")
-		case "resume", "approve", "lab", "replan", "planLab", "executeLab":
+		case "resume", "approveDelivery", "approve", "lab", "replan", "planLab", "executeLab":
 			if f.Tree == nil || (p.Key == "resume" || p.Key == "replan") && !validFixText(p.Answer, 2000) {
 				return errors.New("请检查工作树和继续执行的说明")
 			}
@@ -368,6 +371,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("修复开始后不能替换授权方案。")
 				}
 				f.fixSpec = *f.Request
+				f.AutoShip, f.Destination, f.DeliveryProblem = nil, nil, ""
 				f.StageRuns = nil
 				f.LabProfile, f.RestoreCheck = nil, nil
 				f.LabPlan, f.LabResults, f.LabAnalysis, f.DraftLab = nil, nil, nil, false
@@ -378,7 +382,12 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				f.Approved, f.AwaitingLab, f.LabCommand = false, false, ""
 				f.begin("decision")
 				f.end(p.Answer)
-			case "approve":
+			case "approve", "approveDelivery":
+				if p.Key == "approveDelivery" {
+					if err := f.authorizeDelivery(p.Policy); err != nil {
+						return err
+					}
+				}
 				if err := f.approvePlan(p.Plan); err != nil {
 					return err
 				}
@@ -410,6 +419,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				f.Planning.Environment = p.Answer
 				f.AwaitingLab = false
 			default:
+				f.AutoShip = nil
 				if f.AwaitingLab {
 					f.AwaitingLab = false
 					f.LabCheck = nil
@@ -888,6 +898,11 @@ func (sv *server) driveFix(f fixRun) {
 		if err := f.save(tx); err != nil {
 			return err
 		}
+		if f.Phase == "passed" && f.AutoShip != nil {
+			if err := f.enqueueDelivery(tx); err != nil {
+				return err
+			}
+		}
 		if f.Main == "" {
 			return nil
 		}
@@ -902,6 +917,8 @@ func (sv *server) driveFix(f fixRun) {
 	})
 	if err != nil {
 		log.Printf("记录修复任务 %s 失败: %v", f.ID, err)
+	} else if f.Phase == "passed" && f.AutoShip != nil {
+		go sv.stepShip(f.ID)
 	}
 }
 

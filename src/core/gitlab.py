@@ -338,6 +338,102 @@ def check_target(target, base):
             raise ValueError("无法确认修复基准属于远端目标分支的历史。请取回最新目标分支并核对本地提交。")
 
 
+
+def metadata_fields(host, project, spec):
+    settings = spec.get("metadata") or {}
+    fields = {}
+
+    def items(key):
+        return list(dict.fromkeys(v.strip() for v in settings.get(key, "").split(",") if v.strip()))
+
+    def one(rows, message):
+        if len(rows) != 1 or type(rows[0].get("id")) is not int or rows[0]["id"] <= 0:
+            raise ValueError(message)
+        return rows[0]["id"]
+
+    for key, field in (("reviewers", "reviewer_ids"), ("assignees", "assignee_ids")):
+        ids = []
+        for name in items(key):
+            if name in ("@me", "我"):
+                rows = [api(host, "user")]
+            else:
+                username = name.lstrip("@")
+                if not re.fullmatch(r"[a-zA-Z0-9_.-]+", username):
+                    raise ValueError("请使用 GitLab 用户名或 @me。")
+                users = api(host, "users?" + urlencode(dict(username=username)), True)
+                rows = [u for u in users if u.get("username", "").lower() == username.lower()]
+            ids.append(one([u for u in rows if u.get("state", "active") == "active"], "无法唯一确认 GitLab 用户 " + name))
+        if ids:
+            fields[field] = sorted(set(ids))
+    milestone = settings.get("milestone", "").strip()
+    if milestone:
+        args = urlencode(dict(state="active", search=milestone, include_ancestors="true", per_page=100))
+        rows = api(host, project + "/milestones?" + args, True)
+        fields["milestone_id"] = one([r for r in rows if r.get("title") == milestone and r.get("state") == "active"],
+                                     "未找到唯一的开放里程碑 " + milestone)
+    labels = items("labels")
+    for name in labels:
+        args = urlencode(dict(search=name, include_ancestor_groups="true", per_page=100))
+        rows = api(host, project + "/labels?" + args, True)
+        if not any(r.get("name") == name for r in rows):
+            raise ValueError("找不到已有标签 " + name)
+    if labels:
+        fields["labels"] = ",".join(labels)
+    for name in ("description", "title"):
+        if settings.get(name):
+            fields[name] = settings[name]
+    if settings.get("removeSource"):
+        fields["remove_source_branch"] = True
+    if settings.get("squash"):
+        fields["squash"] = True
+    return fields
+
+
+def metadata_matches(row, fields):
+    for key, expected in fields.items():
+        if key in ("reviewer_ids", "assignee_ids"):
+            users = row.get("reviewers" if key == "reviewer_ids" else "assignees") or []
+            if not set(expected).issubset({u["id"] for u in users}):
+                return False
+        elif key == "labels":
+            if not set(expected.split(",")).issubset(row.get("labels") or []):
+                return False
+        elif key == "milestone_id":
+            if (row.get("milestone") or {}).get("id") != expected:
+                return False
+        elif key == "remove_source_branch":
+            if not (row.get("should_remove_source_branch") or row.get("force_remove_source_branch")):
+                return False
+        elif row.get(key) != expected:
+            return False
+    return True
+
+
+def apply_metadata(host, endpoint, branch, target, sha, fields, allow_update):
+    def read():
+        row = api(host, endpoint)
+        if (row.get("state") != "opened" or row.get("sha") != sha or row.get("source_branch") != branch
+                or row.get("target_branch") != target):
+            raise ValueError("MR 版本或分支与本次发布不符，停止修改属性。")
+        return row
+
+    row = read()
+    if metadata_matches(row, fields):
+        return
+    if allow_update:
+        updates = fields.copy()
+        if "labels" in updates:
+            updates["add_labels"] = updates.pop("labels")
+        for key, people in (("reviewer_ids", "reviewers"), ("assignee_ids", "assignees")):
+            if key in updates:
+                updates[key] = sorted(set(updates[key]) | {u["id"] for u in row.get(people) or []})
+        api(host, endpoint, method="PUT", body=updates)
+        if metadata_matches(read(), fields):
+            return
+    raise ValueError("GitLab MR 属性与授权不一致，请检查审核人、负责人、里程碑和标签。")
+
+
+
 def release(payload):
     action, spec = payload["action"], payload["ship"]
     repo, key = origin_identity()
@@ -379,8 +475,13 @@ def release(payload):
     endpoint = project + "/merge_requests/" + str(number)
     if action in ("releaseTarget", "releasePush"):
         check_target(target, None if number else spec.get("base") or "")
-    if action == "releaseTarget":
-        return {}
+    if action in ("releaseTarget", "releasePush"):
+        fields = {} if spec.get("metadataApplied") else metadata_fields(host, project, spec)
+        digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest() if fields else ""
+        if action == "releaseTarget":
+            return dict(metadataKey=digest)
+        if not spec.get("metadataApplied") and digest != spec.get("metadataKey", ""):
+            raise ValueError("GitLab 属性解析结果已改变，请重新核对。")
     if action == "releasePush":
         project_info = api(host, project)
         if git("rev-parse", "--verify", "refs/heads/" + spec["local"]) != sha:
@@ -416,12 +517,15 @@ def release(payload):
             if len(existing) > 1:
                 raise ValueError("存在多个同源 MR，请核对。")
             row = existing[0] if existing else api(host, project + "/merge_requests", method="POST",
-                       body=dict(source_branch=branch, target_branch=target, title=spec["title"]))
+                       body={**dict(source_branch=branch, target_branch=target, title=spec["title"]), **fields})
             if row["target_branch"] != target or row["source_branch"] != branch or row["state"] != "opened":
                 raise ValueError("MR 分支信息有误，请人工检查。")
             url = web_url(row["web_url"])
             if not url or locate(url)[:2] != (host, path):
                 raise ValueError("MR 链接无法确认。")
+        if fields:
+            metadata_endpoint = project + "/merge_requests/" + str(locate(url)[2])
+            apply_metadata(host, metadata_endpoint, branch, target, sha, fields, bool(number))
         return dict(url=url)
     identity = validate_mr(host, path, number, branch, target, sha)
     if action == "releaseValidate":

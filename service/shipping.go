@@ -23,19 +23,20 @@ UPDATE shipments SET stopped=1,busy=0 WHERE busy=1;
 `
 
 type shipPolicy struct {
-	Title     string `json:"title"`
-	Target    string `json:"target"`
-	Branch    string `json:"branch"`
-	Repo      string `json:"repo"`
-	RemoteKey string `json:"remoteKey"`
-	Push      bool   `json:"push"`
-	Jenkins   string `json:"jenkins"`
-	Trigger   bool   `json:"trigger"`
-	Review    bool   `json:"review"`
-	Reply     bool   `json:"reply"`
-	Resolve   bool   `json:"resolve"`
-	Limit     int    `json:"limit"`
-	Archive   bool   `json:"archive"`
+	Metadata  mrMetadata `json:"metadata,omitzero"`
+	Title     string     `json:"title"`
+	Target    string     `json:"target"`
+	Branch    string     `json:"branch"`
+	Repo      string     `json:"repo"`
+	RemoteKey string     `json:"remoteKey"`
+	Push      bool       `json:"push"`
+	Jenkins   string     `json:"jenkins"`
+	Trigger   bool       `json:"trigger"`
+	Review    bool       `json:"review"`
+	Reply     bool       `json:"reply"`
+	Resolve   bool       `json:"resolve"`
+	Limit     int        `json:"limit"`
+	Archive   bool       `json:"archive"`
 }
 type shipNote struct {
 	ID            string `json:"id"`
@@ -56,7 +57,9 @@ type checkStatus struct {
 	Optional bool   `json:"optional"`
 }
 type shipment struct {
-	Recheck *verificationPlan `json:"recheck,omitempty"`
+	MetadataKey     string            `json:"metadataKey,omitempty"`
+	MetadataApplied bool              `json:"metadataApplied,omitempty"`
+	Recheck         *verificationPlan `json:"recheck,omitempty"`
 	shipPolicy
 	newRepair *fixRun
 	newCase   *replayCase
@@ -149,6 +152,9 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		r.MR = f.GitLab
 		r.Project = f.Project
 		r.Template = f.fixSpec
+		if f.Plan != nil && f.Plan.MR != nil {
+			r.Metadata = *f.Plan.MR
+		}
 		if f.Plan != nil && (len(f.Plan.Stages) > 0 || f.Plan.Metrics != "") {
 			r.Recheck = &verificationPlan{Kind: "fix", Repository: "current", Command: f.Command, Scope: f.Scope, Reproduce: f.Plan.Reproduce, Metrics: f.Plan.Metrics, Stages: f.Plan.Stages}
 		}
@@ -249,6 +255,10 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 	var r shipment
 	err := sv.j.transact(func(tx *sql.Tx) error {
 		prior, err := readShip(tx.QueryRow("SELECT data,busy,stopped FROM shipments WHERE id=? AND cwd=?", p.ID, p.Project.Cwd))
+		if err == nil && prior.State == "preflight" && prior.Stopped && !prior.Busy && prior.Commit == "" {
+			r = prior
+			return nil
+		}
 		if err == nil && prior.canPublishCommit() {
 			r = prior
 			r.Branch = "maestro-release/" + prior.Snapshot.ID
@@ -263,7 +273,7 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 	if err != nil {
 		return nil, err
 	}
-	if method == "shipPreview" || r.Commit != "" {
+	if method == "shipPreview" || r.Commit != "" || r.State == "preflight" {
 		if err = sv.shipInspect(ctx, r, "releasePreview", &r); err != nil {
 			return nil, err
 		}
@@ -276,7 +286,7 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		return r.view(), nil
 	}
 	policy := p.Policy
-	if !p.Confirmed || policy == nil || p.Answer != r.Snapshot.Fingerprint || !validFixText(policy.Title, 160) || strings.ContainsAny(policy.Title, "\r\n") || policy.Limit < 0 || policy.Limit > 5 || policy.Resolve && !policy.Reply || policy.Reply && !policy.Review || policy.Trigger && policy.Jenkins == "" {
+	if !p.Confirmed || policy == nil || !policy.Metadata.valid() || p.Answer != r.Snapshot.Fingerprint || !validFixText(policy.Title, 160) || strings.ContainsAny(policy.Title, "\r\n") || policy.Limit < 0 || policy.Limit > 5 || policy.Resolve && !policy.Reply || policy.Reply && !policy.Review || policy.Trigger && policy.Jenkins == "" {
 		return nil, errors.New("请重新核对发布内容和授权。")
 	}
 	if policy.Jenkins != "" {
@@ -307,16 +317,14 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 	}
 	r.shipPolicy = *policy
 	if r.Push {
-		if err := sv.shipInspect(ctx, r, "releaseTarget", &struct{}{}); err != nil {
-			return nil, err
-		}
-	}
-	if r.Push && r.Jenkins != "" {
-		if err := sv.shipInspect(ctx, r, "releasePreflight", &struct{}{}); err != nil {
+		if err := sv.verifyDelivery(&r); err != nil {
 			return nil, err
 		}
 	}
 	previousUpdated := r.Updated
+	replacePreflight := r.State == "preflight"
+	r.Stopped = false
+	r.Errors = 0
 	r.State = "commit"
 	r.Detail = "已授权，等待核对验收内容。"
 	r.Updated = time.Now().UnixMilli()
@@ -327,8 +335,16 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 	err = sv.j.transact(func(tx *sql.Tx) error {
 		prior, err := readShip(tx.QueryRow("SELECT data,busy,stopped FROM shipments WHERE id=?", p.ID))
 		if err == nil {
+			if replacePreflight {
+				if prior.State != "preflight" || !prior.Stopped || prior.Busy || prior.Commit != "" || prior.Project.Cwd != r.Project.Cwd || prior.Updated != previousUpdated || prior.Snapshot != r.Snapshot {
+					return errors.New("发布记录已变化。")
+				}
+				_, err = tx.Exec("UPDATE shipments SET data=?,stopped=0,due=1 WHERE id=?", data, r.ID)
+				return err
+			}
 			if prior.Project.Cwd == r.Project.Cwd && prior.canPublishCommit() && r.Push && prior.Title == r.Title && prior.Snapshot == r.Snapshot && prior.Commit == r.Commit && prior.Updated == previousUpdated && prior.Archive == r.Archive {
 				prior.shipPolicy = r.shipPolicy
+				prior.MetadataKey = r.MetadataKey
 				prior.Template = r.Template
 				prior.State = "push"
 				prior.Stopped = false
@@ -509,6 +525,8 @@ func shippingChecks(checks []checkStatus) ([]string, bool, error) {
 func (sv *server) advanceShip(r *shipment) (int, error) {
 	call := func(mode string, out any) error { return sv.shipInspect(context.Background(), *r, mode, out) }
 	switch r.State {
+	case "preflight":
+		return 0, sv.preflightDelivery(r)
 	case "commit":
 		var info struct {
 			Commit, Local string
@@ -539,6 +557,7 @@ func (sv *server) advanceShip(r *shipment) (int, error) {
 			return 0, err
 		}
 		r.MR = gitLabVersion{URL: info.URL, Head: r.Commit}
+		r.MetadataApplied = true
 		r.Checks = nil
 		r.JenkinsQueueID, r.JenkinsBuild = 0, 0
 		r.State = "poll"
