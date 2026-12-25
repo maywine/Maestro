@@ -110,6 +110,33 @@ export interface PlanningOptions {
   history?: boolean;
   autoRun?: boolean;
 }
+export interface LabProfile {
+  name:string;
+  nodes:string;
+  description:string;
+  restore:string;
+  revision:string;
+}
+export interface LabSlot {
+  id:string;
+  name:string;
+  starts:number;
+  ends:number;
+  task:string;
+  mine:boolean;
+}
+export interface LabUsage {
+  name:string;
+  owner:string;
+  state:'ready'|'running'|'recovery';
+  detail:string;
+  updated:number;
+}
+export interface LabCatalog {profiles:LabProfile[];slots:LabSlot[];usage:LabUsage[]}
+export type LabPermit=Pick<LabProfile,'revision'|'restore'>;
+export type LabOperation = {action:'list'} | {action:'save'}&LabProfile |
+  {action:'recover';name:string;owner:string;note:string} |
+  {name:string;revision:string}&({action:'delete'} | {action:'reserve';slot:Pick<LabSlot,'starts'|'ends'|'task'>} | {action:'cancel';slot:{id:string}});
 export interface ProjectCapabilities {
   head:string;
   scanned:number;
@@ -218,6 +245,8 @@ export interface FixRun extends FixInput {
   baseline?: CheckEvidence;
   localCheck?: CheckEvidence;
   labCheck?: CheckEvidence;
+  labProfile?:LabProfile;
+  restoreCheck?:CheckEvidence;
   historyHints?: string[];
   paths?: string[];
   batch?: string;

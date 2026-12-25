@@ -69,6 +69,9 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	LabPermit    labPermit            `json:"permit,omitzero"`
+	LabProfile   *labProfile          `json:"labProfile,omitempty"`
+	RestoreCheck *checkEvidence       `json:"restoreCheck,omitempty"`
 	Capabilities *projectCapabilities `json:"capabilities,omitempty"`
 	StageRuns    []stageRun           `json:"stageRuns,omitempty"`
 	stageName    string
@@ -360,6 +363,8 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				}
 				f.fixSpec = *f.Request
 				f.StageRuns = nil
+				f.LabProfile, f.RestoreCheck = nil, nil
+				f.LabPermit = labPermit{}
 				f.ParentCheck, f.MRComparison, f.Analysis = nil, nil, nil
 				f.Planning.AutoRun = false
 				f.Plan, f.Baseline, f.LocalCheck, f.LabCheck = nil, nil, nil, nil
@@ -374,6 +379,8 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				if !f.AwaitingLab || f.LocalCheck == nil || !validFixText(p.Message.Text, 16000) || emptyCheck(p.Message.Text) || !validEnvironment(p.Answer) {
 					return errors.New("请核对环境、命令和本轮本地验收记录。")
 				}
+				f.LabPermit = p.Permit
+				f.LabCheck, f.RestoreCheck = nil, nil
 				f.LabCommand = p.Message.Text
 				f.Planning.Environment = p.Answer
 				f.AwaitingLab = false
@@ -410,6 +417,9 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 
 func (sv *server) recoverFixes() error {
 	return sv.j.transact(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE lab_uses SET state='recovery',detail='服务重启，需核对原命令和环境状态。' WHERE state='running'"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE fix_deliveries SET state='interrupted',detail='服务已重启。请重试以核对已有目录，原文件不会被覆盖。' WHERE state='creating'"); err != nil {
 			return err
 		}
@@ -633,6 +643,9 @@ func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspec
 	if f.Phase == "lab" {
 		request.Message.Text = f.LabCommand
 		tree.Environment = f.Planning.Environment
+		if f.LabProfile != nil {
+			tree.Nodes = f.LabProfile.Nodes
+		}
 		if f.readOnly() {
 			request.Key = "baseline"
 		} else {
@@ -721,6 +734,7 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 		f.last().Stage = f.stageName
 		if phase == "implementing" && f.Plan != nil {
 			f.LocalCheck, f.Analysis, f.LabCheck = nil, nil, nil
+			f.RestoreCheck = nil
 			for i := range f.StageRuns {
 				f.StageRuns[i].Analysis = nil
 				f.StageRuns[i].Candidate = nil

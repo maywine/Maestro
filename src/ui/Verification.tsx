@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { CheckComparison, CheckEvidence, FixRun, VerificationStage, Project, VerificationPlan } from '../core/types.ts';
+import type { CheckComparison, CheckEvidence, FixRun, LabPermit, VerificationStage, Project, VerificationPlan } from '../core/types.ts';
 import type { ProjectAction } from '../core/projectTools.ts';
+import { useLabs } from './Labs.tsx';
 import { CapabilityList } from './Capabilities.tsx';
 import { phases } from './fixStatus.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-export type Authorize = (key:'approve'|'lab', plan?:VerificationPlan, environment?:string, action?:ProjectAction)=>void;
+export type Authorize = (key:'approve'|'lab', plan?:VerificationPlan, environment?:string, action?:ProjectAction,permit?:LabPermit)=>void;
 const kinds = {fix:'修复缺陷',diagnose:'定位问题',regression:'回归验证',review:'独立审阅'};
 
 export function Comparison({label,diff}:{label:string;diff?:CheckComparison}){
@@ -33,6 +34,11 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
 }){
   const [actions,setActions]=useState<ProjectAction[]>();
   const [id,setId]=useState('');
+  const [env,setEnv]=useState(run.planning?.environment||'');
+  const labs=useLabs(projectId);
+  const profile=labs.data?.profiles.find(p=>p.name.toLowerCase()===env.trim().toLowerCase());
+  const usage=labs.data?.usage.find(p=>p.name.toLowerCase()===env.trim().toLowerCase());
+  const available=labs.data&&!labs.busy&&!labs.error&&(!usage||usage.state==='ready');
   const [error,setError]=useState('');
   const action=actions?.find(item=>item.id===id);
   useEffect(()=>{
@@ -42,21 +48,31 @@ function LabAuthorization({projectId,run,busy,authorize,settings}:{
   },[projectId]);
   return <form className="verify-lab" onSubmit={event=>{
     event.preventDefault();
-    if(action&&!busy)authorize('lab',undefined,String(new FormData(event.currentTarget).get('environment')).trim(),action);
+    if(available&&action&&!busy)authorize('lab',undefined,env.trim(),action,profile&&{revision:profile.revision,restore:profile.restore});
   }}>
     <h4>核对本轮实机操作</h4>
     <ErrorLine>{error}</ErrorLine>
     <p>请确认命令会部署或验证本次版本，并核对停机、数据写入和清理范围。历史授权不会沿用。</p>
-    <label>环境名称<input name="environment" maxLength={64} required defaultValue={run.planning?.environment} placeholder="如 lab-a"/></label>
+    <p>预约任务 ID　<code>{run.id}</code></p>
+    <ErrorLine>{labs.error}</ErrorLine>
+    <label>环境名称<input name="environment" maxLength={64} list="lab-targets" value={env} onChange={e=>setEnv(e.target.value)} required placeholder="如 lab-a"/></label>
+    <datalist id="lab-targets">{labs.data?.profiles.map(p=><option key={p.name} value={p.name}>{p.description}</option>)}</datalist>
+    {profile?<><p>{profile.description}</p><pre>{profile.nodes}</pre></>:<p>临时环境。请自行确认节点和恢复步骤。</p>}
+    {usage&&usage.state!=='ready'&&<p role="status">{usage.state==='running'?'环境正在使用':'环境需要恢复'} · {usage.detail||usage.owner}</p>}
+    <button type="button" className="btn small" disabled={busy||labs.busy} onClick={labs.refresh}>刷新环境状态</button>
     <small>命令可读取 $MAESTRO_ENVIRONMENT。同一开发机账号下的同名环境同时只允许一项验证。请勿填写凭据。</small>
     <label>已保存的项目命令<select required onChange={e=>setId(e.target.value)} value={id}>
       <option value="">选择实机回归命令</option>
       {actions?.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
     {action&&<pre>{action.command}</pre>}
+    {profile?.restore&&<div key={profile.revision}>
+      <pre>{profile.restore}</pre>
+      <label className="lesson-option"><input type="checkbox" required/>核对并授权上面的恢复命令。即使验证失败，也会尝试恢复。</label>
+    </div>}
     <div className="tool-buttons">
-      <button type="submit" className="btn primary" disabled={busy||!action}>授权执行一次</button>
-      <button type="button" className="btn" disabled={busy} onClick={settings}>管理项目命令</button>
+      <button type="submit" className="btn primary" disabled={busy||!action||!available}>授权执行一次</button>
+      <button type="button" className="btn" disabled={busy} onClick={settings}>管理命令与环境</button>
     </div>
   </form>;
 }
@@ -176,6 +192,7 @@ export function Verification({run,projectId,busy,authorize,settings,redirect}:{
       </section>;
     })}
     <Evidence label={'实机 · '+run.planning?.environment} check={run.labCheck}/>
+    <Evidence label="环境恢复" check={run.restoreCheck}/>
     {run.awaitingLab&&run.phase==='blocked'&&<LabAuthorization {...{projectId,run,busy,authorize,settings}}/>}
     {run.approved&&['passed','blocked','closed'].includes(run.phase)&&<details><summary>回归报告</summary>
       <pre>{[run.issue, phases[run.phase]+' · '+run.steps.at(-1)?.detail, run.gitlab?.url, '基准 '+run.baseHead,

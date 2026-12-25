@@ -1,6 +1,7 @@
 import { Fixes, type MergeFix } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
+import { LabSettings } from './Labs.tsx';
 import { ActionSettings } from './ProjectActions.tsx';
 import type { RequestTarget } from '../desktop/api.ts';
 import { hostLabel } from '../core/types.ts';
@@ -263,7 +264,7 @@ function App() {
     </Dialog>}
     {(modal === 'project' || modal === 'host-directory') && <Dialog title="添加项目" close={close} wide><ProjectForm hosts={index?.hosts} initialHost={target} projects={projects} currentProject={projects.find(p=>p.target===target)} pickDirectory={modal === 'host-directory'} saved={projectSaved}/></Dialog>}
     {modal === 'session' && project && <Dialog title={'新建会话 · ' + project.name} close={close} wide><SessionForm project={project} created={sessionCreated}/></Dialog>}
-    {modal === 'settings' && project && (!deleteProjectId || projectToDelete?.id === project.id) && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/>
+    {modal === 'settings' && project && (!deleteProjectId || projectToDelete?.id === project.id) && <Dialog title="项目设置" close={close} wide><ProjectForm project={project} addAtNewLocation={projectSessions.length || index?.worktrees.some(t=>t.projectId===project.id) ? () => {setTarget(project.target);setModal('project');} : undefined} saved={close}/><ActionSettings projectId={project.id}/><LabSettings key={project.id} projectId={project.id}/>
       <div className="tool-buttons"><button className="btn" onClick={() => setModal('trees')}>项目工作树</button>
       <button className="btn" onClick={() => setModal('routines')}>项目任务</button></div>
       <footer className="form-actions"><button className="btn danger" onClick={() => setDeleteProjectId(project.id)}>删除项目…</button></footer></Dialog>}

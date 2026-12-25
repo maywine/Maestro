@@ -255,6 +255,7 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  manageLabs:import('./types.ts').LabCatalog;
   projectCapabilities:import('./types.ts').ProjectCapabilities;
   shipList: Shipment[];
   shipPreview: Shipment;

@@ -580,6 +580,10 @@ export class Workspace extends EventEmitter {
     }
     return count;
   }
+  async manageLabs(projectId:string,lab:import('./types.ts').LabOperation){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('manageLabs',{project,lab,confirmed:lab.action!=='list'});
+  }
   async projectCapabilities(projectId:string,refresh=false){
     const project=this.store.project(projectId),{rpc}=await this.remote(project);
     return rpc.request('projectCapabilities',{project,key:refresh?'refresh':'read'},100000);
@@ -684,10 +688,10 @@ export class Workspace extends EventEmitter {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('fixReport', {project, id});
   }
-  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause' | 'approve' | 'lab' | 'replan', answer = '', plan?: import('./types.ts').VerificationPlan, actionId = '', command = '') {
+  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause' | 'approve' | 'lab' | 'replan', answer = '', plan?: import('./types.ts').VerificationPlan, actionId = '', command = '', permit?:import('./types.ts').LabPermit) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     if (key === 'lab') this.checkAcceptanceCommand(projectId,actionId,command);
-    return rpc.request('fixDecision', {project, id, revision, key, answer, plan, message:{text:command}, confirmed:true});
+    return rpc.request('fixDecision', {project, id, revision, key, answer, plan, permit, message:{text:command}, confirmed:true});
   }
 
   async routineList(projectId: string) {

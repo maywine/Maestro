@@ -9,6 +9,7 @@ import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
 import { FixBatches } from './FixBatches.tsx';
 import { Operations, Decision, Minutes } from './Operations.tsx';
+import { LabName } from './Labs.tsx';
 import { Verification, type Authorize } from './Verification.tsx';
 import { Shipments } from './Shipping.tsx';
 import { Replays } from './Replays.tsx';
@@ -83,7 +84,7 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
     {action && <pre>{action.command}</pre>}
     {automatic ? <>
       {action && scope.trim() && kind==='fix' && <label className="lesson-option"><input type="checkbox" name="autoRun"/>方案符合以上范围且仅使用此命令时，授权自动修复和验收</label>}
-      <label>测试环境（可选）<input name="environment" maxLength={64} placeholder="共享环境名称，如 lab-a。请勿填写凭据"/></label>
+      <LabName projectId={projectId}/>
       <small>填入环境名后，实机验证需单独授权。同一开发机账号下的同名环境互斥使用。</small>
       <label className="lesson-option"><input type="checkbox" name="history"/>从当前项目近期 Codex 记录提取常用测试入口，供规划参考</label>
       {(kind==='auto'||kind==='fix') && <label className="lesson-option"><input type="checkbox" name="mr"/>通过后打开 GitLab MR 发布预览，提交和推送单独授权</label>}
@@ -282,8 +283,8 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
           setOperations(false); setBatchId(run.batch); overview();
         }}>查看所在批次</button>}
         {run ? <FixReport projectId={project.id} key={run.id} run={run} busy={busy} settings={settings}
-          authorize={(key,plan,environment,action)=>act(async()=>{
-            await api.fixDecision(project.id,run.id,run.steps.length,key,environment,plan,action?.id,action?.command);
+          authorize={(key,plan,environment,action,permit)=>act(async()=>{
+            await api.fixDecision(project.id,run.id,run.steps.length,key,environment,plan,action?.id,action?.command,permit);
           })}
           redirect={other=>act(async()=>{
             const input=run.request!;

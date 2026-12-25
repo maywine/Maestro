@@ -164,7 +164,7 @@ def fingerprint(root, target, scope, capture=None, required=()):
     return Candidate(digest.hexdigest(), tree, contents, paths)
 
 
-def run_acceptance(cwd, command, lock, environment=""):
+def run_acceptance(cwd, command, lock, environment="", nodes=""):
     with contextlib.ExitStack() as stack:
         output = stack.enter_context(tempfile.TemporaryFile())
         env = os.environ.copy()
@@ -179,6 +179,7 @@ def run_acceptance(cwd, command, lock, environment=""):
             except BlockingIOError:
                 raise ValueError("测试环境正在使用，请等待当前验证结束后再授权。")
             env["MAESTRO_ENVIRONMENT"] = environment
+            env["MAESTRO_NODES"] = nodes
             handles += (lease.fileno(),)
         with subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
@@ -272,14 +273,14 @@ def temporary_checkout(cwd, path, head, candidate=None, empty=False):
             git(cwd, *options, "worktree", "remove", "--force", str(path))
 
 
-def accept_candidate(root, prefix, head, candidate, command, lock, environment=""):
+def accept_candidate(root, prefix, head, candidate, command, lock, environment="", nodes=""):
     with tempfile.TemporaryDirectory(prefix="maestro-accept-") as directory:
         scratch = Path(directory).resolve() / "checkout"
         with temporary_checkout(root, scratch, head, candidate):
             target = scratch / prefix
             if not target.is_dir() or target.resolve() != target:
                 raise ValueError("检出版本缺少项目目录，或目录包含符号链接。")
-            result = run_acceptance(target, command, lock, environment)
+            result = run_acceptance(target, command, lock, environment, nodes)
             check_index(scratch)
             if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != candidate.tree
                     or checkout_contents(scratch) != candidate.contents):
@@ -400,7 +401,7 @@ def baseline_check(request, root, head, prefix, lock):
             if tree.get("expectedFingerprint", revision) != revision:
                 raise ValueError("基准版本已变化，停止验证。")
             index = value(scratch, "write-tree")
-            code, output = run_acceptance(target, request["message"]["text"], lock, tree.get("environment"))
+            code, output = run_acceptance(target, request["message"]["text"], lock, tree.get("environment"), tree.get("nodes", ""))
             check_index(scratch)
             if (value(scratch, "rev-parse", "HEAD") != head or not index or value(scratch, "write-tree") != index
                     or checkout_contents(scratch) != original):
@@ -493,7 +494,7 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
-            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock, request["tree"].get("environment"))
+            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock, request["tree"].get("environment"), request["tree"].get("nodes", ""))
             result = dict(exitCode=code, output=output)
         validate()
         if fingerprint(root, target, scope) != before:

@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('maestro', {
   fixBatchDeliver: call('fixBatchDeliver'),
   fixDeliveryVerify: call('fixDeliveryVerify'),
   fixBatchSkipCheck: call('fixBatchSkipCheck'),
+  manageLabs: call('manageLabs'),
   projectCapabilities: call('projectCapabilities'),
   fixStart: call('fixStart'),
   fixList: call('fixList'),
