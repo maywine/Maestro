@@ -102,7 +102,33 @@ export interface GitLabVersion {
   base: string;
   head: string;
 }
+export type WorkKind = 'fix' | 'diagnose' | 'review' | 'regression';
+export interface PlanningOptions {
+  kind: WorkKind | 'auto';
+  delivery?: 'mr';
+  environment?: string;
+  history?: boolean;
+  autoRun?: boolean;
+}
+export interface VerificationPlan {
+  kind: WorkKind;
+  repository: string;
+  reproduce: string;
+  acceptance: string;
+  command: string;
+  scope: string;
+  failure?: string;
+  tests?: string;
+  external?: string;
+}
+export interface CheckEvidence {
+  command: string;
+  output: string;
+  exitCode: number;
+  fingerprint: string;
+}
 export interface FixInput {
+  planning?: PlanningOptions;
   extra?:string;
   retryInfra?:boolean;
   regression?:boolean;
@@ -152,8 +178,17 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
+  request?: FixInput;
+  plan?: VerificationPlan;
+  approved?: boolean;
+  awaitingLab?: boolean;
+  baseline?: CheckEvidence;
+  localCheck?: CheckEvidence;
+  labCheck?: CheckEvidence;
+  historyHints?: string[];
+  paths?: string[];
   batch?: string;
   guidance?: string;
   replay?: ReplaySource & {caseId: string; batch: string; slot: number; model: string; effort: string};

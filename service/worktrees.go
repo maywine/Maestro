@@ -9,6 +9,9 @@ import (
 )
 
 type treeRequest struct {
+	Environment         string `json:"environment,omitempty"`
+	History             bool   `json:"history,omitempty"`
+	BaselineTests       string `json:"baselineTests,omitempty"`
 	ExpectedFingerprint string `json:"expectedFingerprint,omitempty"`
 
 	TestPath string        `json:"testPath,omitempty"`

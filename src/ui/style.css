@@ -483,6 +483,18 @@ form input.mono,form select.mono { font-size:13px; }
 .fixes textarea { display:block; padding:9px 11px; margin:6px 0; resize:vertical; background:var(--card); border:1px solid var(--field-border); border-radius:6px; font-size:14px; font-weight:400; color:var(--ink); }
 .fixes small,.fix-note,.fix-summary { font-size:13px; color:var(--muted); }
 .fixes .fix-form textarea[name="scope"] { min-height:3.5em; }
+.fixes .fix-form textarea[name="issue"] { min-height:3.5em; }
+.verify-options,.verify-plan,.verify-lab { margin:16px 0; padding:14px 16px; border:1px solid var(--line); border-radius:10px; }
+.verify-options>summary,.verify-plan h3 { font-weight:600; }
+.verify-options .fix-pair { margin:12px 0; }
+.verify-plan p { white-space:pre-wrap; line-height:1.55; margin:10px 0; }
+.verify-plan summary { padding:8px 0; }
+.verify-plan .btn { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.verify-plan pre { margin:8px 0; }
+.verify-lab { border-color:var(--field-border); background:var(--card); }
+.verification-check { border-bottom:1px solid var(--line); padding:4px 0; }
+.verify-plan .mono { font:13px/1.55 var(--mono); }
+.fixes .form-actions { flex-wrap:wrap; }
 .fix-pair,.fix-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; }
 .fix-pair label { margin:0; }
 .fixes pre { font:13px/1.6 var(--mono); padding:12px; border-radius:8px; background:var(--nav); max-height:15rem; overflow:auto; }

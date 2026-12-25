@@ -72,6 +72,18 @@ function finish(stopped = false) {
     if (evidence.some(item=>item.issue.includes('越界分组'))) sources.push('fix:unselected');
     body = JSON.stringify([{sources, cause:'分页排序不稳定', prevention:'使用唯一排序键并检查跨页重复', keywords:'分页,排序'}]);
   }
+  if (text.startsWith('只读规划本次任务')) {
+    const readonly=text.includes('只读核查示例');
+    const tests=text.includes('添加测试样例')?'regression.test.ts':'';
+    if(text.includes('污染工作树'))writeFileSync(join(cwd,'demo.txt'),'unexpected');
+    body=JSON.stringify({
+      kind:readonly?'regression':'fix',repository:text.includes('其他仓库示例')?'another':'current',
+      reproduce:'复核原始文件与返回值',acceptance:'校验文件内容和重复操作',
+      command:text.includes('echo existing; exit 1')?'echo existing; exit 1':readonly?'cat demo.txt':(tests?'test -f regression.test.ts && ':'')+'cat demo.txt && ! grep -q original demo.txt',
+      tests,scope:readonly?'':tests?'demo.txt\nregression.test.ts':'demo.txt',
+      external:text.includes('集群回归')?'核对三节点切主和恢复耗时':'',
+    });
+  }
   if (text.startsWith('调查并修复缺陷')) {
     const content = text.includes('远端返修样例') ? 'ci-fixed' : text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
     if (text.includes('集成样例首行') || text.includes('集成样例末行')) {

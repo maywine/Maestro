@@ -142,7 +142,7 @@ func (sv *server) triggerIntegration(batch string) {
 }
 
 func verifiedSource(f, base fixRun, batch string) (integrationSource, error) {
-	if f.Phase != "passed" || f.Batch != batch || f.Project != base.Project || f.BaseHead != base.BaseHead || f.Command != base.Command || f.Tree == nil || f.Tree.ID != f.ID || len(f.Steps) < 2 {
+	if f.readOnly() || f.Phase != "passed" || f.Batch != batch || f.Project != base.Project || f.BaseHead != base.BaseHead || f.integrationCommand() != base.integrationCommand() || f.Tree == nil || f.Tree.ID != f.ID || len(f.Steps) < 2 {
 		return integrationSource{}, errors.New("修复基准或验收记录不一致，请检查单项报告。")
 	}
 	verified := f.Steps[len(f.Steps)-2]
@@ -162,10 +162,10 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 		if err != nil {
 			return err
 		}
-		if len(runs) < 2 || !automatic && (runs[0].Project.Cwd != p.Project.Cwd || runs[0].Command != p.Message.Text) {
+		if len(runs) < 2 || runs[0].integrationCommand() == "" || !automatic && (runs[0].Project.Cwd != p.Project.Cwd || runs[0].integrationCommand() != p.Message.Text) {
 			return errors.New("请核对项目、批次和原始验收命令。")
 		}
-		head, command := runs[0].BaseHead, runs[0].Command
+		head, command := runs[0].BaseHead, runs[0].integrationCommand()
 		var selected []integrationSource
 		var ids []string
 		var unfinished, closed bool

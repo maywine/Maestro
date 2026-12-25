@@ -265,6 +265,8 @@ export interface RpcResults {
   evaluationList: Evaluation;
   evaluationSave: boolean;
   fixStartAdvanced: string;
+  fixPlanStart: string;
+  fixBatchPlanStart: string;
   replayCompare: string;
   sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };
   deleteSession: boolean;

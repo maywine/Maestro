@@ -51,13 +51,13 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return sv.shipRequest(ctx, method, p)
 	case "efficiency", "effortSave", "evaluationSave", "evaluationList", "preventionScan":
 		return sv.insightsRequest(ctx, method, p)
-	case "fixBatchDeliveryStart", "fixBatchDeliver", "fixDeliveryVerify", "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
+	case "fixBatchPlanStart", "fixBatchDeliveryStart", "fixBatchDeliver", "fixDeliveryVerify", "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
 		return sv.fixBatchRequest(ctx, method, p)
 	case "causeHistory", "causeAnalyze":
 		return sv.causeRequest(ctx, method, p)
 	case "replayCompare", "replayCommits", "replayResolve", "replaySave", "replayCatalog", "replayArchive", "replayStart", "replayResults", "replayCancel":
 		return sv.replayRequest(ctx, method, p)
-	case "fixStartAdvanced", "fixStart", "fixStartFromMR", "fixStartWithGuidance", "fixList", "fixReport", "fixDecision":
+	case "fixPlanStart", "fixStartAdvanced", "fixStart", "fixStartFromMR", "fixStartWithGuidance", "fixList", "fixReport", "fixDecision":
 		return sv.fixRequest(method, p)
 	case "routineList", "routineSave", "routineDelete", "routineRun", "routineHistory":
 		return sv.routineRequest(method, p)

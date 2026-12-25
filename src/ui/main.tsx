@@ -285,7 +285,7 @@ function App() {
     </ConfirmDelete>}
     {modal === 'trees' && project && <Worktrees trees={index?.worktrees.filter(t => t.projectId === project.id) || []}
       sessions={projectSessions} open={sessionCreated} close={close}/>}
-    {modal === 'fixes' && project && <Fixes seed={mergeFix} key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
+    {modal === 'fixes' && project && <Fixes showTask={(projectId,id)=>{select(projectId);showFixes(id);}} seed={mergeFix} key={project.id + fixId} project={project} initial={fixId} settings={() => setModal('settings')}
       open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'routines' && project && <Routines project={project} open={(id,projectId) => { select(projectId,id); close(); }} close={close}/>}
     {modal === 'history' && project && <HistoryPicker trees={index?.worktrees.filter(t=>t.projectId===project.id && t.status === 'open') || []} project={project} close={close} select={({ projectId, id }) => { select(projectId, id); close(); }}/>}

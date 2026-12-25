@@ -164,11 +164,25 @@ def fingerprint(root, target, scope, capture=None, required=()):
     return Candidate(digest.hexdigest(), tree, contents, paths)
 
 
-def run_acceptance(cwd, command, lock):
-    with tempfile.TemporaryFile() as output:
+def run_acceptance(cwd, command, lock, environment=""):
+    with contextlib.ExitStack() as stack:
+        output = stack.enter_context(tempfile.TemporaryFile())
+        env = os.environ.copy()
+        handles = (lock,)
+        if environment:
+            directory = Path.home() / ".local/state/maestro/environments"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            key = hashlib.sha256(environment.casefold().encode()).hexdigest()
+            lease = stack.enter_context((directory / key).open("a"))
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("测试环境正在使用，请等待当前验证结束后再授权。")
+            env["MAESTRO_ENVIRONMENT"] = environment
+            handles += (lease.fileno(),)
         with subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-                              pass_fds=(lock,)) as process:
+                              env=env, pass_fds=handles) as process:
             try:
                 code = process.wait(timeout=1800)
             except subprocess.TimeoutExpired:
@@ -241,10 +255,10 @@ def apply_candidate(candidate, scratch):
 
 
 @contextlib.contextmanager
-def temporary_checkout(cwd, path, head, candidate=None):
-    options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null") if candidate else ()
+def temporary_checkout(cwd, path, head, candidate=None, empty=False):
+    options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null") if candidate or empty else ()
     try:
-        checkout = ("--no-checkout",) if candidate else ()
+        checkout = ("--no-checkout",) if candidate or empty else ()
         git(cwd, *options, "worktree", "add", "-q", "--detach", *checkout, str(path), head)
         if candidate:
             git(path, *options, "read-tree", candidate.tree)
@@ -258,14 +272,14 @@ def temporary_checkout(cwd, path, head, candidate=None):
             git(cwd, *options, "worktree", "remove", "--force", str(path))
 
 
-def accept_candidate(root, prefix, head, candidate, command, lock):
+def accept_candidate(root, prefix, head, candidate, command, lock, environment=""):
     with tempfile.TemporaryDirectory(prefix="maestro-accept-") as directory:
         scratch = Path(directory).resolve() / "checkout"
         with temporary_checkout(root, scratch, head, candidate):
             target = scratch / prefix
             if not target.is_dir() or target.resolve() != target:
                 raise ValueError("检出版本缺少项目目录，或目录包含符号链接。")
-            result = run_acceptance(target, command, lock)
+            result = run_acceptance(target, command, lock, environment)
             check_index(scratch)
             if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != candidate.tree
                     or checkout_contents(scratch) != candidate.contents):
@@ -300,13 +314,99 @@ def replay_check(request, cwd, prefix, candidate=None):
             return dict(exitCode=code, output=output)
 
 
+def test_history(cwd):
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    pattern = re.compile(r"(?<![\w./-])(?:\./run-ut\.sh [\w.-][\w./-]*_test\.go|go test(?: -(?:v|race|short|count=\d+))* \./[\w./-]+|make (?:unittest|validate|test|check)|npm test|pytest [\w.-][\w./-]*\.py)(?![\w./-])")
+    hints = []
+    budget = 12 * 1024 * 1024
+    try:
+        import sqlite3
+        db = next(home.glob("state_*.sqlite"))
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
+            paths = connection.execute("SELECT rollout_path FROM threads WHERE cwd=? ORDER BY updated_at DESC LIMIT 16", (str(cwd),)).fetchall()
+        for (name,) in paths:
+            path = Path(name).resolve()
+            if home not in path.parents or path.suffix != ".jsonl" or not path.is_file():
+                continue
+            with path.open("rb") as log:
+                log.seek(max(0, path.stat().st_size - 1024 * 1024))
+                sample = log.read(min(budget, 1024 * 1024))
+            budget -= len(sample)
+            for line in reversed(sample.splitlines()):
+                if b'_call"' not in line[:250]:
+                    continue
+                try:
+                    payload = json.loads(line)["payload"]
+                    if payload.get("type") == "function_call" and payload.get("name") == "exec_command":
+                        command = json.loads(payload["arguments"])["cmd"]
+                    elif payload.get("type") == "custom_tool_call" and payload.get("name") == "exec":
+                        command = payload["input"]
+                    else:
+                        continue
+                    for hint in pattern.findall(command):
+                        if len(hint) <= 150 and ".." not in hint.replace("/...", "") and hint not in hints:
+                            hints.append(hint)
+                            if len(hints) == 8:
+                                return hints
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            if not budget:
+                break
+    except (OSError, StopIteration, ImportError):
+        pass
+    except sqlite3.Error:
+        pass
+    return hints
+
+
+def baseline_check(request, root, head, prefix, lock):
+    tree = request["tree"]
+    tests = tree.get("baselineTests", "")
+    candidate = None
+    if tests:
+        candidate = fingerprint(root, root / prefix, tree["scope"])
+        if candidate.fingerprint != tree.get("expectedFingerprint"):
+            raise ValueError("回归测试版本发生变化，无法比较。")
+    with tempfile.TemporaryDirectory(prefix="maestro-baseline-") as directory:
+        scratch = Path(directory).resolve() / "checkout"
+        with temporary_checkout(root, scratch, head, empty=True):
+            git(scratch, "--no-replace-objects", "read-tree", head)
+            if candidate:
+                for name in tests.splitlines():
+                    path = prefix + name
+                    if path not in candidate.paths or not (root / path).is_file():
+                        raise ValueError("未找到本轮修改的回归测试文件 " + name)
+                    git(scratch, "--no-replace-objects", "--literal-pathspecs", "restore", "--staged",
+                        "--source=" + candidate.tree, "--", path)
+            git(scratch, "--no-replace-objects", "checkout-index", "--all")
+            target = scratch / prefix
+            if not target.is_dir() or target.resolve() != target:
+                raise ValueError("基准缺少项目目录。")
+            original = checkout_contents(scratch)
+            if request["key"] == "planning":
+                check_index(root)
+                if checkout_contents(root) != original or value(root, "write-tree") != value(root, "rev-parse", head + "^{tree}"):
+                    raise ValueError("只读阶段工作树偏离基准，请核对并恢复后再试。")
+                return dict(hints=test_history(Path.cwd()) if tree.get("history") else [])
+            revision = candidate.fingerprint if candidate else head
+            if tree.get("expectedFingerprint", revision) != revision:
+                raise ValueError("基准版本已变化，停止验证。")
+            index = value(scratch, "write-tree")
+            code, output = run_acceptance(target, request["message"]["text"], lock, tree.get("environment"))
+            check_index(scratch)
+            if (value(scratch, "rev-parse", "HEAD") != head or not index or value(scratch, "write-tree") != index
+                    or checkout_contents(scratch) != original):
+                raise ValueError("命令修改了基准内容，结果无效。")
+            return dict(exitCode=code, output=output, fingerprint=revision)
+
+
 def fix_inspection(request, cwd, root, branch):
     stage = request["key"]
     prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     replay = request["tree"].get("replay")
     if replay and stage in ("reproducing", "reference"):
         return replay_check(request, cwd, prefix)
-    if stage not in ("preparing", "resuming", "checking", "verifying"):
+    if stage not in ("preparing", "resuming", "checking", "verifying", "planning", "baseline"):
         raise ValueError("未知的缺陷修复阶段。")
     base = value(cwd, "symbolic-ref", "-q", "HEAD")
     head = request["tree"].get("head")
@@ -366,6 +466,10 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         if stage in ("preparing", "resuming"):
             return dict(head=head, tree=dict(id=request["id"], cwd=str(target), base=base,
                                              branch=branch[len("refs/heads/"):]))
+        if stage in ("planning", "baseline"):
+            result = baseline_check(request, root, head, prefix, lock)
+            validate()
+            return result
         scope = request["tree"]["scope"]
         before = fingerprint(root, target, scope)
         if stage == "verifying":
@@ -381,7 +485,7 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
-            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock)
+            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock, request["tree"].get("environment"))
             result = dict(exitCode=code, output=output)
         validate()
         if fingerprint(root, target, scope) != before:

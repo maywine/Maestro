@@ -202,7 +202,7 @@ func (sv *server) createDelivery(checkID string) error {
 		}
 		agent = base.Agent
 		title = fmt.Sprintf("交付 · %s · %d/%d", name, len(ids), len(runs))
-		summary = fmt.Sprintf("%s\n基准提交 %s\n已通过集成验收的修复\n%s\n验收命令\n%s\n集成内容指纹 %s\n改动保留在工作树中，尚未提交。提交前请核对变更和目标分支。", title, base.BaseHead, strings.Join(issues, "\n"), base.Command, result.Fingerprint)
+		summary = fmt.Sprintf("%s\n基准提交 %s\n已通过集成验收的修复\n%s\n验收命令\n%s\n集成内容指纹 %s\n改动保留在工作树中，尚未提交。提交前请核对变更和目标分支。", title, base.BaseHead, strings.Join(issues, "\n"), base.integrationCommand(), result.Fingerprint)
 		return nil
 	})
 	if err != nil {

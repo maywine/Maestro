@@ -6,6 +6,7 @@ export interface ShipPolicy {
 }
 export interface Shipment extends ShipPolicy {
   canPublishCommit?:boolean;
+  needsLab?:boolean;
   pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;

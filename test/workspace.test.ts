@@ -64,7 +64,7 @@ async function setup(t: TestContext, target = 'test-host') {
   };
   mkdirSync(project.cwd);
   const db = join(root, 'desktop.sqlite');
-  const env = { ...process.env,JENKINS_URL:'',JENKINS_AUTH:'', HOME: root, MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
+  const env = { ...process.env,JENKINS_URL:'',JENKINS_AUTH:'', HOME: root, CODEX_HOME: join(root,'.codex'), MAESTRO_DATA: root, ...(target === localMac ? { MAESTRO_HOST: localMac, MAESTRO_HELPER: service } : {}), PATH: dir + ':' + process.env.PATH };
   const connect = () =>
     new Rpc(
       spawn(service, ['bridge'], { env }),
@@ -4057,4 +4057,193 @@ test('回放策略允许同模型的单 Agent 和交叉审阅对比，并保存�
   for(let i=0;i<2;i++)await until(async()=>{const runs=await h.w.replayResults(h.id,scheduled);return runs[i]?.phase==='passed';});
   await h.w.evaluationSave(h.id,batch,0);
   assert.equal((await h.w.evaluationList(h.id)).hours,0);
+});
+
+const autoFix=(issue:string)=>({issue,acceptance:'',scope:'',agent:'codex' as const,limit:1,command:'',planning:{kind:'auto' as const}});
+
+test('按问题规划验收，无项目命令时重启后授权，保留基准与独立审阅证据',async t=>{
+  const {h,id,action}=await fixProject(t,'true');
+  h.w.deleteAction(h.id,action.id);
+  const input=autoFix('添加测试样例');
+  await h.w.fixStart(h.id,id,input,'');
+  const get=()=>h.w.fixReport(h.id,id);
+  const pending=await until(async()=>{const r=await get();return r.phase==='blocked'&&r;});
+  assert.ok(pending.plan,JSON.stringify(pending.steps));
+  assert.equal(readFileSync(join(pending.tree!.cwd,'demo.txt'),'utf8'),'original');
+  assert.ok(!pending.steps.some(s=>s.phase==='implementing'||s.phase==='checking'||s.phase==='baseline'));
+  await h.stopService();await h.start();
+  await assert.rejects(h.w.fixDecision(h.id,id,pending.steps.length,'approve','',{...pending.plan,scope:'../other'}),/范围/);
+  await h.w.fixDecision(h.id,id,pending.steps.length,'approve','',pending.plan);
+  await assert.rejects(h.w.fixDecision(h.id,id,pending.steps.length,'approve','',pending.plan),/变化/);
+  const passed=await until(async()=>{const r=await get();return (r.phase==='passed'||r.phase==='blocked')&&r;});
+  assert.equal(passed.phase,'passed',JSON.stringify(passed.steps));
+  assert.equal(passed.baseline?.exitCode,1);
+  assert.equal(passed.localCheck?.exitCode,0);
+  assert.equal(passed.steps.at(-2)?.fingerprint,passed.localCheck?.fingerprint);
+  assert.equal(await h.w.fixStart(h.id,id,input,''),id);
+  const session=await h.w.viewHostSession(h.project.target,passed.reviewer!);
+  await h.w.update(session.id);
+  const prompt=h.w.store.history(session.id).messages.findLast(m=>m.kind==='user')!.body;
+  assert.match(prompt,/基准失败，修复后通过/);
+  assert.match(prompt,/original/);
+  assert.match(prompt,/first/);
+});
+
+test('规划不自动跨库或接受提前改动，核查任务不能发布',async t=>{
+  const {h,action}=await fixProject(t,'true');
+  h.w.deleteAction(h.id,action.id);
+  for(const issue of ['污染工作树','其他仓库示例','只读核查示例']){
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,autoFix(issue),'');
+    const get=()=>h.w.fixReport(h.id,id);
+    const r=await until(async()=>{const row=await get();return row.phase==='blocked'&&row;});
+    if(issue==='污染工作树'){
+      assert.match(r.steps.at(-1)?.detail||'',/偏离|检出/);
+      assert.ok(!r.plan);
+    }else if(issue==='其他仓库示例'){
+      assert.equal(r.plan?.repository,'another');
+      await assert.rejects(h.w.fixDecision(h.id,id,r.steps.length,'approve','',r.plan),/核对/);
+    }else{
+      await h.w.fixDecision(h.id,id,r.steps.length,'approve','',r.plan);
+      const passed=await until(async()=>{const row=await get();return row.phase==='passed'&&row;});
+      assert.ok(!passed.steps.some(s=>s.phase==='implementing'));
+      await assert.rejects(h.w.shipPreview(h.id,id,false),/验收|基准/);
+    }
+  }
+});
+
+test('相同基准失败不消耗返修次数，已授权的固定命令可自动开始',async t=>{
+  const {h,action,id,fix}=await fixProject(t,'echo existing; exit 1');
+  await h.w.fixStart(h.id,id,{...fix,acceptance:'',planning:{kind:'fix',autoRun:true}},action.id);
+  const r=await until(async()=>{const row=await h.w.fixReport(h.id,id);return row.phase==='blocked'&&row;});
+  assert.match(r.steps.at(-1)?.detail||'',/相同失败/);
+  assert.equal(r.reworks,0);
+  assert.equal(r.baseline?.exitCode,1);
+  assert.equal(r.localCheck?.exitCode,1);
+});
+
+test('实机验证单独授权并核对内容版本',async t=>{
+  const {h,id,action}=await fixProject(t,'echo "$MAESTRO_ENVIRONMENT"; echo once >> "$HOME/lab-runs"');
+  await h.w.fixStart(h.id,id,autoFix('集群回归'),'');
+  const get=()=>h.w.fixReport(h.id,id);
+  const plan=await until(async()=>{const row=await get();return row.phase==='blocked'&&row;});
+  await h.w.fixDecision(h.id,id,plan.steps.length,'approve','',plan.plan);
+  const lab=await until(async()=>{const row=await get();return row.awaitingLab&&row;});
+  const path=join(h.project.cwd,'..','lab-runs');
+  assert.ok(!existsSync(path));
+  await assert.rejects(h.w.fixDecision(h.id,id,lab.steps.length,'lab','lab-a',undefined,action.id,'wrong'),/变更/);
+  await h.w.fixDecision(h.id,id,lab.steps.length,'lab','lab-a',undefined,action.id,action.command);
+  const result=await until(async()=>{const row=await get();return (row.phase==='passed'||row.phase==='blocked')&&row;});
+  assert.equal(result.phase,'passed',JSON.stringify(result.steps));
+  assert.equal(result.labCheck?.output,'lab-a');
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.needsLab,true);
+  assert.equal(preview.limit,0);
+  assert.equal(readFileSync(path,'utf8'),'once\n');
+});
+
+
+test('批次自动规划不依赖预设命令，逐项授权与集成验收分开',async t=>{
+  const {h,action,id}=await fixProject(t,'true');
+  h.w.deleteAction(h.id,action.id);
+  const plan={name:'自动规划',agent:'codex' as const,base:await h.w.fixBatchBase(h.id),parallel:2,limit:0,command:'',automatic:true,
+    items:['TEST-1','TEST-2'].map(issue=>({issue,acceptance:'',scope:''}))};
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...plan,autoCheck:true},''),/集成验收/);
+  await h.w.fixBatchStart(h.id,id,plan,'');
+  const pending=await until(async()=>{const row=await h.w.fixBatchReport(h.id,id);return row.blocked===2&&row;});
+  for(const item of pending.items){
+    const r=await h.w.fixReport(h.id,item.id);
+    assert.ok(r.plan,JSON.stringify(r.steps));
+    await h.w.fixDecision(h.id,r.id,r.steps.length,'approve','',{...r.plan,command:r.plan.command+' && echo '+item.issue});
+  }
+  const passed=await until(async()=>{const row=await h.w.fixBatchReport(h.id,id);return row.completed===2&&row;});
+  assert.equal(passed.checkCommand,'');
+  for(const item of passed.items){
+    const r=await h.w.fixReport(h.id,item.id);
+    assert.ok(r.localCheck?.output.endsWith(item.issue));
+  }
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),pending.items.map(i=>i.id),'true'),/原始验收/);
+});
+
+test('规划直接绑定 GitLab MR，换版后禁止执行原方案',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const previousPath=process.env.PATH;
+  process.env.PATH=dir+':'+previousPath;
+  t.after(()=>{process.env.PATH=previousPath;});
+  const cwd=h.project.cwd;
+  execFileSync('git',['remote','add','origin','git@gitlab.example.com:'+repoPath+'.git'],{cwd});
+  const head=execFileSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'}).trim();
+  saveResponses(cwd,{[endpoint]:mrData(head)});
+  await assert.rejects(h.w.fixStart(h.id,id,autoFix(mrUrl+'?token=sample')),/凭据/);
+  await h.w.fixStart(h.id,id,autoFix(mrUrl));
+  const p=await until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  assert.ok(p.plan,JSON.stringify(p.steps));
+  assert.equal(p.gitlab?.head,head);
+  saveResponses(cwd,{[endpoint]:mrData()});
+  await h.w.fixDecision(h.id,id,p.steps.length,'approve','',p.plan);
+  const blocked=await until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  assert.match(blocked.steps.at(-1)?.detail||'',/改变/);
+  assert.ok(!blocked.steps.some(s=>s.phase==='implementing'));
+});
+
+test('按问题规划限制历史测试入口的项目范围，不传递命令参数',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const home=join(h.project.cwd,'..','.codex');
+  mkdirSync(home,{recursive:true});
+  const db=new DatabaseSync(join(home,'state_5.sqlite'));
+  db.exec('CREATE TABLE threads(cwd TEXT,updated_at INTEGER,rollout_path TEXT)');
+  for(const [cwd,target] of [[h.project.cwd,'upgrade'],[h.project.cwd+'other','outside']]){
+    const path=join(home,target+'.jsonl');
+    writeFileSync(path,JSON.stringify({type:'response_item',payload:{type:'function_call',name:'exec_command',arguments:JSON.stringify({cmd:'go test -short ./'+target+' -secret private'})}}));
+    db.prepare('INSERT INTO threads VALUES(?,1,?)').run(cwd,path);
+  }
+  db.close();
+  const input=autoFix('历史入口');
+  await h.w.fixStart(h.id,id,{...input,planning:{kind:'auto',history:true}});
+  const p=await until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  assert.deepEqual(p.historyHints,['go test -short ./upgrade']);
+});
+
+test('环境验证按同一开发机的环境名互斥，释放后可重新授权',async t=>{
+  const {h,action}=await fixProject(t,'touch "$HOME/lab-start"; for i in $(seq 1 300); do test -f "$HOME/lab-release" && exit 0; sleep 0.1; done; exit 1');
+  const start=async()=>{
+    const id=randomUUID();
+    await h.w.fixStart(h.id,id,autoFix('只读核查示例 集群回归'));
+    const next=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+    const plan=await next();
+    await h.w.fixDecision(h.id,id,plan.steps.length,'approve','',plan.plan);
+    return next();
+  };
+  const [a,b]=await Promise.all([start(),start()]);
+  const lab=(id:string,revision:number)=>h.w.fixDecision(h.id,id,revision,'lab','pool-1',undefined,action.id,action.command);
+  await lab(a.id,a.steps.length);
+  await until(()=>existsSync(join(h.project.cwd,'..','lab-start')));
+  await lab(b.id,b.steps.length);
+  const waiting=await until(async()=>{const r=await h.w.fixReport(h.id,b.id);return r.phase==='blocked'&&r;});
+  writeFileSync(join(h.project.cwd,'..','lab-release'),'');
+  assert.match(waiting.steps.at(-1)?.detail||'',/正在使用/);
+  await until(async()=>(await h.w.fixReport(h.id,a.id)).phase==='passed');
+  await lab(b.id,waiting.steps.length);
+  await until(async()=>(await h.w.fixReport(h.id,b.id)).phase==='passed');
+});
+
+test('规划授权前复核内容，基准通过不能冒充回归复现',async t=>{
+  const {h,id}=await fixProject(t,'true');
+  const next=()=>until(async()=>{const r=await h.w.fixReport(h.id,id);return r.phase==='blocked'&&r;});
+  await h.w.fixStart(h.id,id,autoFix('添加测试样例'));
+  const pending=await next();
+  const file=join(pending.tree!.cwd,'demo.txt');
+  writeFileSync(file,'unexpected');
+  await h.w.fixDecision(h.id,id,pending.steps.length,'approve','',pending.plan);
+  const dirty=await next();
+  assert.match(dirty.steps.at(-1)!.detail||'',/偏离/);
+  assert.ok(!dirty.steps.some(s=>s.phase==='implementing'));
+  writeFileSync(file,'original');
+  await h.w.fixDecision(h.id,id,dirty.steps.length,'replan','需要新增用例');
+  const plan=await next();
+  assert.ok(plan.plan);
+  await h.w.fixDecision(h.id,id,plan.steps.length,'approve','',{...plan.plan,command:'test -f regression.test.ts'});
+  const blocked=await next();
+  assert.match(blocked.steps.at(-1)!.detail||'',/基准仍通过/);
+  assert.ok(!blocked.steps.some(s=>s.phase==='reviewing'||s.phase==='checking'));
 });

@@ -87,6 +87,7 @@ type shipment struct {
 	JenkinsQueueID     int64  `json:"jenkinsQueueId,omitempty"`
 	JenkinsBuild       int64  `json:"jenkinsBuild,omitempty"`
 	PushDisabledReason string `json:"pushDisabledReason,omitempty"`
+	NeedsLab           bool   `json:"needsLab,omitempty"`
 	CanPublishCommit   bool   `json:"canPublishCommit,omitempty"`
 }
 
@@ -119,6 +120,7 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		seen := make(map[string]bool)
 		for _, item := range runs {
 			if slices.Contains(ids, item.ID) {
+				r.NeedsLab = r.NeedsLab || item.needsLab()
 				for path := range strings.SplitSeq(item.Scope, "\n") {
 					if !seen[path] {
 						scopes = append(scopes, path)
@@ -131,7 +133,7 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 				}
 			}
 		}
-		r.Template = fixSpec{Agent: f.Agent, Limit: f.Limit, Command: f.Command, Scope: strings.Join(scopes, "\n"), Issue: name, Acceptance: strings.Join(goals, "\n")}
+		r.Template = fixSpec{Agent: f.Agent, Limit: f.Limit, Command: f.integrationCommand(), Scope: strings.Join(scopes, "\n"), Issue: name, Acceptance: strings.Join(goals, "\n")}
 	} else {
 		f, err := readFix(tx.QueryRow("SELECT data,interventions,stopping FROM fix_runs WHERE cwd=? AND id=?", p.Project.Cwd, p.ID))
 		if err != nil || f.Replay.Batch != "" {
@@ -146,6 +148,7 @@ func shipSource(tx *sql.Tx, p params) (shipment, error) {
 		r.MR = f.GitLab
 		r.Project = f.Project
 		r.Template = f.fixSpec
+		r.NeedsLab = f.needsLab()
 		r.Decisions = f.decisions()
 	}
 	r.Title = "fix: " + strings.Join(strings.Fields(r.Template.Issue), " ")
@@ -290,6 +293,9 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		}
 		if policy.RemoteKey == "" || policy.RemoteKey != r.RemoteKey || policy.Repo != r.Repo || policy.Branch != r.Branch || !validFixText(policy.Target, 240) || r.MR.URL != "" && r.Target != policy.Target {
 			return nil, errors.New("请重新核对仓库和分支。")
+		}
+		if policy.Limit > 0 && r.NeedsLab {
+			return nil, errors.New("此任务需要实机验证，请关闭远端自动返修并逐次核对环境。")
 		}
 		if policy.Limit > 0 && !validFixScope(r.Template.Scope) {
 			return nil, errors.New("修改范围过长，请关闭自动返修。")

@@ -26,6 +26,7 @@ type message struct {
 }
 
 type params struct {
+	Plan       *verificationPlan   `json:"plan,omitempty"`
 	Policy     *shipPolicy         `json:"policy,omitempty"`
 	Evaluation *evaluationSchedule `json:"evaluation,omitempty"`
 

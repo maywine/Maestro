@@ -587,8 +587,8 @@ export class Workspace extends EventEmitter {
 
   async fixBatchStart(projectId: string, id: string, fixBatch: FixBatchPlan, actionId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
-    this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
-    const method = fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
+    if (!fixBatch.automatic || fixBatch.command) this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
+    const method = fixBatch.automatic ? 'fixBatchPlanStart' : fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
     return rpc.request(method,{project,id,fixBatch,confirmed:true},100000);
   }
 
@@ -653,13 +653,23 @@ export class Workspace extends EventEmitter {
     return lessonOptions(this.store,projectId);
   }
 
-  async fixStart(projectId: string, id: string, fix: FixInput, actionId: string, lessons: LessonRef[] = [], extraId = '') {
+  async fixStart(projectId: string, id: string, fix: FixInput, actionId = '', lessons: LessonRef[] = [], extraId = '') {
     const project = this.store.project(projectId);
-    this.checkAcceptanceCommand(projectId,actionId,fix.command);
+    if (!fix.planning || fix.command) this.checkAcceptanceCommand(projectId,actionId,fix.command);
+    if (fix.planning && !fix.gitlab && (/^!\d+$/u.test(fix.issue) || /^https?:\/\/\S+\/-\/merge_requests\/\d+/u.test(fix.issue))) {
+      if (fix.issue.startsWith('http')) {
+        const link = new URL(fix.issue);
+        if (link.username || link.password || link.search || link.hash || !/\/-\/merge_requests\/\d+\/?$/u.test(link.pathname))
+          throw new Error('请只填写 MR 链接，不包含凭据、查询参数或附加说明。');
+      }
+      const mr = await pullRequest(project,{provider:'gitlab',reference:fix.issue});
+      if (!mr || mr.state !== 'OPEN') throw new Error('未找到本项目的开放 MR，请核对链接。');
+      fix = {...fix,gitlab:{url:mr.url,base:mr.base,head:mr.head}};
+    }
     const {rpc} = await this.remote(project);
     if (fix.extra) this.checkAcceptanceCommand(projectId,extraId,fix.extra);
     const guidance = selectedGuidance(this.store,projectId,lessons);
-    const method = fix.extra || fix.retryInfra || fix.regression ? 'fixStartAdvanced' : guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
+    const method = fix.planning ? 'fixPlanStart' : fix.extra || fix.retryInfra || fix.regression ? 'fixStartAdvanced' : guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
     return rpc.request(method, {project, id, fix:{...fix,guidance}, confirmed:true});
   }
   async fixList(projectId: string) {
@@ -670,9 +680,10 @@ export class Workspace extends EventEmitter {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('fixReport', {project, id});
   }
-  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause', answer = '') {
+  async fixDecision(projectId: string, id: string, revision: number, key: 'resume' | 'close' | 'pause' | 'approve' | 'lab' | 'replan', answer = '', plan?: import('./types.ts').VerificationPlan, actionId = '', command = '') {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
-    return rpc.request('fixDecision', {project, id, revision, key, answer, confirmed:true});
+    if (key === 'lab') this.checkAcceptanceCommand(projectId,actionId,command);
+    return rpc.request('fixDecision', {project, id, revision, key, answer, plan, message:{text:command}, confirmed:true});
   }
 
   async routineList(projectId: string) {

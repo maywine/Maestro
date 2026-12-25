@@ -107,3 +107,43 @@ func TestFixResponseBoundToCurrentTurnAndFinalMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVerificationPlanHonorsOriginalLimits(t *testing.T) {
+	s := fixSpec{Issue: "issue", Acceptance: "保留原要求", Scope: "src", Agent: "codex", Planning: planningOptions{Kind: "fix"}}
+	base := verificationPlan{Kind: "fix", Repository: "current", Reproduce: "复现", Acceptance: "检查异常分支",
+		Scope: "src/api", Command: "go test ./src/api", Tests: "src/api/change_test.go", External: "升级后复测"}
+	run := fixRun{fixSpec: s, Plan: &base}
+	run.rememberRequest()
+	for name, change := range map[string]func(*verificationPlan){
+		"no check":        func(p *verificationPlan) { p.Command = "true" },
+		"other project":   func(p *verificationPlan) { p.Repository = "another" },
+		"other path":      func(p *verificationPlan) { p.Scope = "src2" },
+		"all paths":       func(p *verificationPlan) { p.Scope = "." },
+		"outside":         func(p *verificationPlan) { p.Tests = "src/other_test.go" },
+		"production file": func(p *verificationPlan) { p.Tests = "src/api/change.go" },
+		"drop lab":        func(p *verificationPlan) { p.External = "" },
+	} {
+		altered := base
+		change(&altered)
+		if run.approvePlan(&altered) == nil || run.Approved || run.fixSpec != s {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+	if err := run.approvePlan(&base); err != nil || !run.needsLab() || run.original() != s || run.Acceptance != "保留原要求\n检查异常分支" {
+		t.Fatalf("approved plan lost evidence or constraints: %v", err)
+	}
+	if run.approvePlan(&base) == nil {
+		t.Fatal("accepted duplicate authorization")
+	}
+}
+
+func TestVerificationPlanCheckCoverage(t *testing.T) {
+	for _, output := range []string{"ok  example 0.1s [no tests to run]", "? example [no test files]", "Ran 0 tests in 0s", "no tests collected"} {
+		if !noTestsRan(output) {
+			t.Fatal(output)
+		}
+	}
+	if noTestsRan("? example/cli [no test files]\nok  example/api 0.1s") {
+		t.Fatal("ignored successful package")
+	}
+}

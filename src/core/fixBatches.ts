@@ -8,6 +8,7 @@ export interface FixBatchBase {
 export type BatchIssue = Pick<FixInput,'issue' | 'acceptance' | 'scope'>;
 
 export interface FixBatchPlan extends Pick<FixInput,'command' | 'agent' | 'limit'> {
+  automatic?: boolean;
   name: string;
   base: FixBatchBase;
   parallel: number;
