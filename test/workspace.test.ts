@@ -2355,6 +2355,41 @@ test('Codex 受阻目标在替换确认期间发生变化时再次核对', async
   assert.deepEqual(read(), updated);
 });
 
+test('Codex 目标完成并续聊后可确认替换，恢复前不执行新任务', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const send = (text: string) => h.w.send({ id, text });
+  await send('/goal 修复测试');
+  const nativeId = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成') && s.nativeId);
+  await send('核对修改');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '续聊完成');
+  const read = () => JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json'), 'utf8'));
+  const original = read();
+  const objective = '修复测试\n提交修改并创建合并请求';
+  for (const answer of ['cancel', 'apply']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => (s.state === 'waiting' || s.state === 'idle') && s);
+    assert.equal(waiting.state, 'waiting', h.w.store.history(id).messages.at(-1)?.body);
+    const request = waiting.requests[0];
+    assert.ok(request.goalEdit && request.details?.includes('目标已完成 · 修复测试') && request.details.includes(objective));
+    assert.doesNotMatch(request.title, /受阻/);
+    assert.deepEqual(read(), original);
+    await h.w.answer({ id, key: request.key, answer });
+    const note = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body);
+    if (answer === 'cancel') {
+      assert.match(note, /已取消替换/);
+      assert.deepEqual(read(), original);
+    } else {
+      assert.ok(note.includes('目标已暂停 · ' + objective) && note.includes('/goal resume'));
+      assert.deepEqual(read().goal, { ...original.goal, objective, status: 'paused' });
+      assert.deepEqual(read().turns, original.turns);
+    }
+  }
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成 · ' + objective));
+  assert.equal(read().turns.length, original.turns.length + 2);
+});
+
 test('修改已完成的目标后先暂停，显式恢复才执行新任务', async t => {
   const h = await setup(t);
   const id = h.w.createSession({projectId:h.id,agent:'codex'});

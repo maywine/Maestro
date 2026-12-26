@@ -53,6 +53,10 @@ export async function checkpointGoalThread(ctx: AgentContext, rpc: Rpc, threadId
   await ctx.checkpoint({ nativeId: threadId, turnId: last?.id ?? '', after: true });
 }
 
+function canReopenGoal(goal: ThreadGoal) {
+  return goal.status === 'blocked' || goal.status === 'complete';
+}
+
 async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed: ThreadGoal, objective: string) {
   if (!objective) {
     const answer = await ctx.ask(null, { title: '修改会话目标', details: displayed.objective, goalEdit: true,
@@ -82,7 +86,7 @@ async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed
       continue;
     }
     if (current.objective === objective) return goalResult(current);
-    const reopen = current.status === 'complete' || current.status === 'blocked';
+    const reopen = canReopenGoal(current);
     if (reopen && !checkpointSaved) {
       await checkpointGoalThread(ctx, rpc, threadId);
       checkpointSaved = true;
@@ -177,9 +181,9 @@ export class CodexGoalRun {
       if (!existing || existing.status === 'complete' || (ctx.session.goalNeedsResume && existing.status !== 'active')) return goalResult(existing);
       return { action: existing.status === 'active' ? 'attach' : 'resume' };
     }
-    if (id && existing?.status === 'blocked' && !ctx.session.goalNeedsResume) {
+    if (id && existing && canReopenGoal(existing) && !ctx.session.goalNeedsResume) {
       if (args === existing.objective) return goalResult(existing);
-      const choice = await ctx.ask(null, { title: '当前目标受阻，是否替换并暂停？', goalEdit: true,
+      const choice = await ctx.ask(null, { title: '是否替换当前目标并暂停？', goalEdit: true,
         details: goalSummary(existing) + '\n\n新目标 · ' + args,
         options: [{ id: 'cancel', label: '保留当前目标' }, { id: 'apply', label: '替换目标' }] });
       if (choice == null) return goalResult(existing, '已取消替换。');
