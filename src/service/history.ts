@@ -1,3 +1,4 @@
+import { childActivities, planEntry } from '../core/taskProgress.ts';
 import { agyChanges } from '../core/diffs.ts';
 import type { NotificationHandler } from '../core/rpc.ts';
 import type { AgyTool, CodexItem, Job, RpcResults } from '../core/protocol.ts';
@@ -174,10 +175,12 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn
     const boundary = matching.findIndex(t => t.id === first || t.status === 'inProgress');
     if (boundary >= 0) matching = matching.slice(0, boundary);
   }
-  const entries = matching.flatMap((turn) =>
-    turn.items.flatMap((item) => {
+  const entries = matching.flatMap((turn) => {
+    const children = childActivities();
+    return turn.items.flatMap((item) => {
       const legacy = !job.goalCheckpoint || (job.goalCheckpoint.legacyKeys && turn.id === job.goalCheckpoint.turnId);
-      const entry = codexItem(item, recoveringGoal ? turn.id : undefined, recoveringGoal && legacy);
+      const native = recoveringGoal ? turn.id : undefined;
+      const entry = children(item, codexItemKey('tool', 'children', native)) ?? codexItem(item, native, recoveringGoal && legacy);
       if (!entry || (job.mode === 'recover' && entry.kind === 'user')) return [];
       return [
         {
@@ -187,8 +190,8 @@ async function codexHistory(rpc: Rpc, job: Job, version?: string, beforeLiveTurn
           time: item.startedAtMs,
         },
       ];
-    }),
-  );
+    });
+  });
   const last = matching.at(-1);
   const status = last?.status === 'interrupted' && last.completedAt == null ? 'unknown' : last?.status;
   if (job.mode === 'read') codexStatus.weekly = await readWeeklyLimit(rpc, 3000).catch(() => undefined);
@@ -252,6 +255,9 @@ export async function history(job: Job) {
           append: true,
           images: [{ mime: u.content.mimeType, data: u.content.data, name: '终端图片' }],
         });
+    } else if (u.sessionUpdate === 'plan') {
+      previous = null;
+      entries.push(planEntry('turn-' + turn + '/plan', u.entries || []));
     } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       previous = null;
       const tool = { ...tools.get(u.toolCallId), ...u };

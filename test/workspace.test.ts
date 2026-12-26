@@ -1395,6 +1395,24 @@ test('跨项目待处理列表区分技能、授权及异步回答，过期选�
 });
 
 for (const agent of ['codex','agy'] as const) {
+  test(agent+' 同步任务进度，合并更新并保留重开后的执行记录', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({projectId:h.id,agent});
+    await h.w.send({id,text:'任务进度'});
+    await h.matches(id,s=>s.state==='idle' && s.outcome==='completed');
+    const entries = () => h.w.store.historyPage(id,'latest').messages.filter(m=>m.progress);
+    const items = entries();
+    assert.equal(items.length,agent==='agy' ? 1 : 2);
+    assert.deepEqual(items[0].progress,[{title:'检查日志',state:'completed'},{title:'复核',state:'running'}]);
+    if (agent==='codex') {
+      assert.deepEqual(items[1].progress,[{title:'/one',state:'completed'},{title:'调查失败',state:'failed',detail:'任务超时'}]);
+      assert.equal((await h.w.store.searchHistory(id,{text:'任务超时'})).hits[0].id, items[1].id);
+    }
+    await h.detach();
+    h.attach();
+    assert.deepEqual(entries(),items);
+  });
+
   test(agent+' 按轮次保存文件变更和差异行号',async t=>{
     const h=await setup(t);
     const id=h.w.createSession({projectId:h.id,agent});
@@ -1824,6 +1842,7 @@ test('Antigravity 目标达到上限或被拒绝时保留目标并暂停队列',
     const paused = await h.matches(id,(s,ms) => s.state === 'idle' && ms.some(m => m.body.includes('（' + reason + '）')) && s);
     assert.equal(paused.outcome,'failed');
     assert.equal(paused.queuePaused,true);
+    assert.equal(paused.queueReason, reason === 'refusal' ? 'blocked' : 'usageLimited');
     assert.deepEqual(paused.queue?.map(q=>q.text),['后续检查']);
     await h.w.send({id,text:'/goal status'});
     assert.match(h.w.store.history(id).messages.at(-1)!.body,/目标已暂停/);
@@ -1903,7 +1922,8 @@ test('Codex 预算用尽后保留队列，清除目标及空目标恢复均不�
   const turn = await h.matches(id,s=>s.state==='running' && s.turn);
   await h.w.enqueue({id,text:'预算后发送',expectedTurn:turn});
   writeFileSync(join(h.project.cwd,'.reach-budget'),'');
-  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算'));
+  const paused = await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算') && s);
+  assert.equal(paused.queueReason,'budgetLimited');
   for (const [text, expected] of [['/goal status','已达目标预算'],['/goal resume','原生目标预算'],['/goal clear','目标已清除'],['/goal resume','此会话没有目标']]) {
     await h.w.send({id,text});
     await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes(expected));
@@ -2309,6 +2329,7 @@ test('Codex 受阻时提交新任务，确认后才替换目标，保留用量�
       assert.match(h.w.store.history(id).messages.at(-1)!.body, /已取消替换/);
     } else {
       assert.ok(state.queuePaused && state.queue?.length === 1);
+      assert.equal(state.queueReason, 'paused');
       assert.deepEqual(read().goal, { ...original.goal, status: 'paused', objective });
       assert.deepEqual(read().turns, original.turns);
     }

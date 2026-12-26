@@ -564,6 +564,27 @@ for await (const line of jsonLines(process.stdin)) {
       codex('item/completed', { item });
       continue;
     }
+    if (text === '任务进度') {
+      if (agent === 'agy') {
+        update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'pending'}]});
+        update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'completed'}, {content:'复核', status:'in_progress'}]});
+      } else {
+        codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
+        codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
+        const items = [
+          {type:'subAgentActivity', id:'a', agentThreadId:'one', agentPath:'/one', kind:'started'},
+          {type:'collabAgentToolCall', id:'b', tool:'spawnAgent', receiverThreadIds:['two'], prompt:'调查失败',
+            agentsStates:{two:{status:'running'}}},
+          {type:'subAgentActivity', id:'c', agentThreadId:'one', agentPath:'/one', kind:'completed'},
+          {type:'collabAgentToolCall', id:'d', tool:'wait', receiverThreadIds:['two'],
+            agentsStates:{two:{status:'errored',message:'任务超时'}}},
+        ];
+        for (const item of items) {
+          history.turns.at(-1)!.items.push(item);
+          codex('item/completed',{item});
+        }
+      }
+    }
     if (text === '审阅变更') {
       if (agent === 'agy') update({sessionUpdate:'tool_call',toolCallId:'edit',status:'completed',content:[{type:'diff',path:'demo.txt',oldText:'first\nbase\n',newText:'first\nchanged\n'}]});
       else {

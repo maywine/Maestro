@@ -232,6 +232,8 @@ export interface TurnState {
   contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];
   queuePaused?: boolean;
+  queueReason?: string;
+  goalNeedsResume?: boolean;
   state: SessionState;
   outcome?: string;
   turn?: string;
@@ -285,7 +287,13 @@ export type Probe = Record<Agent, boolean>;
 export type ProjectProbe = Probe & { details?: Record<Agent, string> };
 
 export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
+export interface ProgressItem {
+  title: string;
+  state: 'running' | 'pending' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+  detail?: string;
+}
 export interface Entry {
+  progress?: ProgressItem[];
   nativeTurn?: string;
   key?: string;
   kind: MessageKind | 'state';
@@ -298,6 +306,7 @@ export interface Entry {
   fileChanges?: FileChange[];
 }
 export interface Message {
+  progress?: ProgressItem[];
   id: number;
   kind: MessageKind;
   body: string;

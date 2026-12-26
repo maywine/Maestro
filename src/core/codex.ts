@@ -1,3 +1,4 @@
+import { childActivities, planEntry } from './taskProgress.ts';
 import { realpath } from 'node:fs/promises';
 import { CodexGoalRun, checkpointGoalThread, fastCommand, goalControl, goalResult } from './codexCommands.ts';
 import { patchFiles } from './diffs.ts';
@@ -141,6 +142,8 @@ export async function runCodex(ctx: AgentContext) {
   const completion = new Promise<CodexTurn>(resolve => { completed = resolve; });
   const earlyCompletions = new Map<string, CodexTurn>();
   const commands = new Map<string, string>();
+  let children = childActivities();
+  let childTurn: string | undefined;
   const detailsByItem = new Map<string, string>();
   let startupEvents: Notification[] | undefined = goalRun ? [] : undefined;
   const listening = Promise.withResolvers<void>();
@@ -178,6 +181,9 @@ export async function runCodex(ctx: AgentContext) {
         context: model === status.model ? status.context : undefined });
     } else if (method === 'model/rerouted') {
       updateStatus({ model: p.toModel, context: undefined });
+    } else if (method === 'turn/plan/updated') {
+      ctx.entry(planEntry(codexItemKey('tool', 'execution-plan', goalTurn),
+        p.plan.map(step => ({content: step.step, status: step.status}))));
     } else if (method === 'turn/diff/updated') {
       ctx.entry({key:goalRun && p.turnId ? 'turn-diff:' + p.turnId : 'turn-diff',kind:'tool',label:'本轮累计变更',body:p.diff,fileChanges:patchFiles(p.diff)});
     } else if (method === 'turn/completed') {
@@ -198,6 +204,12 @@ export async function runCodex(ctx: AgentContext) {
         if (done && (item.text || item.questions?.length)) ctx.entry({ key: codexItemKey('ai', item.id, goalTurn), kind: 'assistant', body: item.text || '', questions: item.questions || undefined, nativeTurn: item.questions?.length ? p.turnId || turnId : undefined });
         return;
       }
+      if (childTurn !== goalTurn) {
+        childTurn = goalTurn;
+        children = childActivities();
+      }
+      const progress = children(item, codexItemKey('tool', 'children', goalTurn));
+      if (progress) { ctx.entry(progress); return; }
       const desc = activity(item);
       if (!desc) return;
       const key = codexItemKey('tool', item.id, goalTurn);

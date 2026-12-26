@@ -5,6 +5,11 @@ import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Proj
 import { usesDefaultMacCodex } from '../core/types.ts';
 import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { TeamProgress } from './TeamProgress.tsx';
+import { progressText } from '../core/taskProgress.ts';
+import { CrossAgentQuote, type ShareSelection } from './CrossAgentQuote.tsx';
+import { ConversationNavigator } from './ConversationNavigator.tsx';
+import { queueStatus } from './queueStatus.ts';
 import { QueuePanel } from './QueuePanel.tsx';
 import { Handoff } from './Handoff.tsx';
 import { isModeCommand, liveSessionCommand, sessionCommand, skillCommand } from '../core/commands.ts';
@@ -15,7 +20,7 @@ import { CommandInput } from './CommandInput.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
 import { watchMessageSelection } from './selectionCopy.ts';
 import { PreviewImage, SavedImage } from './SavedImage.tsx';
-import { messageReference, quotedReferences, quoteText } from './messageQuote.ts';
+import { appendQuote, messageReference, quotedReferences, quoteText } from './messageQuote.ts';
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { useChatHistory } from './useChatHistory.ts';
@@ -63,6 +68,8 @@ function CopyText({ text, label, iconOnly = false }: {text: string; label: strin
   </button>;
 }
 
+const shortcutKey = 'maestro.sendWithModifier';
+const modifierName = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl';
 const autoCopyKey = 'maestro.copySelection';
 
 function ChatActions({ id, feed, children }: { id: string; feed: RefObject<HTMLDivElement | null>; children: ReactNode }) {
@@ -88,7 +95,8 @@ function ChatActions({ id, feed, children }: { id: string; feed: RefObject<HTMLD
     <span className="copy-status" role="status">{status}</span>
   </>;
 }
-function QuoteLinks({ text, sources, jump }: {
+function QuoteLinks({ text, sources, jump, open }: {
+  open: (id: string, anchor?: string) => void;
   text: string; sources: Map<string, QuoteSource>; jump: (anchor: string, messageId: number) => void;
 }) {
   const references = quotedReferences(text).filter(reference => sources.has(reference));
@@ -97,7 +105,9 @@ function QuoteLinks({ text, sources, jump }: {
     const source = sources.get(reference)!;
     const label = source.kind === 'assistant' ? '查看原回复' : source.kind === 'error' ? '查看原报错' : '查看工具输出';
     return <button type="button" className="btn small" key={reference} title={source.body.slice(0, 100)}
-      onMouseDown={event => event.preventDefault()} onClick={() => jump('message-' + reference, source.id)}>
+      onMouseDown={event => event.preventDefault()} onClick={() => source.sessionId ? open(source.sessionId, 'message-' + messageReference(source)) :
+        jump('message-' + reference, source.id)}>
+      {source.title && <span className="quote-title">{source.title} · </span>}
       {label} · {time(source.time)}
     </button>;
   })}</div>;
@@ -123,7 +133,8 @@ function ErrorNotice({ messageId, anchor, outcomeId, quote, children }: {
   </div>;
 }
 
-const Message = memo(function Message({ m, agent, attach, links, children, outcomeId }: {
+const Message = memo(function Message({ m, agent, attach, links, children, outcomeId, share }: {
+  share: (selection: ShareSelection) => void;
   outcomeId?: string;
   m: ChatMessage; agent: Agent; attach?: (body: string) => void; links?: ReactNode; children?: ReactNode;
 }) {
@@ -131,11 +142,28 @@ const Message = memo(function Message({ m, agent, attach, links, children, outco
   const reference = messageReference(m);
   const anchor = 'message-' + reference;
   const label = m.kind === 'assistant' ? agents[agent] + ' 回复' : m.kind === 'error' ? '报错' : '工具输出';
-  const quote = <QuoteButton source={body} label={label} disabled={!attach} attach={text =>
+  const quote = <QuoteButton share={excerpt => share({message:m, excerpt})} source={body} label={label} disabled={!attach} attach={text =>
     attach?.(quoteText(m.kind === 'tool' && m.label ? label + ' · ' + m.label : label, text, reference))}/>;
+  if (m.progress?.length) {
+    const completed = m.progress.filter(item => item.state === 'completed').length;
+    const failed = m.progress.filter(item => item.state === 'failed' || item.state === 'interrupted').length;
+    return <details className="tool-entry task-progress" data-message-id={m.id} id={anchor} tabIndex={-1}>
+      <summary>
+        <strong>{m.label}</strong>
+        <progress aria-label={m.label} max={m.progress.length} value={completed}/>
+        <span>完成 {completed} / {m.progress.length}</span>
+        {!!failed && <span className="task-failure">失败或中断 {failed}</span>}
+        <ChevronRight className="disclosure" size={15}/>
+      </summary>
+      <p>Agent 上次报告的状态</p>
+      <div ref={body}>{m.progress.map((step,index) =>
+        <div key={index} data-step={step.state}>{progressText(step)}</div>)}</div>
+      {quote}
+    </details>;
+  }
   if (m.kind === 'tool') return <details data-message-id={m.id} id={anchor} tabIndex={-1} className="tool-entry"><summary><SquareTerminal size={15}/><strong>{m.label}</strong><ChevronRight className="disclosure" size={15}/></summary>
     <div ref={body}><pre>{m.body || m.label}</pre></div>{quote}</details>;
-  if (m.kind === 'notice') return <div data-message-id={m.id} role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
+  if (m.kind === 'notice') return <div data-message-id={m.id} id={anchor} tabIndex={-1} role="status" className="chat-notice notice"><CircleAlert size={16}/><span>{m.body}</span></div>;
   if (m.kind === 'error') return <ErrorNotice messageId={m.id} anchor={anchor} outcomeId={outcomeId} quote={m.body && quote}>
     <div className="plain" ref={body}>{m.body || '本轮失败。'}</div>
   </ErrorNotice>;
@@ -143,7 +171,7 @@ const Message = memo(function Message({ m, agent, attach, links, children, outco
   const answers = user ? readAnswers(m.body) : [];
   const questionText = m.questions?.map(q => [q.title, ...(q.options || []).map(o => '- ' + o)].join('\n')).join('\n\n');
   const hasReply = !user && !!m.body && m.body !== questionText;
-  return <article data-message-id={m.id} id={user ? undefined : anchor} tabIndex={user ? undefined : -1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
+  return <article data-message-id={m.id} id={anchor} tabIndex={-1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
     <div className="message-by">{!user && <span className={'agent-mark mini ' + agent}><AgentIcon size={14} agent={agent}/></span>}
       <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body} label="复制回复" iconOnly/>}
       {hasReply && quote}</div>
@@ -233,10 +261,11 @@ function SessionFooter({ session, project, speed }: {session: Session; project: 
   </footer>;
 }
 
-export function Chat({ session, project, rename, compact, openSession, focus, clearFocus, fixMerge }: {
+export function Chat({ session, sessions, showFix, project, rename, compact, openSession, focus, clearFocus, fixMerge }: {
   fixMerge: (seed: MergeFix) => void;
   focus?: RequestTarget; clearFocus: (target: RequestTarget) => void;
-  session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string) => void;
+  sessions: Session[]; showFix: (id: string) => void;
+  session: Session; project: Project; rename: () => void; compact: boolean; openSession: (id: string, anchor?: string) => void;
 }) {
   const { id, agent, state } = session;
   const { history, error: historyError, retryHistory, loading, nearBottom, pausedForQuestion, scroll, feedContent,
@@ -257,7 +286,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     if (draftLoaded) changeReview(previous => discardEarlierReview(previous, contextStart));
   }, [draftLoaded, contextStart, changeReview]);
   const draft = savedDraft ?? emptyDraft;
-  const quoteSources = useQuoteSources(id, messages, draft.text);
+  const quoteSources = useQuoteSources(id, messages, draft.text, sessions);
+  const [share, setShare] = useState<ShareSelection>();
   const hasAttachments = draft.images.length > 0 || draft.files.length > 0;
   const [historyPosition, setHistoryPosition] = useState<PromptHistory | null>(null);
   const recalling = !!historyPosition && historyPosition.entries[historyPosition.index] === draft.text && !hasAttachments;
@@ -267,6 +297,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const recallingPrompt = useRef(false);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
   const [handoff,setHandoff] = useState(false);
+  const [modifierRequired, setModifierRequired] = useState(() => {
+    try { return localStorage.getItem(shortcutKey) === 'on'; } catch { return false; }
+  });
+  const sendKey = modifierRequired ? modifierName + ' + Enter' : 'Enter';
   const actionsId = useId();
   const moreActions = useRef<HTMLButtonElement>(null);
   function runChatAction(action: () => void) {
@@ -332,10 +366,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   else if (session.offline) hint = '离线，可编辑草稿';
   else if (uploading) hint = preparing === 'files' ? '正在上传到开发机…' : '正在读取图片…';
   else if (session.pending || sending) hint = '正在等待操作回执';
-  else if (clearCommand) hint = canClear ? 'Enter 重置上下文，保留聊天记录' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
-  else if (modeCommand && active) hint = liveCommand ? 'Enter 执行会话命令' : '请在本轮结束后使用此命令';
-  else if (queueOnEnter) hint = 'Enter 加入下一轮队列';
-  else if (canSteer) hint = 'Enter 追加到当前轮次';
+  else if (clearCommand) hint = canClear ? sendKey + ' 重置上下文，保留聊天记录' : session.queue?.length ? '请先处理排队消息' : '请先结束或核对当前任务';
+  else if (modeCommand && active) hint = liveCommand ? sendKey + ' 执行会话命令' : '请在本轮结束后使用此命令';
+  else if (queueOnEnter) hint = sendKey + ' 加入下一轮队列';
+  else if (canSteer) hint = sendKey + ' 追加到当前轮次';
   else if (!canSend) hint = '请先确认远端任务状态';
   useEffect(() => {
     mounted.current = true;
@@ -349,12 +383,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   }, [goalEditor?.key, sending]);
   const appendToDraft = useCallback((body: string, clearReview = false) => {
     setHistoryPosition(null);
-    change(old => {
-      let prefix = old.text;
-      if (prefix && !prefix.endsWith('\n')) prefix += '\n';
-      if (prefix && !prefix.endsWith('\n\n')) prefix += '\n';
-      return { ...old, text: prefix + body };
-    }, clearReview ? '' : undefined);
+    change(old => ({ ...old, text:appendQuote(old.text, body) }), clearReview ? '' : undefined);
     requestAnimationFrame(() => {
       const field = input.current;
       if (!field) return;
@@ -497,6 +526,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
       <div className="chat-heading"><h1 title={session.title}>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
+      <ConversationNavigator id={id} feed={scroll} jump={jumpTo}/>
       <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
       <button className="btn small chat-secondary" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
       <button className="icon chat-secondary" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
@@ -504,9 +534,18 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       <ChatActions id={actionsId} feed={feedContent}>
         <button disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
         <button onClick={() => runChatAction(rename)}>重命名会话</button>
+        <label title="适用于本机所有会话">
+          <input type="checkbox" checked={modifierRequired} onChange={event => {
+            const checked = event.target.checked;
+            setModifierRequired(checked);
+            try { localStorage.setItem(shortcutKey, checked ? 'on' : 'off'); } catch {}
+          }}/>
+          {modifierName} + Enter 发送，Enter 换行
+        </label>
       </ChatActions>
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
+    <TeamProgress session={session} sessions={sessions} open={openSession} report={showFix}/>
     <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}
       onPointerDownCapture={() => {
         if (input.current?.closest('.compose-area')?.contains(document.activeElement)) setHoldComposerSize(true);
@@ -521,8 +560,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
           <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
           <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
         </div>}
-        {messages.map(m => <Message m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
-          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
+        {messages.map(m => <Message share={setShare} m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
+          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks open={openSession} text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
             onAnswered={onAnswered}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
@@ -549,7 +588,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         {latestQuestion && <button className="btn small question-link" onClick={() =>
           jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>查看待回答的提问</button>}
       </div>}
-      {!!session.queue?.length && <button className="btn small" onClick={()=>setQueueView(true)}>待发送 {session.queue.length} 条{session.queuePaused?' · 已暂停':''}</button>}
+      {!!session.queue?.length && <button className="btn small queue-open" onClick={()=>setQueueView(true)}>待发送 {session.queue.length} 条{session.queuePaused?' · 已暂停':''} · {queueStatus(session).label}</button>}
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
@@ -557,7 +596,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       {!cleaned && !compact && modelPicker}
       {draftError && <div className="draft-error" role="alert">{draftError}<button className="btn small" onClick={retry}>{savedDraft ? '重试保存' : '重新读取'}</button></div>}
       {!cleaned && <div className="composer">
-        <QuoteLinks text={draft.text} sources={quoteSources} jump={jumpTo}/>
+        <QuoteLinks open={openSession} text={draft.text} sources={quoteSources} jump={jumpTo}/>
         {draft.images.length > 0 && <div className="attachments">{draft.images.map(img =>
           <div key={img.key}>{savedImages.includes(img)
             ? <PreviewImage thumbnail="draft-image" src={`data:${img.mime};base64,${img.data}`} name={img.name}/>
@@ -566,7 +605,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         {draft.files.length > 0 && <ul className="uploaded-files" aria-label="已上传的文件">{draft.files.map(path =>
           <li key={path}><code>{path}</code><button type="button" className="icon" title="从草稿移除" aria-label={'从草稿移除 ' + path}
             onClick={() => change(old => ({ ...old, files: old.files.filter(file => file !== path) }))}><X size={14}/></button></li>)}</ul>}
-        <CommandInput input={input} text={draft.text} session={session} project={project} active={active}
+        <CommandInput modifierRequired={modifierRequired} input={input} text={draft.text} session={session} project={project} active={active}
           recalling={recalling} onRecall={recallPrompt}
           readOnly={!savedDraft} hasAttachments={hasAttachments} canSubmit={readyToSend || modelCommand || (active && !modeCommand && !unavailable && !!savedDraft)}
           onText={text => { setHistoryPosition(null); change(old => ({ ...old, text })); }} onPaste={paste} onSubmit={()=>send(queueOnEnter)}/>
@@ -581,7 +620,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
             <span>{preparing === 'images' ? '读取中…' : draft.images.length ? `添加图片（${draft.images.length}/${MAX_IMAGES}）` : '添加图片（可多选）'}</span></button>
           <button type="button" className="attach" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
             title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{preparing === 'files' ? '上传中…' : '上传文件'}</span></button>
-          <span id="send-hint" className="send-hint" role="status">{hint || <>Enter 发送<span> · Shift + Enter 换行</span></>}</span>
+          <span id="send-hint" className="send-hint" role="status">{hint || <>{sendKey} 发送<span> · {modifierRequired ? 'Enter' : 'Shift + Enter'} 换行</span></>}</span>
           {active && !clearCommand && !modeCommand && <button className={pendingSwitch ? 'btn primary small' : 'btn small'} disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
           {active && <button className="send stop" disabled={!canStop} aria-label="停止生成" aria-keyshortcuts="Escape" title="停止生成（Esc 打开确认框）" onClick={() => stop(session.turn)}><Square size={14} fill="currentColor"/></button>}
           {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? (queueOnEnter ? 'btn small' : 'btn primary small') : 'send'} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !hasAttachments)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
@@ -597,9 +636,10 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       <div className="form-actions end"><button className="btn" autoFocus onClick={() => setStopTurn(null)}>继续运行（Esc）</button>
         <button className="btn danger" onClick={() => stop(stopTurn)}>停止本轮</button></div>
     </Dialog>}
+    {share && <CrossAgentQuote session={session} sessions={sessions} selection={share} open={openSession} close={() => setShare(undefined)}/>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
     {review && <ReviewPanel fixMerge={fixMerge} contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
-    {queueView && <QueuePanel session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
+    {queueView && <QueuePanel locate={anchor => jumpTo(anchor, 0)} session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
   </div>;
 }
