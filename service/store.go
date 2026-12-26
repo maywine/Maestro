@@ -30,6 +30,7 @@ type question struct {
 		Description string `json:"description,omitempty"`
 	} `json:"options"`
 	FreeText bool `json:"freeText"`
+	GoalEdit bool `json:"goalEdit,omitempty"`
 }
 type agentStatus struct {
 	Model   string `json:"model,omitempty"`
@@ -64,6 +65,7 @@ type session struct {
 	ServiceTier     string          `json:"serviceTier,omitempty"`
 	ContextStart    int64           `json:"contextStart,omitempty"`
 	ContextTitle    string          `json:"contextTitle,omitempty"`
+	QueueReason     string          `json:"queueReason,omitempty"`
 	QueuePaused     bool            `json:"queuePaused,omitempty"`
 	Queue           []queuedMessage `json:"queue,omitempty"`
 	Compacting      bool            `json:"compacting,omitempty"`
@@ -84,6 +86,7 @@ type session struct {
 	Imported        bool            `json:"imported"`
 }
 type entry struct {
+	Progress    json.RawMessage `json:"progress,omitempty"`
 	NativeTurn  string          `json:"nativeTurn,omitempty"`
 	FileChanges json.RawMessage `json:"fileChanges,omitempty"`
 	Questions   json.RawMessage `json:"questions,omitempty"`

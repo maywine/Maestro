@@ -84,6 +84,15 @@ export interface AgentContext {
 }
 
 export interface CodexItem {
+  kind?: string;
+  prompt?: string | null;
+  agentThreadId?: string;
+  agentPath?: string;
+  receiverThreadIds?: string[];
+  newThreadId?: string;
+  receiverThreadId?: string;
+  agentStatus?: string;
+  agentsStates?: Record<string,{status: string; message?: string | null}>;
   id: string;
   type: string;
   status?: string;
@@ -203,6 +212,7 @@ interface Notifications {
   'thread/goal/cleared': {};
   'session/update': { sessionId: string; update: AgyUpdate };
   'account/rateLimits/updated': { rateLimits: RateLimits };
+  'turn/plan/updated': { plan: {status: string; step: string}[] };
   'turn/diff/updated': {diff: string};
   'turn/started': { turn: CodexTurn };
   'turn/completed': { turn: CodexTurn };

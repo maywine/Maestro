@@ -129,6 +129,7 @@ if (!app.requestSingleInstanceLock()) {
       handle(name, (...args) => Reflect.apply(workspace![name], workspace, args));
     }
     handle('history', (...args) => store.history(...args));
+    handle('searchHistory', (...args) => store.searchHistory(...args));
     handle('historyPage', (...args) => store.historyPage(...args));
     handle('promptBefore', (...args) => store.promptBefore(...args));
     handle('quoteSources', (...args) => store.quoteSources(...args));

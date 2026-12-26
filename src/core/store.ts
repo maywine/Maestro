@@ -1,4 +1,5 @@
 import type { Agent, DeletedSession, TurnState, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
+import { searchMessages, type SearchOptions } from './conversationSearch.ts';
 import { messageRange, type MessageWindow, type PageAction } from './messagePage.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey, start as replyStart } from './questions.ts';
@@ -10,7 +11,7 @@ import { newerRelease, stableVersion } from './releaseVersion.ts';
 import { normalizeUpdateProxy, type UpdateProxy } from './updateProxy.ts';
 
 type Replica = { sessionId: string; remoteId: string; service: string; cursor: number; meta: string };
-type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null };
+type MessageRow = Pick<Message, 'id' | 'kind' | 'label' | 'body' | 'time'> & { msgKey: string; data: string | null; nativeTurn: string | null; dismissed: number | null; changes: string | null; progress: string | null };
 const questionCalls = "kind='assistant' AND (msgKey GLOB '*/ai:call_*' OR msgKey GLOB 'ai:call_*')";
 const questionReplies = `kind='user' AND body GLOB '${replyStart}*'`;
 const resetMarker = "msgKey GLOB 'context/*'";
@@ -66,6 +67,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS project_actions(id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         name TEXT NOT NULL, command TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS actions_by_project ON project_actions(projectId);
+      CREATE TABLE IF NOT EXISTS message_progress(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, progress TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS message_changes(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, changes TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_revision ON messages(sessionId, revision);
       CREATE INDEX IF NOT EXISTS messages_by_session ON messages(sessionId, id);
@@ -398,6 +400,7 @@ export class Store {
       matches.add(entry.key);
       this.db.prepare('UPDATE messages SET msgKey=? WHERE id=?').run('remote/' + entry.key, old[found].id);
       if (entry.questions?.length) this.saveQuestions(old[found].id, entry.questions, entry.nativeTurn);
+      if (entry.progress) this.saveProgress(old[found].id, entry.progress);
       if (entry.fileChanges) this.saveChanges(old[found].id,entry.fileChanges);
       offset = found + 1;
     }
@@ -456,6 +459,7 @@ export class Store {
       if (existing?.has(entry.key)) { cursor = seq; continue; }
       const messageId = this.entry(id, { ...entry, key: 'remote/' + entry.key });
       if (entry.questions?.length) this.saveQuestions(messageId, entry.questions, entry.nativeTurn);
+      if (entry.progress) this.saveProgress(messageId, entry.progress);
       if (entry.fileChanges) this.saveChanges(messageId, entry.fileChanges);
       for (const img of entry.images || []) {
         this.db.prepare('INSERT INTO images VALUES (?,?,?,?,?)')
@@ -468,7 +472,7 @@ export class Store {
       this.db.prepare('UPDATE sessions SET updatedAt=? WHERE id=?').run(entry.time, id);
       cursor = seq;
     }
-    const meta = JSON.stringify({ fixId: s.fixId, fixMain: s.fixMain, fixPhase: s.fixPhase, contextStart: s.contextStart, state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, imported: s.imported, serviceTier: s.serviceTier, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
+    const meta = JSON.stringify({ fixId: s.fixId, fixMain: s.fixMain, fixPhase: s.fixPhase, contextStart: s.contextStart, state: s.state, outcome: s.outcome, turn: s.turn, nativeTurn: s.nativeTurn, compacting: s.compacting, requests: s.requests || [], queue: s.queue, queuePaused: s.queuePaused, queueReason: s.queueReason, goalNeedsResume: s.goalNeedsResume, imported: s.imported, serviceTier: s.serviceTier, codexStatus: s.codexStatus, agyStatus: s.agyStatus, model: s.model, effort: s.effort });
     if (s.model && s.turn) this.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=? AND model=? AND effort=?').run(id, s.turn, s.model, s.effort || '');
     if (s.nativeId && this.session(id).nativeId !== s.nativeId) this.saveNativeId(id, s.nativeId);
     const changed = cursor !== replica.cursor || meta !== replica.meta;
@@ -486,6 +490,10 @@ export class Store {
       RETURNING id
     `).get(sessionId, key, kind, label, body, time, ++this.revision, Number(append));
     return record!.id as number;
+  }
+
+  private saveProgress(id: number, items: NonNullable<Entry['progress']>) {
+    this.db.prepare('INSERT OR REPLACE INTO message_progress VALUES(?,?)').run(id, JSON.stringify(items));
   }
 
   saveChanges(messageId: number, files: NonNullable<Entry['fileChanges']>) {
@@ -553,6 +561,11 @@ export class Store {
     return { window, messages, answers, question, earlierQuestions, missingChoices: questions.missingChoices.has(id) };
   }
 
+  searchHistory(id: string, options: SearchOptions) {
+    this.session(id);
+    return searchMessages(this.db, id, options);
+  }
+
   promptBefore(id: string, before = Number.MAX_SAFE_INTEGER) {
     const rows = this.db.prepare("SELECT id,body FROM messages WHERE sessionId=? AND kind='user' AND id<? ORDER BY id DESC");
     for (const row of rows.iterate(id, before)) {
@@ -561,19 +574,22 @@ export class Store {
     }
   }
 
-  quoteSources(id: string, ids: number[]) {
+  quoteSources(id: string, ids: number[], source = id) {
+    if (source !== id && !this.db.prepare(`SELECT 1 FROM sessions a JOIN sessions b ON a.projectId=b.projectId
+      WHERE a.id=? AND b.id=? AND a.agent<>b.agent`).get(id, source)) return [];
     const query = this.db.prepare(`SELECT id,time,kind,substr(body,1,100) AS body FROM messages
       WHERE sessionId=? AND id=? AND kind IN ('assistant','tool','error')`);
-    return ids.map(key => query.get(id, key)).filter(Boolean) as unknown as Pick<Message, 'id' | 'time' | 'kind' | 'body'>[];
+    return ids.map(key => query.get(source, key)).filter(Boolean) as unknown as Pick<Message, 'id' | 'time' | 'kind' | 'body'>[];
   }
 
   private readMessages(id: string, condition: string, ...values: number[]) {
     const rows = this.db.prepare(`SELECT id,msgKey,kind,label,body,time,q.data,q.nativeTurn,
-      CASE WHEN q.data IS NOT NULL THEN q.dismissed OR NOT (${currentContext}) END AS dismissed,c.changes FROM messages m LEFT JOIN message_changes c ON c.messageId=m.id
+      CASE WHEN q.data IS NOT NULL THEN q.dismissed OR NOT (${currentContext}) END AS dismissed,c.changes,p.progress FROM messages m LEFT JOIN message_progress p ON p.messageId=m.id LEFT JOIN message_changes c ON c.messageId=m.id
       LEFT JOIN message_questions q ON q.messageId=m.id WHERE sessionId=? AND ${condition} ORDER BY id`).all(id, ...values) as unknown as MessageRow[];
     const images = this.db.prepare('SELECT id,name,mime FROM images WHERE messageId=? ORDER BY rowid');
-    return rows.map(({msgKey, data, nativeTurn, dismissed, changes, ...fields}): Message => {
+    return rows.map(({msgKey, data, nativeTurn, dismissed, changes, progress, ...fields}): Message => {
       const m: Message = { ...fields, images: images.all(fields.id) as unknown as SavedImage[] };
+      if (progress) m.progress = JSON.parse(progress);
       if (changes) m.fileChanges = JSON.parse(changes);
       else if (m.kind === 'tool' && m.label.startsWith('修改文件')) {
         const files = patchFiles(m.body);

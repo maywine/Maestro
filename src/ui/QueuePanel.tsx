@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import type { Session } from '../core/types.ts';
+import { queueStatus } from './queueStatus.ts';
 import { api, Dialog, ErrorLine, explain } from './shared.tsx';
 
 export function QueuePanel({
+  locate,
   session,
   canSteer,
   close,
 }: {
+  locate: (anchor: string) => void;
   session: Session;
   canSteer: boolean;
   close: () => void;
@@ -29,16 +32,31 @@ export function QueuePanel({
       setBusy(false);
     }
   }
+  const status = queueStatus(session);
   const items = session.queue || [];
   const selected = items.find((q) => q.id === edit?.key);
   return (
     <Dialog title="下一轮发送队列" close={close}>
       {!items.length && <p>队列为空。</p>}
+      {!!items.length && <div className="queue-status" role="status">
+        <strong>{status.label}</strong>
+        {status.detail && <p>{status.detail}</p>}
+        {status.anchor && <button className="btn small" onClick={() => {
+          close();
+          requestAnimationFrame(() => locate(status.anchor!));
+        }}>查看请求</button>}
+        {session.state === 'idle' && session.outcome === 'failed' && !session.offline &&
+          <button className="btn small" onClick={() => {
+            close();
+            requestAnimationFrame(() => locate('outcome-' + session.turn));
+          }}>查看报错</button>}
+      </div>}
       {items.map((q, i) => (
         <section className="queued-item" key={q.id}>
           <p>
             {i + 1}. {q.text} {q.images > 0 && ' · 图片 ' + q.images}
           </p>
+          <small>{i === 0 ? status.label : '等待第 ' + i + ' 条消息处理完毕'}</small>
           <div className="tool-buttons">
             <button
               className="btn small"
@@ -111,7 +129,7 @@ export function QueuePanel({
           已核对远端任务
         </label>
       )}
-      {session.queuePaused && !!items.length && (
+      {session.queuePaused && !status.needsGoal && !!items.length && (
         <button
           className="btn primary"
           disabled={disabled || !canResume || !!edit || (needsCheck && !confirmed)}

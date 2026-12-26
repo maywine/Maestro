@@ -1,3 +1,4 @@
+import { planEntry } from './taskProgress.ts';
 import { agyChanges } from './diffs.ts';
 import type { AgentContext, AgyCapabilities, AgyTool, GoalResult, Notification } from './protocol.ts';
 import type { NotificationHandler, RequestHandler, Rpc } from './rpc.ts';
@@ -87,7 +88,7 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
         label: (tool.title || '工具调用') + ' · ' + (states[tool.status ?? ''] || '运行中'), fileChanges: tool.status === 'failed' ? undefined : agyChanges(tool), body: toolBody(tool) });
     } else if (u.sessionUpdate === 'plan') {
       textKey = null;
-      ctx.entry({ key: 'plan', kind: 'tool', label: '执行计划', body: (u.entries || []).map(e => `${e.status} · ${e.content}`).join('\n') });
+      ctx.entry(planEntry('plan', u.entries || []));
     }
   };
   const request: RequestHandler = async (...[method, p, id]) => {

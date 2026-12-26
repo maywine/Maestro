@@ -2,6 +2,7 @@ import type { ClipboardEventHandler, CSSProperties, KeyboardEvent, RefObject } f
 import type { Agent, Command, Project, Session } from '../core/types.ts';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { sendsMessage } from './sendShortcut.ts';
 import { agents, api, explain } from './shared.tsx';
 
 type Suggestion = Command & {insert: string};
@@ -37,7 +38,8 @@ function suggestions(agent: Agent, query: string, commands: Command[], active: b
     .sort((a, b) => Number(b.name.toLowerCase().startsWith(query)) - Number(a.name.toLowerCase().startsWith(query)));
 }
 
-export function CommandInput({ input, text, session, project, active, readOnly, hasAttachments, canSubmit, recalling, onRecall, onText, onPaste, onSubmit }: {
+export function CommandInput({ modifierRequired, input, text, session, project, active, readOnly, hasAttachments, canSubmit, recalling, onRecall, onText, onPaste, onSubmit }: {
+  modifierRequired: boolean;
   input: RefObject<HTMLTextAreaElement | null>; text: string; session: Session; project: Project;
   active: boolean; readOnly: boolean; hasAttachments: boolean; canSubmit: boolean;
   recalling: boolean; onRecall: (key: 'ArrowUp' | 'ArrowDown') => boolean;
@@ -135,7 +137,7 @@ export function CommandInput({ input, text, session, project, active, readOnly, 
         return;
       }
     }
-    if (canSubmit && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(); }
+    if (canSubmit && sendsMessage(event.nativeEvent, modifierRequired)) { event.preventDefault(); onSubmit(); }
   }
   return <><textarea ref={input} aria-label="消息" aria-describedby="send-hint" aria-autocomplete="list" aria-haspopup="listbox"
     aria-controls={open ? listId : undefined} aria-activedescendant={open && options.length ? listId + index : undefined}

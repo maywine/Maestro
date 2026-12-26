@@ -398,6 +398,7 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 				s.State = "idle"
 			}
 			s.QueuePaused = false
+			s.QueueReason = ""
 		case "steer", "promoteQueued", "codexCommand", "answerQuestion":
 			if method == "answerQuestion" && (p.ExpectedNativeTurn == "" || p.ExpectedNativeTurn != s.NativeTurn) {
 				return errors.New("原生轮次已变化，请核对当前任务后再提交回答")
@@ -541,6 +542,7 @@ func (sv *server) process(j job, t *task, p packet) error {
 			if msg.queuedKey != "" {
 				if p.Error != "" {
 					s.QueuePaused = true
+					s.QueueReason = "rejected"
 				} else if _, err := tx.Exec("DELETE FROM queued_messages WHERE id=? AND operation=?", s.ID, msg.queuedKey); err != nil {
 					return err
 				}
@@ -632,6 +634,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 				if len(s.Requests) == 0 {
 					s.WaitingSince = time.Now().UnixMilli()
 				}
+				if p.Question.GoalEdit && s.GoalAction == "start" {
+					s.GoalAction = "edit"
+					s.QueuePaused = true
+				}
 				s.Requests = append(s.Requests, p.Question)
 				s.State = "waiting"
 			}
@@ -662,6 +668,7 @@ func (sv *server) run(ctx context.Context, t *task, j job) {
 		for op, pending := range t.steers {
 			if pending.queuedKey != "" {
 				s.QueuePaused = true
+				s.QueueReason = "unconfirmed"
 			}
 			if _, updateErr := tx.Exec("UPDATE steer_results SET error=? WHERE operation=? AND error IS NULL", "未收到 Codex 的追加回执，请核对原会话。", op); updateErr != nil {
 				return updateErr

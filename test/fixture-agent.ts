@@ -433,7 +433,7 @@ for await (const line of jsonLines(process.stdin)) {
       process.exit(1);
     }
     if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
-    history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
+    history.goal = { tokensUsed: 10, tokenBudget: null, ...history.goal, objective, status: p.status ?? history.goal?.status ?? 'active' };
     if (p.status === 'active' && objective === '创建回执中断' && !existsSync(join(cwd,'.lost-create-ack'))) {
       persist();
       writeFileSync(join(cwd,'.lost-create-ack'),nativeId);
@@ -563,6 +563,27 @@ for await (const line of jsonLines(process.stdin)) {
       persist();
       codex('item/completed', { item });
       continue;
+    }
+    if (text === '任务进度') {
+      if (agent === 'agy') {
+        update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'pending'}]});
+        update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'completed'}, {content:'复核', status:'in_progress'}]});
+      } else {
+        codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
+        codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
+        const items = [
+          {type:'subAgentActivity', id:'a', agentThreadId:'one', agentPath:'/one', kind:'started'},
+          {type:'collabAgentToolCall', id:'b', tool:'spawnAgent', receiverThreadIds:['two'], prompt:'调查失败',
+            agentsStates:{two:{status:'running'}}},
+          {type:'subAgentActivity', id:'c', agentThreadId:'one', agentPath:'/one', kind:'completed'},
+          {type:'collabAgentToolCall', id:'d', tool:'wait', receiverThreadIds:['two'],
+            agentsStates:{two:{status:'errored',message:'任务超时'}}},
+        ];
+        for (const item of items) {
+          history.turns.at(-1)!.items.push(item);
+          codex('item/completed',{item});
+        }
+      }
     }
     if (text === '审阅变更') {
       if (agent === 'agy') update({sessionUpdate:'tool_call',toolCallId:'edit',status:'completed',content:[{type:'diff',path:'demo.txt',oldText:'first\nbase\n',newText:'first\nchanged\n'}]});
