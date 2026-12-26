@@ -8,7 +8,7 @@ import type { Session } from '../core/types.ts';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ChevronRight, Folder, FolderGit2, HardDrive, Layers2, PanelLeft, Plus, Server, X } from 'lucide-react';
+import { ChevronRight, Folder, HardDrive, Layers2, PanelLeft, Plus, Server, X } from 'lucide-react';
 import { agents, api, Dialog, ErrorLine, explain, useIndex } from './shared.tsx';
 import { DesktopStatus } from './DesktopStatus.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
@@ -16,7 +16,8 @@ import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
 import { CloseQuestion, questionTime } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
-import { OrderToggle, SidebarRows } from './SidebarRows.tsx';
+import { HostProjects } from './HostProjects.tsx';
+import { OrderToggle } from './SidebarRows.tsx';
 import { Chat } from './Chat.tsx';
 import { useWorkspaceSelection } from './useWorkspaceSelection.ts';
 import { clearSessionDrafts } from './sessionDraft.ts';
@@ -82,6 +83,7 @@ function App() {
   const { projects, sessions, project, projectSessions, session, select: choose, waiting } = useWorkspaceSelection(index);
   const [arrangingProjects, setArrangingProjects] = useState(false);
   const projectsByHost = Map.groupBy(projects, p => p.target);
+  const sessionsByProject = Map.groupBy(sessions, s => s.projectId);
   const [modal, setModal] = useState('');
   const [fixId,setFixId] = useState('');
   const [mergeFix,setMergeFix] = useState<MergeFix>();
@@ -115,7 +117,7 @@ function App() {
     return () => narrowWindow.removeEventListener('change', resize);
   }, []);
   useLayoutEffect(() => {
-    if (drawer) (nav.current?.querySelector<HTMLElement>('.project-link[aria-current="true"]') || nav.current?.querySelector<HTMLElement>('button'))?.focus();
+    if (drawer) (nav.current?.querySelector<HTMLElement>('.project-link[aria-current="true"], .host-heading[data-current] .host-toggle') || nav.current?.querySelector<HTMLElement>('button'))?.focus();
   }, [drawer]);
   useEffect(() => {
     if (!deleteId || deleteTarget) return;
@@ -215,17 +217,9 @@ function App() {
             </div>
           </header>
           {!projects.length && <div className="nav-empty"><Folder size={16}/> 尚未连接项目</div>}
-          {(index?.hosts || []).map(host=><div key={host} className="host-group"><button className="host-link" title="查看开发机" onClick={()=>manageHost(host)}><Server size={13}/>{hostLabel(host)}</button>
-            <SidebarRows kind="project" items={projectsByHost.get(host) || []} currentId={project?.id}
-              arranging={arrangingProjects} title={p => p.name} select={p => select(p.id, null)}>
-              {p => <>
-                <FolderGit2 size={17}/><span>{p.name}</span>
-                {sessions.some(s => s.projectId === p.id && !s.offline && s.state === 'waiting')
-                  ? <small className="nav-wait">等待确认</small>
-                  : sessions.some(s => s.projectId === p.id && !s.offline && ['connecting','running','stopping','recovering'].includes(s.state)) && <i className="nav-dot" aria-label="有运行中的会话"/>}
-              </>}
-            </SidebarRows>
-          </div>)}
+          {index?.hosts.map(host => <HostProjects key={host} host={host} projects={projectsByHost.get(host) ?? []}
+            sessionsByProject={sessionsByProject} currentId={project?.id} arranging={arrangingProjects}
+            manage={manageHost} select={id => select(id, null)}/>)}
         </section>
         <ProjectSessions key={project?.id} sessions={projectSessions} currentId={session?.id}
           add={project ? addSession : undefined} history={() => setModal('history')}
