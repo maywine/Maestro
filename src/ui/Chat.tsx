@@ -237,6 +237,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
   const outcomeId = 'outcome-' + session.turn;
   const previousAnswers = useMemo(() => new Map(history?.answers.map(([id, replies]) => [id, new Map(replies)])), [history?.answers]);
   const latestQuestion = history?.question;
+  const earlierQuestions = useMemo(() => new Set(history?.earlierQuestions), [history?.earlierQuestions]);
   const missingChoices = agent === 'codex' && history?.missingChoices;
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
@@ -510,7 +511,7 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
         {messages.map(m => <Message m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
-            onAnswered={onAnswered}
+            hasFollowUp={earlierQuestions.has('question-' + m.id)} onAnswered={onAnswered}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
         {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
@@ -533,7 +534,8 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
       {(!nearBottom || latestQuestion) && <div className="feed-actions">
         {!nearBottom && <button className="btn small" onClick={showLatest}><ArrowDown/> 最新消息</button>}
         {latestQuestion && <button className="btn small question-link" onClick={() =>
-          jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>查看待回答的提问</button>}
+          jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>
+          {earlierQuestions.has(latestQuestion) ? '查看旧提问 · 可能已解决' : '查看待回答的提问'}</button>}
       </div>}
       {!!session.queue?.length && <button className="btn small" onClick={()=>setQueueView(true)}>待发送 {session.queue.length} 条{session.queuePaused?' · 已暂停':''}</button>}
       {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}

@@ -190,9 +190,11 @@ export class Store {
     const answers = new Map<number, [string, string][]>();
     const missingChoices = new Set(this.db.prepare(`SELECT DISTINCT sessionId FROM messages m
       LEFT JOIN message_questions q ON q.messageId=m.id WHERE ${questionCalls} AND q.messageId IS NULL AND ${currentContext}`).all().map(row => String(row.sessionId)));
-    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,q.data,q.dismissed,q.nativeTurn,${messageContext} AS contextId,${currentContext} AS active
+    const rows = this.db.prepare(`SELECT m.id,m.sessionId,m.msgKey,m.time,q.data,q.dismissed,q.nativeTurn,${messageContext} AS contextId,${currentContext} AS active
       FROM message_questions q JOIN messages m ON m.id=q.messageId ORDER BY q.messageId`).all();
     if (rows.length) {
+      const followUp = this.db.prepare(`SELECT 1 FROM messages WHERE sessionId=? AND id>? AND kind='user'
+        AND body NOT GLOB '${replyStart}*' LIMIT 1`);
       const answered = new Map<string, string>();
       for (const row of this.db.prepare(`SELECT sessionId,body,${messageContext} AS contextId FROM messages m WHERE ${questionReplies} ORDER BY sessionId,id`).all()) {
         for (const answer of readAnswers(String(row.body))) answered.set(JSON.stringify([row.sessionId,row.contextId,answer.questionItemId]), answer.answer);
@@ -211,7 +213,10 @@ export class Store {
           else pending ??= question;
         });
         if (replies.length) answers.set(Number(row.id), replies);
-        if (row.active && pending && !row.dismissed) inbox.push({sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title, questionKey: String(row.msgKey)});
+        if (row.active && pending && !row.dismissed) inbox.push({
+          sessionId: String(row.sessionId), anchor: 'question-' + row.id, title: pending.title, questionKey: String(row.msgKey),
+          askedAt: Number(row.time), hasFollowUp: !!followUp.get(row.sessionId, row.id),
+        });
       }
     }
     return this.questionCache = { inbox, answers, missingChoices };
@@ -542,8 +547,10 @@ export class Store {
       first, last, current?.first ?? 0, current?.last ?? 0, current?.revision ?? 0);
     const questions = this.questionState();
     const answers = ids.filter(key => questions.answers.has(key)).map(key => [key, questions.answers.get(key)!] as const);
-    const question = questions.inbox.findLast(item => item.sessionId === id)?.anchor;
-    return { window, messages, answers, question, missingChoices: questions.missingChoices.has(id) };
+    const pending = questions.inbox.filter(item => item.sessionId === id);
+    const question = pending.at(-1)?.anchor;
+    const earlierQuestions = pending.filter(item => item.hasFollowUp).map(item => item.anchor);
+    return { window, messages, answers, question, earlierQuestions, missingChoices: questions.missingChoices.has(id) };
   }
 
   promptBefore(id: string, before = Number.MAX_SAFE_INTEGER) {

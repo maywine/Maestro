@@ -1,5 +1,10 @@
 # Maestro 更新日志
 
+## v0.5.26 · 2026-12-26 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.26)
+
+- 如果你在 Codex 提问后又发了普通消息，提问卡片和「待处理」列表会显示「可能已解决」和提问时间。点击「关闭提问」即可移除本机提醒，保留聊天记录，不会发送回答。
+- 继续回答这类旧提问时，Maestro 会请你确认是否开始新一轮或追加到当前任务。取消发送会保留草稿。
+
 ## v0.5.24 · 2026-12-25 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.24)
 
 - 在项目顶栏打开「缺陷修复」，填写验收条件、允许修改的路径和返修上限。一个 Agent 负责修复，另一个独立审阅。Maestro 在全新检出的目录中运行验收命令，遇到需要你决定的问题时暂停。

@@ -283,6 +283,10 @@ form input.mono,form select.mono { font-size:13px; }
 .choice-description { margin-top:6px; color:var(--muted); overflow-wrap:anywhere; }
 .async-questions fieldset { margin:0 0 12px; padding:0; border:0; }
 .async-questions legend { margin-bottom:8px; font-size:14px; }
+.question-reminder,.question-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.question-reminder { margin-bottom:10px; padding:8px 12px; border-radius:8px; font-size:13px; background:var(--warn-bg); }
+.question-reminder span { flex:1 1 16rem; }
+.question-reminder strong,.question-meta strong { color:var(--warn); }
 .async-option { display:flex; align-items:baseline; gap:8px; margin:6px 0; font-weight:400; cursor:pointer; }
 .async-option input { accent-color:var(--accent); }
 .dialog .model-picker { padding:0; margin:0; border:0; }
@@ -333,6 +337,7 @@ form input.mono,form select.mono { font-size:13px; }
 .inbox-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .inbox-row .history-item { flex:1 1 12rem; min-width:0; flex-wrap:wrap; }
 .inbox-row .history-item small { max-width:100%; overflow-wrap:anywhere; }
+.inbox-row .history-item .question-meta { flex-basis:100%; margin-top:8px; }
 .inbox-row .error-line { flex-basis:100%; }
 .history-item small { flex:none; }
 .terminal-check { display:flex; align-items:center; gap:8px; padding:8px 0; font-size:13px; }

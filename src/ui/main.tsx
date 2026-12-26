@@ -14,7 +14,7 @@ import { DesktopStatus } from './DesktopStatus.tsx';
 import { Onboarding, ProjectForm, SessionForm } from './Setup.tsx';
 import { HistoryPicker } from './HistoryPicker.tsx';
 import { Hosts } from './Hosts.tsx';
-import { CloseQuestion } from './AsyncQuestions.tsx';
+import { CloseQuestion, questionTime } from './AsyncQuestions.tsx';
 import { ProjectSessions } from './ProjectSessions.tsx';
 import { OrderToggle, SidebarRows } from './SidebarRows.tsx';
 import { Chat } from './Chat.tsx';
@@ -257,6 +257,9 @@ function App() {
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
       {index?.inbox?.map(item=>{const s=sessions.find(s=>s.id===item.sessionId),p=projects.find(p=>p.id===(s?.projectId??item.projectId));return p&&<div className="inbox-row" key={(s?.id??p.id)+item.anchor}>
         <button className="history-item" onClick={()=>openRequest.current({projectId:p.id,sessionId:item.sessionId,anchor:item.anchor})}>
+          {item.askedAt != null && <small className="question-meta">
+            {item.hasFollowUp && <strong>可能已解决</strong>}<time>{questionTime(item.askedAt)}</time>
+          </small>}
           <strong>{item.title}</strong><small>{hostLabel(p.target)} · {p.name}{s && ' · '+agents[s.agent]+' · '+s.title}{s?.offline?' · 离线':''}</small></button>
         {s && item.questionKey && <CloseQuestion sessionId={s.id} questionKey={item.questionKey}/>}
       </div>;})}

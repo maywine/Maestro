@@ -136,6 +136,8 @@ test('跨页定位保留提问、答复、旧引用、历史输入和变更报�
   assert.deepEqual(answered.answers, [[question, [[answer.questionItemId, '可以']]]]);
   assert.equal(answered.messages.length, 0);
   assert.equal(store.inbox()[0].title, '乙');
+  assert.equal(store.inbox()[0].hasFollowUp, false);
+  assert.deepEqual(answered.earlierQuestions, []);
   store.dismissQuestion(id, key);
   const closed = read('refresh');
   assert.equal(closed.question, undefined);
@@ -149,6 +151,43 @@ test('跨页定位保留提问、答复、旧引用、历史输入和变更报�
   assert.equal(store.promptBefore(id, prompt), undefined);
   const foreign = store.entry(other, { kind: 'assistant', body: '其他会话' });
   assert.deepEqual(read({ around: foreign }).visible, ids.slice(1 - pageSize).concat(reply));
+});
+
+test('同一会话的后续普通消息标记旧提问，跨页刷新时仍可关闭或回答', t => {
+  const { store, id, other, fill, read } = fixture(t);
+  const key = 'remote/t/ai:call_old';
+  const askedAt = Date.UTC(2026, 11, 24, 3, 57);
+  const question = store.entry(id, { key, kind: 'assistant', time: askedAt });
+  store.saveQuestions(question, [{ title: '批准方案？' }], 't');
+  const anchor = 'question-' + question;
+  store.entry(other, { kind: 'user', body: '继续' });
+  store.entry(id, { kind: 'assistant', body: '正在检查' });
+  fill(pageSize);
+  read({ around: question });
+  assert.deepEqual(store.inbox(), [{sessionId: id, anchor, title: '批准方案？', questionKey: key, askedAt, hasFollowUp: false}]);
+  store.entry(id, { kind: 'user', body: '改为自动执行', time: askedAt });
+  const refreshed = read('refresh');
+  assert.equal(refreshed.messages.length, 0);
+  assert.deepEqual(refreshed.earlierQuestions, [anchor]);
+  assert.equal(refreshed.question, anchor);
+  assert.equal(store.inbox()[0].hasFollowUp, true);
+  const current = store.entry(id, { key: 'remote/new/ai:call_new', kind: 'assistant' });
+  store.saveQuestions(current, [{ title: '需要报告吗？' }], 'new');
+  const latest = read('latest');
+  assert.equal(latest.question, 'question-' + current);
+  assert.deepEqual(latest.earlierQuestions, [anchor]);
+  assert.deepEqual(store.inbox().map(item => item.hasFollowUp), [true, false]);
+  store.dismissQuestion(id, key);
+  assert.deepEqual(read('refresh').earlierQuestions, []);
+  assert.equal(read({ around: question }).messages.find(m => m.id === question)?.questionsClosed, true);
+  store.entry(id, { kind: 'user', body: '先检查一下' });
+  assert.deepEqual(read('refresh').earlierQuestions, ['question-' + current]);
+  const answer = { questionItemId: questionItemKey('call_new', 0), question: '需要报告吗？', answer: '需要' };
+  store.entry(id, { kind: 'user', body: start + JSON.stringify([answer]) + end });
+  assert.deepEqual(store.inbox(), []);
+  const answered = read('latest');
+  assert.deepEqual(answered.earlierQuestions, []);
+  assert.deepEqual(answered.answers, [[current, [[answer.questionItemId, '需要']]]]);
 });
 
 function resetEvent(seq: number) {
@@ -171,6 +210,7 @@ test('首屏以外的旧提问仍可补读选项并跳转，重置上下文后�
   store.apply(id, { session: { seq: 1, contextStart: 1, state: 'idle', requests: [] }, events: [resetEvent(1)] });
   const cleared = store.historyPage(id, 'latest');
   assert.equal(cleared.question, undefined);
+  assert.deepEqual(cleared.earlierQuestions, []);
   assert.equal(cleared.missingChoices, false);
   assert.equal(read('refresh').messages.find(m => m.id === question)?.questionsClosed, true);
   assert.equal(store.quoteSources(id, [question])[0].body, '旧提问');
