@@ -433,7 +433,7 @@ for await (const line of jsonLines(process.stdin)) {
       process.exit(1);
     }
     if (objective.length > 4000) { error('objective exceeds 4000 characters'); continue; }
-    history.goal = { objective, status: p.status ?? history.goal?.status ?? 'active', tokensUsed: 10, tokenBudget: null };
+    history.goal = { tokensUsed: 10, tokenBudget: null, ...history.goal, objective, status: p.status ?? history.goal?.status ?? 'active' };
     if (p.status === 'active' && objective === '创建回执中断' && !existsSync(join(cwd,'.lost-create-ack'))) {
       persist();
       writeFileSync(join(cwd,'.lost-create-ack'),nativeId);

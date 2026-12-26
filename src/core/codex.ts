@@ -76,7 +76,7 @@ async function codexInput(ctx: AgentContext, rpc: Rpc): Promise<{note?: string; 
   if (ctx.literalPrompt) return { text };
   const command = sessionCommand(text);
   if (command?.name === 'help')
-    return { note: '/model  选择模型\n/goal [目标|pause|resume|clear]  查看或管理目标\n/fast [on|off|status]  切换或查看快速模式\n/compact  压缩当前上下文\n/clear  重置上下文，保留聊天记录\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
+    return { note: '/model  选择模型\n/goal [目标|status|pause|resume|clear]  查看或管理目标\n/goal edit [新目标]  修改目标，省略文字可编辑原文\n/fast [on|off|status]  切换或查看快速模式\n/compact  压缩当前上下文\n/clear  重置上下文，保留聊天记录\n/skills  选择当前项目的技能\n$技能名 任务  调用指定技能' };
   if (command?.name === 'compact') {
     if (command.args) throw new Error('/compact 请单独发送。');
     return ctx.session.nativeId ? { compact: true } : { note: '当前会话还没有可压缩的上下文。' };

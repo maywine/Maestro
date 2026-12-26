@@ -2249,6 +2249,91 @@ for (const timing of ['查询前','恢复线程时']) test('断线后暂停并�
   assert.deepEqual(turnReports(messages).map(([,g])=>g.files.map(f=>f.path)),[['external.txt'],['second.txt'],['first.txt']]);
 });
 
+async function blockedCodexGoal(t: TestContext) {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const send = (text: string) => h.w.send({ id, text });
+  await send('准备');
+  const nativeId = await h.matches(id, s => s.state === 'idle' && s.nativeId);
+  const file = join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const original = read();
+  original.goal = { objective: '检查服务\n记录结果', status: 'blocked', createdAt: 100, tokensUsed: 272588, tokenBudget: 300000 };
+  writeFileSync(file, JSON.stringify(original));
+  return { h, id, send, read, file, original };
+}
+
+test('Codex 受阻目标可取消编辑，保存多行修改后先暂停，恢复时才执行', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  await send('/goal status');
+  const status = h.w.store.history(id).messages.at(-1)!.body;
+  assert.match(status, /目标受阻/);
+  assert.match(status, /\/goal resume/);
+  assert.match(status, /\/goal edit/);
+  await send('/goal edit');
+  const editor = await h.matches(id, s => s.requests.find(q => q.freeText));
+  assert.equal(editor.details, original.goal.objective);
+  assert.ok(editor.goalEdit);
+  await h.w.answer({ id, key: editor.key, answer: '' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('已取消修改'));
+  assert.deepEqual(read(), original);
+
+  const objective = '检查服务\n记录日志并重新验证';
+  await send('/goal edit');
+  const retry = await h.matches(id, s => s.requests.find(q => q.freeText));
+  await h.w.answer({ id, key: retry.key, answer: objective });
+  const note = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body);
+  assert.ok(note.includes('目标已暂停 · ' + objective));
+  assert.match(note, /\/goal resume/);
+  assert.deepEqual(read().goal, { ...original.goal, status: 'paused', objective });
+  assert.deepEqual(read().turns, original.turns);
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成 · ' + objective));
+  assert.equal(read().turns.length, original.turns.length + 2);
+});
+
+test('Codex 受阻时提交新任务，确认后才替换目标，保留用量和队列', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  const objective = '按计划执行测试\n记录每一步的结果';
+  for (const answer of ['cancel', 'apply']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => s.state === 'waiting' && s.requests.length > 0 && s);
+    const request = waiting.requests[0];
+    assert.ok(request.details?.includes(original.goal.objective) && request.details.includes(objective));
+    assert.deepEqual(read(), original);
+    if (answer === 'apply') await h.w.enqueue({ id, text: '等待目标完成', expectedTurn: waiting.turn });
+    await h.w.answer({ id, key: request.key, answer });
+    const state = await h.matches(id, s => s.state === 'idle' && s);
+    if (answer === 'cancel') {
+      assert.deepEqual(read(), original);
+      assert.match(h.w.store.history(id).messages.at(-1)!.body, /已取消替换/);
+    } else {
+      assert.ok(state.queuePaused && state.queue?.length === 1);
+      assert.deepEqual(read().goal, { ...original.goal, status: 'paused', objective });
+      assert.deepEqual(read().turns, original.turns);
+    }
+  }
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && !s.queue?.length && ms.at(-1)?.body === '续聊完成');
+  assert.equal(read().goal.status, 'complete');
+  assert.equal(read().goal.objective, objective);
+});
+
+test('Codex 受阻目标在替换确认期间发生变化时再次核对', async t => {
+  const { h, id, send, read, file, original } = await blockedCodexGoal(t);
+  writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
+  await send('/goal 验证新任务');
+  const question = await h.matches(id, s => s.requests[0]);
+  const updated = { ...original, goal: { ...original.goal, createdAt: 101, objective: '其他客户端的任务' } };
+  writeFileSync(file, JSON.stringify(updated));
+  await h.w.answer({ id, key: question.key, answer: 'apply' });
+  const confirm = await h.matches(id, s => s.requests.find(q => q.key !== question.key));
+  assert.ok(confirm.details?.includes(updated.goal.objective) && confirm.details.includes('验证新任务'));
+  await h.w.answer({ id, key: confirm.key, answer: 'cancel' });
+  await h.matches(id, s => s.state === 'idle');
+  assert.deepEqual(read(), updated);
+});
+
 test('修改已完成的目标后先暂停，显式恢复才执行新任务', async t => {
   const h = await setup(t);
   const id = h.w.createSession({projectId:h.id,agent:'codex'});

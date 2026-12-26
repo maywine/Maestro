@@ -30,6 +30,7 @@ type question struct {
 		Description string `json:"description,omitempty"`
 	} `json:"options"`
 	FreeText bool `json:"freeText"`
+	GoalEdit bool `json:"goalEdit,omitempty"`
 }
 type agentStatus struct {
 	Model   string `json:"model,omitempty"`

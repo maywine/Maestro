@@ -632,6 +632,10 @@ func (sv *server) process(j job, t *task, p packet) error {
 				if len(s.Requests) == 0 {
 					s.WaitingSince = time.Now().UnixMilli()
 				}
+				if p.Question.GoalEdit && s.GoalAction == "start" {
+					s.GoalAction = "edit"
+					s.QueuePaused = true
+				}
 				s.Requests = append(s.Requests, p.Question)
 				s.State = "waiting"
 			}

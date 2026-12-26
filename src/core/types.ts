@@ -62,6 +62,7 @@ export interface AgentRequest {
   options: Option[];
   picker?: boolean;
   freeText?: boolean;
+  goalEdit?: boolean;
   details?: string;
 }
 export interface AgentStatus {

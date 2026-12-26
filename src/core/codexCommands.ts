@@ -6,11 +6,19 @@ function goalSummary(goal: ThreadGoal | null) {
   if (!goal) return '此会话没有目标。';
   const labels = { active: '执行中', paused: '已暂停', blocked: '受阻', complete: '已完成', usageLimited: '已达用量限制', budgetLimited: '已达目标预算' };
   const budget = goal.tokenBudget == null ? '' : ' / ' + goal.tokenBudget;
-  const summary = '目标' + (labels[goal.status] || goal.status) + ' · ' + goal.objective + '\n已用 ' + goal.tokensUsed + budget + ' tokens';
-  return goal.status === 'budgetLimited' ? summary + '\n请先在 Codex 中提高此会话的原生目标预算，再发送 /goal resume。' : summary;
+  return '目标' + (labels[goal.status] || goal.status) + ' · ' + goal.objective + '\n已用 ' + goal.tokensUsed + budget + ' tokens';
 }
 
-export function goalResult(goal: ThreadGoal | null, note = goalSummary(goal)): GoalResult {
+function goalNote(goal: ThreadGoal | null) {
+  const summary = goalSummary(goal);
+  if (!goal) return summary;
+  if (goal.status === 'budgetLimited') return summary + '\n请先在 Codex 中提高此会话的原生目标预算，再发送 /goal resume。';
+  if (goal.status === 'blocked') return summary + '\n解决阻塞问题后，发送 /goal resume 继续。要修改目标，请发送 /goal edit。';
+  if (goal.status === 'paused') return summary + '\n发送 /goal resume 继续执行。';
+  return summary;
+}
+
+export function goalResult(goal: ThreadGoal | null, note = goalNote(goal)): GoalResult {
   return { note, goalStatus: goal?.status ?? 'cleared' };
 }
 
@@ -47,7 +55,8 @@ export async function checkpointGoalThread(ctx: AgentContext, rpc: Rpc, threadId
 
 async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed: ThreadGoal, objective: string) {
   if (!objective) {
-    const answer = await ctx.ask(null, { title: '修改会话目标', details: displayed.objective, options: [], freeText: true });
+    const answer = await ctx.ask(null, { title: '修改会话目标', details: displayed.objective, goalEdit: true,
+      options: [{ id: '', label: '取消修改' }], freeText: true });
     if (!answer?.trim()) return goalResult(displayed, '已取消修改目标。');
     objective = answer.trim();
   }
@@ -72,14 +81,15 @@ async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed
       displayed = current;
       continue;
     }
-    const reopen = current.status === 'complete' && current.objective !== objective;
+    if (current.objective === objective) return goalResult(current);
+    const reopen = current.status === 'complete' || current.status === 'blocked';
     if (reopen && !checkpointSaved) {
       await checkpointGoalThread(ctx, rpc, threadId);
       checkpointSaved = true;
       continue;
     }
     const { goal } = await rpc.request('thread/goal/set', { threadId, origin: 'user', objective, ...(reopen && { status: 'paused' }) });
-    if (current.objective !== objective && goal.status === 'complete')
+    if (goal.status === 'complete')
       return goalResult(goal, '原生目标仍为已完成。请使用 /goal clear 清除旧目标，再用 /goal 和新任务文字创建目标。');
     return goalResult(goal);
   }
@@ -167,7 +177,19 @@ export class CodexGoalRun {
       if (!existing || existing.status === 'complete' || (ctx.session.goalNeedsResume && existing.status !== 'active')) return goalResult(existing);
       return { action: existing.status === 'active' ? 'attach' : 'resume' };
     }
-    if (existing) throw new Error('此会话已有目标。使用 /goal edit 修改，或先执行 /goal clear。');
+    if (id && existing?.status === 'blocked' && !ctx.session.goalNeedsResume) {
+      if (args === existing.objective) return goalResult(existing);
+      const choice = await ctx.ask(null, { title: '当前目标受阻，是否替换并暂停？', goalEdit: true,
+        details: goalSummary(existing) + '\n\n新目标 · ' + args,
+        options: [{ id: 'cancel', label: '保留当前目标' }, { id: 'apply', label: '替换目标' }] });
+      if (choice == null) return goalResult(existing, '已取消替换。');
+      if (choice !== 'apply') {
+        const { goal } = await readRunningGoal(rpc, id);
+        return goalResult(goal, '已取消替换。\n' + goalNote(goal));
+      }
+      return editGoal(ctx, rpc, id, existing, args);
+    }
+    if (existing) throw new Error('此会话已有目标。发送 /goal edit 修改原文，或发送 /goal clear 清除目标。');
     return { action: 'create', objective: args };
   }
 

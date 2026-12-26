@@ -160,7 +160,8 @@ const Message = memo(function Message({ m, agent, attach, links, children, outco
 function AgentQuestion({ q, id, turn, unavailable, report, onAnswered }: {
   turn: string; q: AgentRequest; id: string; unavailable: boolean; report: (text: string) => void; onAnswered: () => void;
 }) {
-  const [text, setText] = useState('');
+  const editingGoal = q.goalEdit && q.freeText;
+  const [text, setText] = useState(editingGoal ? q.details ?? '' : '');
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   async function answer(value: string) {
@@ -173,9 +174,17 @@ function AgentQuestion({ q, id, turn, unavailable, report, onAnswered }: {
     } catch (err) { report(explain(err)); }
     finally { setBusy(false); }
   }
+  if (editingGoal) return <section tabIndex={-1} id={'request-'+q.key} className="agent-question" aria-label={q.title}>
+    <strong><PencilLine size={16} aria-hidden="true"/><label htmlFor={'objective-'+q.key}>{q.title}</label></strong>
+    <form className="goal-edit" onSubmit={e => { e.preventDefault(); answer(text); }}>
+      <textarea id={'objective-'+q.key} rows={4} value={text} onChange={e => setText(e.target.value)} readOnly={busy}/>
+      <button className="btn small" type="button" disabled={busy || unavailable} onClick={() => answer('')}>取消修改</button>
+      <button className="btn small primary" disabled={busy || unavailable || !text.trim() || text.trim() === q.details}>保存目标</button>
+    </form>
+  </section>;
   return <section tabIndex={-1} id={'request-'+q.key} className="agent-question" aria-label="Agent 请求">
     <strong><ShieldQuestion size={16}/>{q.title}</strong>
-    {q.details && <pre>{q.details}</pre>}
+    {q.details && <pre className={q.goalEdit ? 'goal-preview' : undefined}>{q.details}</pre>}
     {q.picker ? <form onSubmit={e => { e.preventDefault(); if (selected) answer(selected); }}>
       <select aria-label={q.title} value={selected} disabled={busy || unavailable} onChange={e => setSelected(e.target.value)}>
         <option value="" disabled>请选择…</option>{q.options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
@@ -333,6 +342,11 @@ export function Chat({ session, project, rename, compact, openSession, focus, cl
     if (!focus) input.current?.focus();
     return () => { mounted.current = false; };
   }, []);
+  const goalEditor = session.requests.find(q => q.goalEdit && q.freeText);
+  useEffect(() => {
+    if (goalEditor && !sending && input.current === document.activeElement && !input.current?.value)
+      document.getElementById('objective-' + goalEditor.key)?.focus();
+  }, [goalEditor?.key, sending]);
   const appendToDraft = useCallback((body: string, clearReview = false) => {
     setHistoryPosition(null);
     change(old => {

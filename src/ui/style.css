@@ -278,8 +278,11 @@ form input.mono,form select.mono { font-size:13px; }
 .agent-question { padding:12px; margin:0 0 8px; background:var(--warn-bg); border:1px solid #695638; border-radius:9px; font-size:13px; }
 .agent-question>strong,.options,.agent-question form { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .agent-question pre { margin:6px 0; max-height:120px; overflow:auto; }
+.agent-question .goal-preview { max-height:min(30dvh,240px); font:inherit; }
 .options { margin-top:8px; } .agent-question form { margin-top:6px; } .agent-question form input { flex:1; margin:0; }
 .agent-question select { flex:1; min-width:0; margin:0; }
+.goal-edit { justify-content:flex-end; }
+.goal-edit textarea { width:100%; min-height:4em; max-height:30dvh; resize:vertical; background:var(--card); color:var(--ink); border:1px solid var(--field-border); border-radius:6px; padding:8px 10px; font-size:14px; }
 .choice-description { margin-top:6px; color:var(--muted); overflow-wrap:anywhere; }
 .async-questions fieldset { margin:0 0 12px; padding:0; border:0; }
 .async-questions legend { margin-bottom:8px; font-size:14px; }
