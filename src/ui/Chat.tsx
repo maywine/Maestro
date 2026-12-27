@@ -34,10 +34,9 @@ import { AgyQuota } from './AgyQuota.tsx';
 import remarkGfm from 'remark-gfm';
 import { replyFilePaths } from './replyFilePaths.ts';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X, Zap } from 'lucide-react';
-import { AgentIcon, agents, api, Dialog, ErrorLine, explain, sessionStatus, states } from './shared.tsx';
+import { AgentIcon, agents, api, Dialog, ErrorLine, explain, messageTime, sessionStatus, states } from './shared.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
-const time = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(stamp);
 const markdownParts: Components = {
   a: ({ children, href }) => /^https?:\/\//i.test(href || '') ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
   img: ({ alt }) => <span>{alt || '图片'}</span>,
@@ -109,7 +108,7 @@ function QuoteLinks({ text, sources, jump, open }: {
       onMouseDown={event => event.preventDefault()} onClick={() => source.sessionId ? open(source.sessionId, 'message-' + messageReference(source)) :
         jump('message-' + reference, source.id)}>
       {source.title && <span className="quote-title">{source.title} · </span>}
-      {label} · {time(source.time)}
+      {label} · {messageTime(source.time)}
     </button>;
   })}</div>;
 }
@@ -174,7 +173,7 @@ const Message = memo(function Message({ m, agent, attach, links, children, outco
   const hasReply = !user && !!m.body && m.body !== questionText;
   return <article data-message-id={m.id} id={anchor} tabIndex={-1} className={'message ' + (user ? 'user-message' : 'ai-message')}>
     <div className="message-by">{!user && <span className={'agent-mark mini ' + agent}><AgentIcon size={14} agent={agent}/></span>}
-      <b>{user ? '你' : agents[agent]}</b><time>{time(m.time)}</time>{!user && <CopyText text={m.body} label="复制回复" iconOnly/>}
+      <b>{user ? '你' : agents[agent]}</b><time>{messageTime(m.time)}</time>{!user && <CopyText text={m.body} label="复制回复" iconOnly/>}
       {hasReply && quote}</div>
     <div className={user ? 'bubble' : 'answer'}>
       {m.images?.length > 0 && <div className="image-row">{m.images.map(i => <SavedImage key={i.id} image={i}/>)}</div>}

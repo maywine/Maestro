@@ -222,6 +222,7 @@ form input.mono,form select.mono { font-size:13px; }
 .timeline-excerpt { display:block; width:100%; text-align:left; padding:8px 10px; font-size:13px; line-height:1.55; }
 .timeline-excerpt>strong { display:block; margin-right:26px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 .timeline-excerpt span { display:-webkit-box; margin-top:4px; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; color:var(--muted); }
+.timeline-excerpt time { display:block; margin-top:6px; color:var(--muted); }
 .timeline-bookmark { position:absolute; top:3px; right:3px; width:30px; height:30px; display:grid; place-items:center; border-radius:8px; color:var(--muted); }
 .timeline-bookmark:hover { background:var(--line); color:var(--ink); }
 .timeline-bookmark[aria-pressed="true"] { color:var(--accent); }
@@ -239,7 +240,7 @@ form input.mono,form select.mono { font-size:13px; }
 .empty-chat p { margin-top:6px; font-size:13px; color:var(--muted); }
 .message { min-width:0; max-width:100%; }
 .message-by { display:flex; align-items:center; gap:7px; min-height:26px; color:var(--muted); font-size:12px; margin-bottom:5px; }
-.message-by b { color:var(--ink); } .message-by time { font:11px var(--mono); }
+.message-by b { color:var(--ink); } .message-by time,.timeline-excerpt time { font:11px var(--mono); white-space:nowrap; }
 .agent-mark.mini { width:23px; height:23px; border-radius:6px; }
 .copy { margin-left:4px; height:25px; width:25px; opacity:0; } .copy svg { width:13px; height:13px; }
 .message:hover .copy,.copy:focus-visible { opacity:1; }

@@ -3,7 +3,7 @@ import { Bookmark } from 'lucide-react';
 import Markdown from 'react-markdown';
 import type { TimelineEntry } from '../core/messagePage.ts';
 import { messageReference } from './messageQuote.ts';
-import { api, explain } from './shared.tsx';
+import { api, explain, messageTime } from './shared.tsx';
 
 function readingPosition(feed: HTMLElement, entries: TimelineEntry[]) {
   if (feed.scrollHeight <= feed.clientHeight) {
@@ -135,6 +135,7 @@ export function ChatTimeline({ sessionId, entries, feed, following, jump, report
         <span id={description}><Markdown allowedElements={['strong', 'em', 'code']} unwrapDisallowed skipHtml>
           {selected.reply || '暂无回复'}
         </Markdown></span>
+        <time>{messageTime(selected.time)}</time>
       </button>
       <button type="button" className="timeline-bookmark" aria-label="书签" aria-pressed={selected.bookmarked}
         title={selected.bookmarked ? '移除书签' : '添加书签'} onClick={() => toggle(selected)}>

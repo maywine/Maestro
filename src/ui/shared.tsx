@@ -4,6 +4,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { CodeXml, Orbit, X, CircleAlert } from 'lucide-react';
 
 export const api = window.maestro;
+const messageDate = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+export const messageTime = (stamp: number) => stamp > 0 ? messageDate.format(stamp) : '时间未知';
 export const agents = { codex: 'Codex', agy: 'Antigravity' };
 export const agentIds = Object.keys(agents) as Agent[];
 export const states = { idle: '就绪', connecting: '连接中', running: '生成中', waiting: '等待确认', stopping: '正在停止', recovering: '正在核对', unknown: '执行情况待检查' };

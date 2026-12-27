@@ -1,5 +1,9 @@
 # Maestro 更新日志
 
+## v0.5.31 · 2026-12-27 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.31)
+
+- 聊天消息、引用链接和时间轴预览现在都按本地时间显示月日和时分，例如「12月27日 15:40」。回看跨天或跨月的对话时，可以直接确认消息的发送日期。
+
 ## v0.5.30 · 2026-12-27 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.30)
 
 - 聊天记录左侧新增会话时间轴。将鼠标移到刻度上可预览自己发送的消息和对应回复。点击刻度或预览卡片可跳到原文，无需逐页翻找。
