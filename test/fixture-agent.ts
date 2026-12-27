@@ -1,6 +1,7 @@
 import type { CodexTurn, ThreadGoal } from '../src/core/protocol.ts';
 import { jsonLines } from '../src/core/jsonLines.ts';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -61,6 +62,18 @@ function applyCodexSettings(settings: { model?: string; effort?: string }) {
     event('thread/settings/updated', { threadId: nativeId, threadSettings: { model, effort, cwd, serviceTier } });
   }
 }
+function checkDemo(id:string) {
+  const command = 'value=$(cat demo.txt) && printf "demo.txt = %s\\n" "$value" && test "$value" != original';
+  const {stdout,status} = spawnSync('sh',['-c',command],{encoding:'utf8'});
+  if (agent === 'agy') {
+    update({sessionUpdate:'tool_call',toolCallId:id,kind:'execute',title:command,status:'in_progress'});
+    update({sessionUpdate:'tool_call_update',toolCallId:id,status:status===0?'completed':'failed',
+      content:[{type:'content',content:{type:'text',text:stdout}}]});
+  } else {
+    codex('item/completed',{item:{type:'commandExecution',id,command,status:status===0?'completed':'failed',exitCode:status,aggregatedOutput:stdout}});
+  }
+  return stdout.trim();
+}
 function finish(stopped = false) {
   clearTimeout(timer);
   let body = (resumed ? '续聊' : '首轮') + '完成';
@@ -73,6 +86,8 @@ function finish(stopped = false) {
     body = JSON.stringify([{sources, cause:'分页排序不稳定', prevention:'使用唯一排序键并检查跨页重复', keywords:'分页,排序'}]);
   }
   if (text.startsWith('调查并修复缺陷')) {
+    const autonomous = text.includes('AI 自主验收。');
+    const before = autonomous && !text.includes('已核对的初次复现输出') ? checkDemo('before') : '';
     const content = text.includes('远端返修样例') ? 'ci-fixed' : text.includes('审阅要求返修') ? 'reviewed' : text.includes('验收命令退出码') || text.includes('用户决策') ? 'fixed' : 'first';
     if (text.includes('集成样例首行') || text.includes('集成样例末行')) {
       const first=text.includes('集成样例首行');
@@ -82,11 +97,20 @@ function finish(stopped = false) {
     } else writeFileSync(join(cwd, 'demo.txt'), content);
     if (text.includes('添加测试样例')) writeFileSync(join(cwd,'regression.test.ts'),'assert.ok(result)');
     body = text.includes('根因提取示例') ? '根因：缺少次键\n预防：增加稳定排序测试\n关键词：分页,排序\nMAESTRO_READY' : '已复现并修改 demo.txt\nMAESTRO_READY';
+    if (autonomous && !text.includes('省略方案')) {
+      const after = checkDemo('after');
+      body = '验收方案：测试 demo.txt 的内容是否已经更新\n' + (before ? '修复前输出：'+before+'\n' : '') +
+        '修复后输出：'+(text.includes('错误证据') ? 'demo.txt = other' : after)+'\nMAESTRO_READY';
+    }
   }
   if (text.startsWith('独立审阅缺陷修复')) {
     if (text.includes('审阅改动文件')) writeFileSync(join(cwd, 'demo.txt'), 'tampered');
     body = text.includes('要求复审') && readFileSync(join(cwd, 'demo.txt'), 'utf8') !== 'reviewed'
       ? '请修复遗漏的分支\nMAESTRO_REWORK' : '已核对复现和修复\nMAESTRO_PASS';
+    if (text.includes('AI 自主验收。') && body.endsWith('MAESTRO_PASS')) {
+      const result = text.includes('省略复验') ? 'demo.txt = first' : checkDemo('review');
+      body = '复核方法：独立检查 demo.txt 的内容\n复核输出：'+result+'\nMAESTRO_PASS';
+    }
     if (text.includes('缺少结论')) body = '暂未发现问题';
   }
   if (text.startsWith('读取测试附件\n附件（开发机路径）\n')) {

@@ -475,6 +475,11 @@ export class Workspace extends EventEmitter {
     if (!action || action.command !== command) throw new Error('验收命令已变更，请重新选择。');
   }
 
+  private checkFixAcceptance(projectId: string, actionId: string, input: Pick<FixInput,'aiAcceptance'|'command'>) {
+    if (!input.aiAcceptance) return this.checkAcceptanceCommand(projectId, actionId, input.command);
+    if (actionId || input.command !== '') throw new Error('AI 自主验收不能同时指定项目命令。');
+  }
+
   async shipList(projectId:string) {
     const project=this.store.project(projectId),{rpc}=await this.remote(project);
     return rpc.request('shipList',{project});
@@ -586,9 +591,10 @@ export class Workspace extends EventEmitter {
   }
 
   async fixBatchStart(projectId: string, id: string, fixBatch: FixBatchPlan, actionId: string) {
+    this.checkFixAcceptance(projectId,actionId,fixBatch);
+    if (fixBatch.aiAcceptance && (fixBatch.autoCheck || fixBatch.autoDeliver)) throw new Error('集成验收需要固定的项目命令。');
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
-    this.checkAcceptanceCommand(projectId,actionId,fixBatch.command);
-    const method = fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
+    const method = fixBatch.aiAcceptance ? 'fixBatchStartAI' : fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
     return rpc.request(method,{project,id,fixBatch,confirmed:true},100000);
   }
 
@@ -655,11 +661,12 @@ export class Workspace extends EventEmitter {
 
   async fixStart(projectId: string, id: string, fix: FixInput, actionId: string, lessons: LessonRef[] = [], extraId = '') {
     const project = this.store.project(projectId);
-    this.checkAcceptanceCommand(projectId,actionId,fix.command);
+    this.checkFixAcceptance(projectId,actionId,fix);
+    if (fix.aiAcceptance && (fix.extra || extraId || fix.retryInfra || fix.regression)) throw new Error('请核对 AI 自主验收设置。');
     const {rpc} = await this.remote(project);
     if (fix.extra) this.checkAcceptanceCommand(projectId,extraId,fix.extra);
     const guidance = selectedGuidance(this.store,projectId,lessons);
-    const method = fix.extra || fix.retryInfra || fix.regression ? 'fixStartAdvanced' : guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
+    const method = fix.aiAcceptance ? 'fixStartAI' : fix.extra || fix.retryInfra || fix.regression ? 'fixStartAdvanced' : guidance ? 'fixStartWithGuidance' : fix.gitlab ? 'fixStartFromMR' : 'fixStart';
     return rpc.request(method, {project, id, fix:{...fix,guidance}, confirmed:true});
   }
   async fixList(projectId: string) {

@@ -216,7 +216,10 @@ export async function runCodex(ctx: AgentContext) {
       const failed = item.status === 'failed' || item.status === 'declined';
       const status = done ? (failed ? '未完成' : '已结束') : '运行中';
       const output = item.type === 'commandExecution' && !item.aggregatedOutput ? commands.get(key) : '';
-      ctx.entry({ key, kind: 'tool', fileChanges: item.type === 'fileChange' && done && !failed ? item.changes : undefined, label: desc[0] + ' · ' + status, body: [desc[1], output].filter(Boolean).join('\n') });
+      const result = item.aggregatedOutput || output;
+      const execution = done && item.type === 'commandExecution' && result && (item.status === 'completed' || item.status === 'failed')
+        ? {outputBytes: Buffer.byteLength(result), failed: failed || (item.exitCode != null && item.exitCode !== 0)} : undefined;
+      ctx.entry({ key, kind: 'tool', execution, fileChanges: item.type === 'fileChange' && done && !failed ? item.changes : undefined, label: desc[0] + ' · ' + status, body: [desc[1], output].filter(Boolean).join('\n') });
       if (done) { commands.delete(key); detailsByItem.delete(item.id); }
       else detailsByItem.set(item.id, desc[1]);
     }

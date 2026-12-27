@@ -488,6 +488,9 @@ form input.mono,form select.mono { font-size:13px; }
 .fixes .fix-form textarea[name="scope"] { min-height:3.5em; }
 .fix-pair,.fix-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; }
 .fix-pair label { margin:0; }
+.fix-acceptance { margin:12px 0; min-width:0; }
+.fix-acceptance .fix-note { margin-top:6px; }
+.fix-pair .fix-acceptance { margin:0; }
 .fixes pre { font:13px/1.6 var(--mono); padding:12px; border-radius:8px; background:var(--nav); max-height:15rem; overflow:auto; }
 .fix-metrics { grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin:18px 0 8px; }
 .fix-metrics div { background:var(--soft); color:var(--muted); font-size:13px; padding:12px; }

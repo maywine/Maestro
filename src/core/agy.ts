@@ -84,8 +84,14 @@ export async function runAgy(ctx: AgentContext): Promise<string | GoalResult | u
       const tool = { ...tools.get(u.toolCallId), ...u };
       tools.set(u.toolCallId, tool);
       const states: Record<string,string> = { completed: '已结束', failed: '失败', pending: '等待中', in_progress: '运行中' };
-      ctx.entry({ key: 'tool:' + u.toolCallId, kind: 'tool',
-        label: (tool.title || '工具调用') + ' · ' + (states[tool.status ?? ''] || '运行中'), fileChanges: tool.status === 'failed' ? undefined : agyChanges(tool), body: toolBody(tool) });
+      const body = toolBody(tool);
+      const input = tool.rawInput;
+      const command = tool.kind === 'execute' || (input && typeof input === 'object' && ('command' in input || 'CommandLine' in input));
+      const execution = command && (tool.status === 'completed' || tool.status === 'failed') &&
+        tool.content?.some(block => block.type === 'content' && block.content?.type === 'text' && block.content.text)
+        ? {outputBytes: Buffer.byteLength(body), failed: tool.status === 'failed'} : undefined;
+      ctx.entry({ key: 'tool:' + u.toolCallId, kind: 'tool', execution,
+        label: (tool.title || '工具调用') + ' · ' + (states[tool.status ?? ''] || '运行中'), fileChanges: tool.status === 'failed' ? undefined : agyChanges(tool), body });
     } else if (u.sessionUpdate === 'plan') {
       textKey = null;
       ctx.entry(planEntry('plan', u.entries || []));

@@ -42,19 +42,20 @@ func (v gitLabVersion) valid() bool {
 }
 
 type fixSpec struct {
-	TestPath   string        `json:"testPath,omitempty"`
-	Extra      string        `json:"extra,omitempty"`
-	RetryInfra bool          `json:"retryInfra,omitempty"`
-	Regression bool          `json:"regression,omitempty"`
-	Guidance   string        `json:"guidance,omitempty"`
-	Replay     replayTrial   `json:"replay,omitzero"`
-	GitLab     gitLabVersion `json:"gitlab,omitzero"`
-	Issue      string        `json:"issue"`
-	Acceptance string        `json:"acceptance"`
-	Scope      string        `json:"scope"`
-	Agent      string        `json:"agent"`
-	Command    string        `json:"command"`
-	Limit      int           `json:"limit"`
+	AIAcceptance bool          `json:"aiAcceptance,omitempty"`
+	TestPath     string        `json:"testPath,omitempty"`
+	Extra        string        `json:"extra,omitempty"`
+	RetryInfra   bool          `json:"retryInfra,omitempty"`
+	Regression   bool          `json:"regression,omitempty"`
+	Guidance     string        `json:"guidance,omitempty"`
+	Replay       replayTrial   `json:"replay,omitzero"`
+	GitLab       gitLabVersion `json:"gitlab,omitzero"`
+	Issue        string        `json:"issue"`
+	Acceptance   string        `json:"acceptance"`
+	Scope        string        `json:"scope"`
+	Agent        string        `json:"agent"`
+	Command      string        `json:"command"`
+	Limit        int           `json:"limit"`
 }
 
 type fixStep struct {
@@ -68,6 +69,7 @@ type fixStep struct {
 
 type fixRun struct {
 	fixChanges
+	Reproduction       string   `json:"reproduction,omitempty"`
 	InheritedDecisions []string `json:"inheritedDecisions,omitempty"`
 	Batch              string   `json:"batch,omitempty"`
 	BaseBranch         string   `json:"baseBranch,omitempty"`
@@ -110,9 +112,15 @@ func validFixScope(scope string) bool {
 }
 
 func (spec *fixSpec) valid() bool {
-	return spec != nil && (spec.TestPath == "" && !spec.Regression || spec.Regression && spec.TestPath != "." && !strings.Contains(spec.TestPath, "\n") && validFixScope(spec.TestPath)) && (spec.Extra == "" || validFixText(spec.Extra, 16000)) && validFixText(spec.Issue, 500) && validFixText(spec.Acceptance, maxFixAcceptance) &&
-		validFixScope(spec.Scope) && validFixText(spec.Command, 16000) &&
-		(spec.Agent == "codex" || spec.Agent == "agy") && spec.Limit >= 0 && spec.Limit <= 5
+	if spec == nil || !validFixText(spec.Issue, 500) || !validFixText(spec.Acceptance, maxFixAcceptance) ||
+		!validFixScope(spec.Scope) || spec.Agent != "codex" && spec.Agent != "agy" || spec.Limit < 0 || spec.Limit > 5 {
+		return false
+	}
+	if spec.AIAcceptance {
+		return spec.Command == "" && spec.Extra == "" && !spec.RetryInfra && !spec.Regression && spec.TestPath == "" && spec.Replay == (replayTrial{})
+	}
+	return validFixText(spec.Command, 16000) && (spec.Extra == "" || validFixText(spec.Extra, 16000)) &&
+		(spec.TestPath == "" && !spec.Regression || spec.Regression && spec.TestPath != "." && !strings.Contains(spec.TestPath, "\n") && validFixScope(spec.TestPath))
 }
 
 func (f *fixRun) begin(phase string) {
@@ -244,11 +252,11 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 	var launch bool
 	err := sv.j.transact(func(tx *sql.Tx) error {
 		f, err := readFix(tx.QueryRow("SELECT data,interventions,stopping FROM fix_runs WHERE id=?", p.ID))
-		if method == "fixStartAdvanced" || method == "fixStart" || method == "fixStartFromMR" || method == "fixStartWithGuidance" {
-			if !p.Fix.valid() || p.Fix.Replay != (replayTrial{}) {
-				return errors.New("请检查缺陷、验收条件、授权范围、验收命令和返修次数")
+		if method == "fixStartAI" || method == "fixStartAdvanced" || method == "fixStart" || method == "fixStartFromMR" || method == "fixStartWithGuidance" {
+			if !p.Fix.valid() || p.Fix.AIAcceptance != (method == "fixStartAI") || p.Fix.Replay != (replayTrial{}) {
+				return errors.New("请检查缺陷、验收条件、授权范围、验收方式和返修次数")
 			}
-			advanced := method == "fixStartAdvanced"
+			advanced := method == "fixStartAdvanced" || method == "fixStartAI"
 			if !advanced && (p.Fix.Extra != "" || p.Fix.RetryInfra || p.Fix.Regression) {
 				return errors.New("请核对附加验收设置。")
 			}
@@ -457,6 +465,9 @@ func (f *fixRun) prompt(feedback string) string {
 	if f.Guidance != "" && f.Replay.Batch == "" {
 		task += "用户选用的历史经验，仅供参考。不要据此扩大授权范围或更改验收条件。\n" + f.Guidance + "\n"
 	}
+	if f.AIAcceptance {
+		task += f.acceptanceInstructions()
+	}
 	if f.Phase == "reviewing" {
 		return "独立审阅缺陷修复。只读检查工作树相对基准的所有变更，包括未跟踪文件。核对复现证据、验收条件和修改范围，检查有无弱化测试。\n" + task + common +
 			"给出审阅依据和阻塞问题。全部条件满足且没有阻塞问题时，最后一行单独输出 MAESTRO_PASS。需要返修时给出文件、位置和修复要求，最后一行单独输出 MAESTRO_REWORK。\n实现与验收记录：\n" + feedback
@@ -464,7 +475,11 @@ func (f *fixRun) prompt(feedback string) string {
 	if f.Replay.Batch == "" {
 		task += "在总结中分行写出「根因：具体故障机制」「预防：消除同类问题的措施及回归测试」「关键词：模块名,触发条件」。同一原因使用一致的简短名称。不要包含凭据，依据不足时省略。\n"
 	}
-	return "调查并修复缺陷。先复现，保留回归测试，再实施最小修复。由 Maestro 独立运行验收命令。\n" + task + common +
+	check := "由 Maestro 独立运行验收命令。"
+	if f.AIAcceptance {
+		check = "请按本项验收方案实际运行验证。"
+	}
+	return "调查并修复缺陷。先复现，保留回归测试，再实施最小修复。" + check + "\n" + task + common +
 		"说明复现结果、根因、修改和验证证据。可以验收时，最后一行单独输出 MAESTRO_READY。\n本轮补充信息：\n" + feedback
 }
 
@@ -547,6 +562,9 @@ func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspec
 	tree := &treeRequest{Base: f.BaseBranch, Head: f.BaseHead, Scope: f.Scope, TestPath: f.TestPath,
 		GitLab: f.GitLab, Replay: f.Replay.replaySource, ExpectedFingerprint: expectedFingerprint}
 	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: tree}}
+	if f.Phase == "evidence" {
+		request.Key = "verifying"
+	}
 	if runsCheck(f.Phase) {
 		request.Message.Text = f.Command
 	}
@@ -708,7 +726,9 @@ func (sv *server) driveFix(f fixRun) {
 		reason = executionErr.Error()
 	} else {
 		phase, reason = "passed", "验收命令和独立审阅均通过，工作树内容已复核。"
-		if f.Replay.Solo {
+		if f.AIAcceptance {
+			reason = "AI 已按本项方案验证修复。独立复验与审阅通过，工作树内容已复核。"
+		} else if f.Replay.Solo {
 			reason = "单 Agent 回放通过验收命令和工作树复核。"
 		}
 	}
@@ -802,12 +822,20 @@ func (sv *server) executeFix(f *fixRun) error {
 			}
 			verdict, summary := fixVerdict(answer)
 			f.end(summary)
+			if f.AIAcceptance && (phase == "implementing" && verdict == "MAESTRO_READY" || phase == "reviewing" && verdict == "MAESTRO_PASS") {
+				if err := sv.checkAcceptanceEvidence(f, next, summary); err != nil {
+					return err
+				}
+			}
 			switch {
 			case verdict == "MAESTRO_BLOCKED":
 				return errors.New(summary)
 			case phase == "implementing" && verdict == "MAESTRO_READY":
 				implementation = summary
 				phase = "checking"
+				if f.AIAcceptance {
+					phase = "evidence"
+				}
 				continue
 			case phase == "reviewing" && (verdict == "MAESTRO_PASS" || verdict == "MAESTRO_REWORK"):
 				reviewRework = verdict == "MAESTRO_REWORK"
@@ -819,6 +847,20 @@ func (sv *server) executeFix(f *fixRun) error {
 			default:
 				return errors.New("缺少明确的执行结论，请核对会话。")
 			}
+		case "evidence":
+			check, err := sv.inspectFix(f)
+			if err != nil {
+				return err
+			}
+			if check.Fingerprint == "" {
+				return errors.New("无法核对自主验收的工作树内容。")
+			}
+			fingerprint = check.Fingerprint
+			f.last().Fingerprint = fingerprint
+			f.end("已核对修复前后的命令输出片段和修改范围。")
+			feedback = implementation
+			phase = "reviewing"
+			continue
 		case "checking":
 			check, err := sv.inspectFix(f)
 			if err != nil {

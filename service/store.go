@@ -86,17 +86,18 @@ type session struct {
 	Imported        bool            `json:"imported"`
 }
 type entry struct {
-	Progress    json.RawMessage `json:"progress,omitempty"`
-	NativeTurn  string          `json:"nativeTurn,omitempty"`
-	FileChanges json.RawMessage `json:"fileChanges,omitempty"`
-	Questions   json.RawMessage `json:"questions,omitempty"`
-	Key         string          `json:"key"`
-	Kind        string          `json:"kind"`
-	Label       string          `json:"label,omitempty"`
-	Body        string          `json:"body"`
-	Append      bool            `json:"append,omitempty"`
-	Images      json.RawMessage `json:"images,omitempty"`
-	Time        int64           `json:"time"`
+	Execution   *commandExecution `json:"execution,omitempty"`
+	Progress    json.RawMessage   `json:"progress,omitempty"`
+	NativeTurn  string            `json:"nativeTurn,omitempty"`
+	FileChanges json.RawMessage   `json:"fileChanges,omitempty"`
+	Questions   json.RawMessage   `json:"questions,omitempty"`
+	Key         string            `json:"key"`
+	Kind        string            `json:"kind"`
+	Label       string            `json:"label,omitempty"`
+	Body        string            `json:"body"`
+	Append      bool              `json:"append,omitempty"`
+	Images      json.RawMessage   `json:"images,omitempty"`
+	Time        int64             `json:"time"`
 }
 type journal struct {
 	*sql.DB

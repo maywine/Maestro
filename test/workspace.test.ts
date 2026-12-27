@@ -2879,6 +2879,40 @@ test('自动审阅将验收输出中的技能名作为普通文本',async t=>{
   assert.match(parts[0].text,/log \$demo/);
 });
 
+test('AI 自主验收无需项目命令，保留初次复现证据并独立复验返修结果', async t=>{
+  const {h,action,fix,id}=await fixProject(t,'false');
+  h.w.deleteAction(h.id,action.id);
+  const input={...fix,aiAcceptance:true,command:'',acceptance:'要求复审'};
+  const client=h.connect();
+  t.after(()=>client.close());
+  await assert.rejects(h.w.fixStart(h.id,id,input,action.id),/项目命令/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...input,extra:'true'},''),/设置/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...input,aiAcceptance:false},''),/命令/);
+  await assert.rejects(client.request('fixStartAI',{project:h.project,id,fix:input}),/授权/);
+  for (const invalid of [{command:'true'},{retryInfra:true},{extra:'true'},{aiAcceptance:false},{scope:'..'}]) {
+    await assert.rejects(client.request('fixStartAI',{project:h.project,id,fix:{...input,...invalid},confirmed:true}),/验收/);
+  }
+  await assert.rejects(client.request('fixStart',{project:h.project,id,fix:input,confirmed:true}),/验收/);
+  assert.equal(await h.w.fixStart(h.id,id,input,''),id);
+  assert.equal(await h.w.fixStart(h.id,id,input,''),id);
+  const run=await until(async()=>{
+    const row=await h.w.fixReport(h.id,id);
+    return (row.phase==='passed'||row.phase==='blocked') && row;
+  });
+  assert.equal(run.phase,'passed',JSON.stringify(run.steps));
+  assert.equal(run.aiAcceptance,true);
+  assert.equal(run.reworks,1);
+  assert.equal(run.command,'');
+  assert.equal(run.steps.some(step=>step.phase==='checking'||step.exitCode!=null),false);
+  assert.equal(run.steps.filter(step=>step.phase==='evidence'&&step.fingerprint).length,2);
+  assert.match(run.steps.find(step=>step.phase==='implementing')!.detail!,/修复前输出：demo.txt = original/);
+  assert.match(run.steps.findLast(step=>step.phase==='reviewing')!.detail!,/复核输出：demo.txt = reviewed/);
+  assert.equal(run.steps.at(-2)?.fingerprint,run.steps.findLast(step=>step.phase==='evidence')?.fingerprint);
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.template.aiAcceptance,true);
+  await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false}),/回放/);
+});
+
 test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
   const {h, action, fix, id} = await fixProject(t, 'echo checking; test "$(cat demo.txt)" != first');
   fix.acceptance = '要求复审';
@@ -3436,6 +3470,34 @@ async function batchProject(t:TestContext,command='true') {
   const report=()=>h.w.fixBatchReport(h.id,id);
   return {h,action,id,plan,report};
 }
+
+test('AI 自主验收逐项核对方案、命令输出和独立复验，阻塞项不影响后续任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  h.w.deleteAction(h.id,action.id);
+  const items=['省略方案','错误证据','省略复验','审阅改动文件','范围不符','正常'].map(issue=>({
+    issue,acceptance:'逐项验证',scope:issue==='范围不符'?'other.txt':'demo.txt',
+  }));
+  const fixBatch={...plan,items,agent:'agy' as const,aiAcceptance:true,command:'',parallel:2};
+  const client=h.connect();
+  t.after(()=>client.close());
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...fixBatch,autoCheck:true},''),/集成验收/);
+  await assert.rejects(client.request('fixBatchAutoStart',{project:h.project,id,fixBatch:{...fixBatch,autoCheck:true},confirmed:true}),/授权/);
+  await assert.rejects(client.request('fixBatchStartAI',{project:h.project,id,fixBatch:{...fixBatch,command:'true'},confirmed:true}),/运行设置/);
+  await h.w.fixBatchStart(h.id,id,fixBatch,'');
+  const result=await until(async()=>{
+    const row=await report();
+    return row.completed+row.blocked===items.length && row;
+  });
+  assert.equal(result.aiAcceptance,true);
+  assert.equal(result.checkCommand,'');
+  assert.equal(result.checks?.length,0);
+  assert.deepEqual(result.items.map(row=>row.phase),['blocked','blocked','blocked','blocked','blocked','passed'],JSON.stringify(result.items));
+  for (const [i,reason] of [/验收方案/,/修复后输出/,/复核输出/,/内容发生变化/,/授权路径/].entries()) {
+    assert.match(result.items[i].reason!,reason);
+  }
+  assert.deepEqual(result.items[5].paths,['demo.txt']);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),result.items.slice(0,2).map(item=>item.id),'true'),/原始验收命令/);
+});
 
 test('批量修复校验整批授权和版本，重复请求只创建一批，离线时跳过阻塞项并固定基准',async t=>{
   const {h,action,id,plan,report}=await batchProject(t);

@@ -104,6 +104,7 @@ export interface GitLabVersion {
   head: string;
 }
 export interface FixInput {
+  aiAcceptance?: boolean;
   extra?:string;
   retryInfra?:boolean;
   regression?:boolean;
@@ -153,7 +154,7 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'evidence' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
   batch?: string;
   guidance?: string;
@@ -293,6 +294,7 @@ export interface ProgressItem {
   detail?: string;
 }
 export interface Entry {
+  execution?: {outputBytes: number; failed: boolean};
   progress?: ProgressItem[];
   nativeTurn?: string;
   key?: string;

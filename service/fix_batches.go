@@ -37,24 +37,28 @@ type batchIssue struct {
 }
 
 type fixBatchPlan struct {
-	AutoDeliver bool         `json:"autoDeliver,omitempty"`
-	AutoCheck   bool         `json:"autoCheck,omitempty"`
-	Name        string       `json:"name"`
-	Base        fixBatchBase `json:"base"`
-	Parallel    int          `json:"parallel"`
-	Agent       string       `json:"agent"`
-	Command     string       `json:"command"`
-	Limit       int          `json:"limit"`
-	Items       []batchIssue `json:"items"`
+	AIAcceptance bool         `json:"aiAcceptance,omitempty"`
+	AutoDeliver  bool         `json:"autoDeliver,omitempty"`
+	AutoCheck    bool         `json:"autoCheck,omitempty"`
+	Name         string       `json:"name"`
+	Base         fixBatchBase `json:"base"`
+	Parallel     int          `json:"parallel"`
+	Agent        string       `json:"agent"`
+	Command      string       `json:"command"`
+	Limit        int          `json:"limit"`
+	Items        []batchIssue `json:"items"`
 }
 
 func (plan *fixBatchPlan) spec(item batchIssue) fixSpec {
-	return fixSpec{Issue: item.Issue, Acceptance: item.Acceptance, Scope: item.Scope, Agent: plan.Agent, Command: plan.Command, Limit: plan.Limit}
+	return fixSpec{Issue: item.Issue, Acceptance: item.Acceptance, Scope: item.Scope, Agent: plan.Agent, AIAcceptance: plan.AIAcceptance, Command: plan.Command, Limit: plan.Limit}
 }
 
 func (plan *fixBatchPlan) validate() error {
 	if plan == nil || !validFixText(plan.Name, 80) || !commitPattern.MatchString(plan.Base.Head) || plan.Parallel < 1 || plan.Parallel > 3 || len(plan.Items) < 2 || len(plan.Items) > 20 {
 		return errors.New("请核对批次名称、基准、并发数和缺陷数量。每批可安排 2 至 20 个缺陷，并发数为 1 至 3。")
+	}
+	if plan.AIAcceptance && (plan.AutoCheck || plan.AutoDeliver) {
+		return errors.New("集成验收需要固定的项目命令。")
 	}
 	seen := map[string]int{}
 	for i, item := range plan.Items {
@@ -101,6 +105,7 @@ type fixBatchItem struct {
 }
 
 type fixBatchReport struct {
+	AIAcceptance bool               `json:"aiAcceptance,omitempty"`
 	CheckCommand string             `json:"checkCommand"`
 	Checks       []integrationCheck `json:"checks"`
 	fixBatchSummary
@@ -133,8 +138,9 @@ func (sv *server) fixBatchRequest(ctx context.Context, method string, p params) 
 	switch method {
 	case "fixBatchDeliver":
 		return sv.deliveryRequest(ctx, p, false)
-	case "fixBatchStart", "fixBatchAutoStart", "fixBatchDeliveryStart":
-		if p.FixBatch == nil || p.FixBatch.AutoCheck != (method != "fixBatchStart") || p.FixBatch.AutoDeliver != (method == "fixBatchDeliveryStart") {
+	case "fixBatchStart", "fixBatchStartAI", "fixBatchAutoStart", "fixBatchDeliveryStart":
+		if p.FixBatch == nil || p.FixBatch.AIAcceptance != (method == "fixBatchStartAI") ||
+			p.FixBatch.AutoCheck != (method == "fixBatchAutoStart" || method == "fixBatchDeliveryStart") || p.FixBatch.AutoDeliver != (method == "fixBatchDeliveryStart") {
 			return nil, errors.New("请核对自动集成验收的授权。")
 		}
 		return sv.startFixBatch(ctx, p)
@@ -290,6 +296,7 @@ func (j *journal) batchReport(cwd, id string) (fixBatchReport, error) {
 			return err
 		}
 		for _, f := range runs {
+			report.AIAcceptance = f.AIAcceptance
 			report.CheckCommand = f.Command
 			report.Base = fixBatchBase{Head: f.BaseHead, Branch: f.BaseBranch}
 			item := fixBatchItem{fixSummary: f.summary(), Reworks: f.Reworks}

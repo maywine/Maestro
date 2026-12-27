@@ -7,6 +7,7 @@ import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 import { phases, terminal, elapsed, evaluations } from './fixStatus.ts';
 import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
+import { FixAcceptance, defaultAcceptance } from './FixAcceptance.tsx';
 import { FixBatches } from './FixBatches.tsx';
 import { Operations, Decision, Minutes } from './Operations.tsx';
 import { Shipments } from './Shipping.tsx';
@@ -34,18 +35,19 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
     setDescription(['issue','acceptance','scope'].map(key => data.get(key) || '').join('\n'));
   }} onSubmit={event => {
     event.preventDefault();
-    if (!action || busy) return;
+    if (busy || (actionId && !action)) return;
     const data = new FormData(event.currentTarget);
     const field = (key: string) => String(data.get(key) || '').trim();
-    start(id, {gitlab: merge?.gitlab, issue: field('issue'), acceptance: field('acceptance'), scope: field('scope'),
-      agent: field('agent') as FixInput['agent'], limit: Number(field('limit')), command: action.command,extra:extra?.command,retryInfra:data.has('retryInfra')}, action.id, lessons,extraId);
+    start(id, {gitlab: merge?.gitlab, issue: field('issue'), acceptance: field('acceptance') || (actionId ? '' : defaultAcceptance), scope: field('scope'),
+      agent: field('agent') as FixInput['agent'], limit: Number(field('limit')), aiAcceptance: !actionId,
+      command: action?.command ?? '', extra: extra?.command, retryInfra: data.has('retryInfra')}, actionId, lessons,extraId);
   }}>
     {merge ? <div className="fix-decision">
       <p>从指定的 MR 提交创建独立工作树。请核对外部代码和讨论内容，再授权运行测试。</p>
       <p>{merge.gitlab.url}</p><code>{merge.gitlab.head}</code>
     </div> : <p className="fix-note">从项目 HEAD 创建独立工作树。请在开发机上登录两个 Agent。关闭桌面后任务仍会继续。</p>}
     <label>缺陷描述或 Jira 链接<input required autoFocus name="issue" defaultValue={merge?.issue} maxLength={500} placeholder="例如，分页查询遗漏最后一条记录"/></label>
-    <label>验收条件<textarea required name="acceptance" defaultValue={merge?.acceptance} maxLength={8000} placeholder="说明如何复现、预期结果和必须通过的检查"/></label>
+    <label>验收条件{!actionId && '（可选）'}<textarea required={!!actionId} name="acceptance" defaultValue={merge?.acceptance} maxLength={8000} placeholder={actionId ? '说明如何复现、预期结果和必须通过的检查' : defaultAcceptance}/></label>
     <label>允许修改的路径<textarea required className="mono" name="scope" maxLength={2000} rows={2} placeholder={'src/api\ntest/api'}/>
       <small>每行一个项目相对路径。填 . 允许整个项目。验收时会检查变更范围。</small>
     </label>
@@ -58,23 +60,23 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
       </select></label>
       <label>自动返修上限<input name="limit" type="number" required defaultValue={2} min={0} max={5} step={1}/></label>
     </div>
-    <label>验收命令<select required value={actionId} onChange={e => setAction(e.target.value)}>
-      <option value="" disabled>选择已保存的项目命令</option>
-      {actions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-    </select></label>
-    {action && <pre>{action.command}</pre>}
-    <details><summary>分级验收与临时故障重试</summary>
+    <FixAcceptance actions={actions} actionId={actionId} change={id=>{setAction(id);setExtra('');}}/>
+    {action && <>
+      <pre>{action.command}</pre>
+      <details key={actionId}><summary>分级验收与临时故障重试</summary>
       <label>第一级通过后执行<select value={extraId} onChange={e=>setExtra(e.target.value)}>
         <option value="">直接进入审阅</option>
         {actions.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
       </select></label>
       {extra&&<pre>{extra.command}</pre>}
       <label className="lesson-option"><input type="checkbox" name="retryInfra"/>第一级命令返回 75 时自动重试一次</label>
-    </details>
-    <p className="fix-note">每轮修复后自动运行此命令，最长 30 分钟。命令输出会提供给 Agent 并保存在报告中。请只使用可信的测试命令。流程不安排提交、推送或合并。Agent 沿用开发机的 CLI 权限，工作树不提供沙箱隔离。</p>
+      </details>
+      <p className="fix-note">每轮修复后自动运行所选命令，每条最长 30 分钟。输出摘要会提供给 Agent 并保存在报告中。</p>
+    </>}
+    <p className="fix-note">请核对项目和授权路径。Agent 沿用开发机的 CLI 权限，工作树不提供沙箱隔离。流程不安排提交、推送或合并。</p>
     <footer className="form-actions end">
       <button className="btn" type="button" disabled={busy} onClick={cancel}>取消</button>
-      <button className="btn primary" disabled={busy || !action}>{busy ? '正在启动…' : '授权并启动修复'}</button>
+      <button className="btn primary" disabled={busy}>{busy ? '正在启动…' : '授权并启动修复'}</button>
     </footer>
   </form>;
 }
@@ -128,14 +130,14 @@ function FixReport({ projectId,run, busy, visit, decide }: {
         <button className="btn" disabled={busy} onClick={() => decide('pause')}>本阶段后暂停</button>}
     </div>
     <details className="fix-config">
-      <summary>验收条件、命令与工作树</summary>
+      <summary>验收条件、方式与工作树</summary>
       <p>{run.acceptance}</p>
-      <pre>{run.command}</pre>{run.extra&&<><p>第二级验收</p><pre>{run.extra}</pre></>}
+      {run.aiAcceptance ? <p>AI 自主验收</p> : <pre>{run.command}</pre>}{run.extra&&<><p>第二级验收</p><pre>{run.extra}</pre></>}
       <p>允许修改的路径</p><pre>{run.scope}</pre>
       {run.tree && <><p><GitBranch size={14} aria-hidden="true"/> {run.tree.branch}</p>
         <p>基准提交 {run.baseHead}</p><pre>{run.tree.cwd}</pre></>}
     </details>
-    <h3>执行记录</h3>
+    <h3>{run.aiAcceptance ? 'AI 自主验收与执行记录' : '执行记录'}</h3>
     <ol className="fix-steps">
       {run.steps.map((step,i) => <li key={i}>
         <details>
@@ -219,11 +221,11 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
     return () => {current = false; clearTimeout(timer);};
   },[project.id,revision,editing,selected,replayBatch,causes,batchId,operations]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
-  async function act(work: () => Promise<void>) {
+  async function act(work: () => Promise<void>, feature = '缺陷修复') {
     setBusy(true);
     setError('');
     try { await work(); }
-    catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务后再启动修复')); }
+    catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务以使用'+feature)); }
     finally { setBusy(false); refresh(n => n + 1); }
   }
   function overview() {if(run?.replay) setReplayBatch(run.replay.batch); setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
@@ -233,7 +235,7 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
   }
   if (operations && !selected) return <Operations project={project} back={()=>setOperations(false)} close={close} select={select}/>;
   if (batchId !== undefined && !selected) return <FixBatches project={project} id={batchId} show={setBatchId}
-    back={() => setBatchId(undefined)} close={close} settings={settings} select={select} visit={visit}/>;
+    back={() => setBatchId(undefined)} close={close} select={select} visit={visit}/>;
   if (causes && !selected) return <Causes project={project} back={() => setCauses(false)} close={close}
     report={select} visit={visit}/>;
   if (replayBatch !== undefined && !selected) return <Replays project={project} initial={replayBatch}
@@ -242,13 +244,12 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
     <div className="fixes">
       <ErrorLine>{error || loadError}</ErrorLine>
       {editing && !runs ? !loadError && <p role="status">正在读取项目命令…</p> :
-        editing && !actions.length ? <><p>请先在项目设置中添加验收命令，再从 MR 新建修复任务。</p><button className="btn" onClick={settings}>打开项目设置</button></> :
         editing ? <FixForm projectId={project.id} merge={merge} actions={actions} busy={busy} cancel={overview} start={(id,input,actionId,lessons,extraId) => act(async () => {
         const remote = await api.fixStart(project.id,id,input,actionId,lessons,extraId);
         setMerge(undefined);
         select(remote);
         edit(false);
-      })}/> : selected ? <>
+      },input.aiAcceptance ? 'AI 自主验收' : '缺陷修复')}/> : selected ? <>
         <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{operations ? '返回交付与效率' : batchId !== undefined ? '返回批次' : causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
         {run?.batch && batchId === undefined && !causes && <button className="btn small" onClick={() => {
           setOperations(false); setBatchId(run.batch); overview();
@@ -258,14 +259,13 @@ export function Fixes({ project, initial, open, settings, close, seed }: {
         })}/> : !loadError && <p role="status">正在读取任务记录…</p>}
       </> : !runs ? !loadError && <p role="status">正在读取项目任务…</p> : <>
         <div className="tool-buttons">
-          {actions.length ? <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button> :
-            <><p>先在项目设置中添加一条用于验收的项目命令。</p><button className="btn" onClick={settings}>打开项目设置</button></>}
+          <button className="btn primary" onClick={() => edit(true)}><Plus aria-hidden="true"/>新建修复任务</button>
           <button className="btn" onClick={() => setBatchId('')}>批量修复</button>
           <button className="btn" onClick={() => setReplayBatch('')}>历史回放</button>
           <button className="btn" onClick={() => setCauses(true)}>根因分析</button>
           <button className="btn" onClick={()=>setOperations(true)}>交付与效率</button>
         </div>
-        {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">填写缺陷和验收条件。Maestro 会在独立工作树中安排修复、测试和交叉审阅。需要你决定的问题会进入「待处理」。</p>}
+        {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">填写缺陷和允许修改的路径。默认由 AI 自主验收，无需预先设置测试命令。</p>}
       </>}
     </div>
   </Dialog>;

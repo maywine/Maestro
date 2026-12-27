@@ -84,6 +84,7 @@ export interface AgentContext {
 }
 
 export interface CodexItem {
+  exitCode?: number | null;
   kind?: string;
   prompt?: string | null;
   agentThreadId?: string;
@@ -189,6 +190,7 @@ export interface AgySession {
   models?: { currentModelId: string; availableModels: AgyModel[] };
 }
 export interface AgyTool {
+  kind?: string;
   title?: string;
   status?: string;
   content?: { type: string; path?: string; oldText?: string; newText?: string; content?: { type: string; text?: string } }[];
@@ -275,6 +277,7 @@ export interface RpcResults {
   evaluationList: Evaluation;
   evaluationSave: boolean;
   fixStartAdvanced: string;
+  fixStartAI: string;
   replayCompare: string;
   sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };
   deleteSession: boolean;
@@ -291,6 +294,7 @@ export interface RpcResults {
   fixBatchBase: FixBatchBase;
   fixBatches: FixBatch[];
   fixBatchStart: string;
+  fixBatchStartAI: string;
   fixBatchAutoStart: string;
   fixBatchDeliveryStart: string;
   fixBatchDeliver: string;
