@@ -103,7 +103,108 @@ export interface GitLabVersion {
   base: string;
   head: string;
 }
+export type WorkKind = 'fix' | 'diagnose' | 'review' | 'regression';
+export interface PlanningOptions {
+  kind: WorkKind | 'auto';
+  delivery?: 'mr';
+  environment?: string;
+  history?: boolean;
+  autoRun?: boolean;
+}
+export interface JointInput {
+  environment?:string;
+  name:string; command:string; issue?:string;requirements?:string;
+  members:{projectId:string;alias:string;references:string[];fixId?:string}[];
+}
+export interface JointPlan {
+  environment?:string;lab?:LabProfile;
+  name:string;issue?:string;command:string;requirements?:string;
+  members:{project:Omit<AgentProject,'target'>;alias:string;refs:GitLabVersion[]|null;fixId?:string;phase?:FixPhase;head?:string;tree?:string}[];
+}
+export interface JointRun extends JointPlan {
+  id:string;state:'team'|'running'|'passed'|'failed'|'interrupted';
+  started:number;ended?:number;detail?:string;exitCode?:number;
+}
+export interface LabProfile {
+  name:string;
+  nodes:string;
+  description:string;
+  restore:string;
+  revision:string;
+}
+export interface LabSlot {
+  id:string;
+  name:string;
+  starts:number;
+  ends:number;
+  task:string;
+  mine:boolean;
+}
+export interface LabUsage {
+  name:string;
+  owner:string;
+  state:'ready'|'running'|'recovery';
+  detail:string;
+  updated:number;
+}
+export interface LabCatalog {profiles:LabProfile[];slots:LabSlot[];usage:LabUsage[]}
+export type LabPermit=Pick<LabProfile,'revision'|'restore'>&{planId?:string};
+export interface LabPlan {
+  id:string; target:string; revision:string; candidate:string; restore:string; compareParent?:boolean; metrics?:string;
+  steps:{name:string;kind:'inspect'|'deploy'|'restart'|'inject'|'verify';command:string;impact:string;proof:string}[];
+}
+export interface LabResult {
+  name:string;kind:string;parent:boolean;check?:CheckEvidence;error?:string;started:number;ended:number;
+}
+export type LabOperation = {action:'list'} | {action:'save'}&LabProfile |
+  {action:'recover';name:string;owner:string;note:string} |
+  {name:string;revision:string}&({action:'delete'} | {action:'reserve';slot:Pick<LabSlot,'starts'|'ends'|'task'>} | {action:'cancel';slot:{id:string}});
+export interface ProjectCapabilities {
+  head:string;
+  scanned:number;
+  items:{category:'test'|'static'|'database'|'lab'|'ci';label:string;source:string;command:string}[];
+  tools:string[];
+}
+export interface CheckComparison {
+  failures: {case:string; reason:string; category:'new'|'existing'|'changed'|'absent'}[];
+  metrics: {name:string;unit:string;before:number;after:number;direction:'lower'|'higher';tolerance:number;regressed:boolean}[];
+}
+export interface VerificationStage {
+  name:string;
+  command:string;
+  mode:'compare'|'candidate';
+  metrics?:string;
+}
+export interface StageRun {
+  name:string;
+  parent?:CheckEvidence;
+  baseline?:CheckEvidence;
+  candidate?:CheckEvidence;
+  analysis?:CheckComparison;
+  mrComparison?:CheckComparison;
+}
+export interface VerificationPlan {
+  mr?:import('./automation.ts').MRMetadata;
+  stages?: VerificationStage[];
+  metrics?:string;
+  kind: WorkKind;
+  repository: string;
+  reproduce: string;
+  acceptance: string;
+  command: string;
+  scope: string;
+  failure?: string;
+  tests?: string;
+  external?: string;
+}
+export interface CheckEvidence {
+  command: string;
+  output: string;
+  exitCode: number;
+  fingerprint: string;
+}
 export interface FixInput {
+  planning?: PlanningOptions;
   aiAcceptance?: boolean;
   extra?:string;
   retryInfra?:boolean;
@@ -154,8 +255,40 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'evidence' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'evidence' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export interface VerificationMethod {
+  source:'codex'|'maestro';topics?:string[];matches?:string[];command?:string;procedure?:string[];passed:number;failed:number;caught:number;
+}
+export interface CriterionResult {
+  index:number;criterion:string;state:'passed'|'failed'|'not_run'|'unverified';evidence:string;
+}
 export interface FixRun extends FixInput {
+  reproduction?:string;
+  coverage?:CriterionResult[];
+  autoShip?:import('./automation.ts').ShipPolicy;
+  destination?:import('./automation.ts').ShipPolicy;
+  deliveryProblem?:string;
+  team?:string;
+  capabilities?:ProjectCapabilities;
+  request?: FixInput;
+  plan?: VerificationPlan;
+  approved?: boolean;
+  awaitingLab?: boolean;
+  stageRuns?:StageRun[];
+  parentCheck?:CheckEvidence;
+  mrComparison?:CheckComparison;
+  analysis?:CheckComparison;
+  baseline?: CheckEvidence;
+  localCheck?: CheckEvidence;
+  labCheck?: CheckEvidence;
+  labProfile?:LabProfile;
+  labPlan?:LabPlan;
+  labResults?:LabResult[];
+  labAnalysis?:CheckComparison;
+  restoreCheck?:CheckEvidence;
+  historyHints?: string[];
+  methods?:VerificationMethod[];
+  paths?: string[];
   batch?: string;
   guidance?: string;
   replay?: ReplaySource & {caseId: string; batch: string; slot: number; model: string; effort: string};
@@ -165,7 +298,7 @@ export interface FixRun extends FixInput {
   tokens?: number;
   id: string;
   phase: FixPhase;
-  steps: {phase: FixPhase; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
+  steps: {phase: FixPhase; stage?:string; started: number; ended?: number; detail?: string; exitCode?: number; fingerprint?: string}[];
   interventions: number;
   stopping: boolean;
   reworks: number;

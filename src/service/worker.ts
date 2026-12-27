@@ -76,6 +76,17 @@ async function run(job: Job) {
   },60000);
   if (job.mode==='releaseOrigin' || job.mode==='releaseTarget' || job.mode==='releaseValidate' || job.mode==='releasePoll' || job.mode==='releasePush' || job.mode==='releaseReply')
     return inspectHost(job.project,'gitlab',{cwd:job.project.cwd,ship:job.ship,action:job.mode},240000);
+  if (job.mode === 'jointCheck') {
+    const verify=async()=>{
+      for(const m of job.joint!.members){
+        for(const expected of m.refs||[])await inspectHost(job.project,'gitlab',{cwd:m.project.cwd,expected},30000);
+      }
+    };
+    await verify();
+    const result=await inspectWorktree(job.project,job,65*60*1000);
+    await verify();
+    return result;
+  }
   if (job.mode === 'fixBatchCheck') return inspectWorktree(job.project,job,31 * 60 * 1000);
   if (job.mode === 'fixBatchDeliver') return inspectWorktree(job.project,job,5 * 60 * 1000);
   if (job.mode === 'fixDeliveryVerify') return inspectWorktree(job.project,job);
@@ -84,7 +95,7 @@ async function run(job: Job) {
     if (expected) await inspectHost(job.project,'gitlab',{cwd:job.project.cwd,expected},30000);
     return inspectWorktree(job.project,job,31 * 60 * 1000);
   }
-  if (job.mode === 'fixBatchBase' || job.mode === 'causeCommits' || job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
+  if (job.mode === 'projectCapabilities' || job.mode === 'fixBatchBase' || job.mode === 'causeCommits' || job.mode === 'replayResolve' || job.mode === 'replayCommits') return inspectWorktree(job.project,job);
   if (job.mode === 'treeInspect' || job.mode === 'treeClean') return inspectWorktree(job.project, job);
   if (job.mode === 'diagnostics') return hostDiagnostics(job.project);
   if (job.mode === 'probe') return await probeProject(job.project);

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { Shipment, ShipPolicy } from '../core/automation.ts';
+import { MetadataFields } from './DeliveryOptions.tsx';
 import { api, ErrorLine, explain } from './shared.tsx';
 
-const stages:Record<string,string>={commit:'本地提交',push:'推送与 MR',trigger:'触发 Jenkins',poll:'跟踪检查',repair:'自动返修',reply:'回复讨论',done:'已结束'};
+const stages:Record<string,string>={preflight:'核对发布目标',commit:'本地提交',push:'推送与 MR',trigger:'触发 Jenkins',poll:'跟踪检查',repair:'自动返修',reply:'回复讨论',done:'已结束'};
 
-function Plan({projectId,id,delivery,started,cancel,local}: {
+function Plan({projectId,id,delivery,started,cancel,local,previewMR}: {
+  previewMR?:boolean;
   local?:Shipment;
   projectId:string;id:string;delivery:boolean;started:()=>void;cancel:()=>void;
 }) {
@@ -13,7 +15,7 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
   const [busy,wait]=useState(false);
   useEffect(()=>{
     let active=true;
-    api.shipPreview(projectId,id,delivery).then(row=>{if(active)set(local?{...row,title:local.title,push:true,archive:local.archive}:row);}).catch(e=>active&&fail(explain(e)));
+    api.shipPreview(projectId,id,delivery).then(row=>{if(active)set(local?{...row,title:local.title,push:true,archive:local.archive}:previewMR && row.repo && !row.pushDisabledReason?{...row,push:true}:row);}).catch(e=>active&&fail(explain(e)));
     return ()=>{active=false;};
   },[projectId,id,delivery]);
   if (!draft) return <div><ErrorLine>{error}</ErrorLine>{!error&&<p role="status">核对工作树和来源版本…</p>}
@@ -29,7 +31,7 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
     event.preventDefault();
     if(busy||push&&pushDisabled)return;
     wait(true);fail('');
-    const policy={title:title.trim(),repo,remoteKey,branch,target:target.trim(),push,limit:push?limit:0,review:push&&limit>0&&review,
+    const policy={metadata:push?draft.metadata:undefined,title:title.trim(),repo,remoteKey,branch,target:target.trim(),push,limit:push?limit:0,review:push&&limit>0&&review,
       reply:push&&limit>0&&review&&reply,resolve:push&&limit>0&&review&&reply&&resolve,archive,jenkins:push?jenkins.trim():'',trigger:push&&trigger};
     try{await api.shipStart(projectId,id,delivery,draft.snapshot.fingerprint,policy);started();}
     catch(e){fail(explain(e));}finally{wait(false);}
@@ -47,9 +49,12 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
       {push && <div className="ship-remote">
         <p>{draft.mr?.url}</p><p>推送分支 <code>{branch}</code></p>
         <label>目标分支<input required readOnly={!!draft.mr?.url} maxLength={240} value={target} onChange={e=>patch({target:e.target.value})}/></label>
-        <label>远端自动返修上限<input type="number" min={0} max={5} required value={limit} onChange={e=>patch({limit:Number(e.target.value)})}/></label>
-        <small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收方式。</small>
-        <details><summary>核对返修范围与验收方式</summary><pre>{draft.template.scope}</pre>{draft.template.aiAcceptance ? <p>AI 自主验收</p> : <pre>{draft.template.command}</pre>}{draft.template.extra&&<pre>{draft.template.extra}</pre>}</details>
+        <MetadataFields meta={draft.metadata} change={metadata=>patch({metadata})}/>
+        <label>远端自动返修上限<input disabled={!!draft.needsLab} type="number" min={0} max={5} required value={limit} onChange={e=>patch({limit:Number(e.target.value)})}/></label>
+        {draft.needsLab?<small>本次修复需要实机验证。远端只监控检查结果，返修后须重新授权实机操作。</small>:<small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收方式。</small>}
+        <details><summary>核对返修范围与验收方式</summary><pre>{draft.template.scope}</pre>{draft.template.aiAcceptance ? <p>AI 自主验收</p> : <pre>{draft.template.command}</pre>}{draft.template.extra&&<pre>{draft.template.extra}</pre>}
+          {draft.recheck?.metrics&&<pre>{draft.recheck.metrics}</pre>}
+          {draft.recheck?.stages?.map(stage=><pre key={stage.name}>{[stage.name,stage.command,stage.metrics].filter(Boolean).join('\n')}</pre>)}</details>
         <label>Jenkins 任务地址（可选）<input type="url" placeholder="https://ci.example.com/job/test/" value={jenkins} onChange={e=>patch({jenkins:e.target.value,trigger:false})}/></label>
         {jenkins&&<label className="lesson-option"><input type="checkbox" checked={trigger} onChange={e=>patch({trigger:e.target.checked})}/>每次推送后用 GIT_COMMIT 参数触发此任务</label>}
         {limit>0&&<>
@@ -68,15 +73,16 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
   </form>;
 }
 
-export function Shipments({projectId,id,delivery=false,select}:{
+export function Shipments({projectId,id,delivery=false,select,previewMR=false}:{
+  previewMR?:boolean;
   projectId:string; id?:string; delivery?:boolean; select?:(id:string)=>void;
 }){
   const [rows,setRows]=useState<Shipment[]>();
-  const [editing,edit]=useState('');
+  const [editing,edit]=useState(previewMR&&id?id:'');
   const [error,fail]=useState('');
   const [version,refresh]=useState(0);
   const [busy,wait]=useState(false);
-  const [opened,open]=useState(!id);
+  const [opened,open]=useState(!id||previewMR);
   useEffect(()=>{
     if(!opened)return;
     let active=true,timer:ReturnType<typeof setTimeout>;
@@ -98,12 +104,15 @@ export function Shipments({projectId,id,delivery=false,select}:{
   const body=<>
     <ErrorLine>{error}</ErrorLine>
     {!rows&&!error&&<p role="status">读取发布记录…</p>}
-    {rows?.length===0&&(id ? editing===id?<Plan projectId={projectId} id={id} delivery={delivery} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
+    {rows?.length===0&&(id ? editing===id?<Plan previewMR={previewMR} projectId={projectId} id={id} delivery={delivery} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
       <button className="btn small" onClick={()=>edit(id)}>核对提交与发布</button>:<p className="fix-note">在已通过的修复报告或交付工作树中选择「提交与发布」。</p>)}
     {rows?.map(row=><section key={row.id} className="ship-row">
       <div className="batch-nav"><strong>{row.title}</strong><span data-phase={row.stopped?'blocked':row.state==='done'?'passed':''}>{row.stopped&&row.state!=='done'?'已暂停 · ':''}{stages[row.state]}</span></div>
       <p className="lesson-text">{row.detail}</p>
       {row.stopped&&['trigger','push','reply','commit'].includes(row.state)&&<p className="ci-warning">上次操作可能已生效。请先核对分支、MR、讨论和构建记录，继续可能再次发起请求。</p>}
+      {row.stopped&&row.state==='preflight'&&!row.busy&&
+        (editing===row.id?<Plan projectId={projectId} id={row.id} delivery={delivery} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
+          <button className="btn small" onClick={()=>edit(row.id)}>更正并重新授权</button>)}
       {row.local&&<p className="fix-note">{row.local} · {row.commit}</p>}
       {(row.canPublishCommit||!row.push&&row.state==='done'&&row.commit)&&
         (editing===row.id?<Plan projectId={projectId} id={row.id} delivery={delivery} local={row} started={()=>{edit('');refresh(n=>n+1);}} cancel={()=>edit('')}/>:
@@ -121,5 +130,5 @@ export function Shipments({projectId,id,delivery=false,select}:{
       </div>
     </section>)}
   </>;
-  return id?<details className="fix-config" onToggle={event=>open(event.currentTarget.open)}><summary>提交与发布</summary>{body}</details>:body;
+  return id?<details open={opened} className="fix-config" onToggle={event=>open(event.currentTarget.open)}><summary>提交与发布</summary>{body}</details>:body;
 }

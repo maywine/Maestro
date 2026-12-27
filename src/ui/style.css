@@ -500,6 +500,18 @@ form input.mono,form select.mono { font-size:13px; }
 .fixes textarea { display:block; padding:9px 11px; margin:6px 0; resize:vertical; background:var(--card); border:1px solid var(--field-border); border-radius:6px; font-size:14px; font-weight:400; color:var(--ink); }
 .fixes small,.fix-note,.fix-summary { font-size:13px; color:var(--muted); }
 .fixes .fix-form textarea[name="scope"] { min-height:3.5em; }
+.fixes .fix-form textarea[name="issue"] { min-height:3.5em; }
+.verify-options,.verify-plan,.verify-lab { margin:16px 0; padding:14px 16px; border:1px solid var(--line); border-radius:10px; }
+.verify-options>summary,.verify-plan h3 { font-weight:600; }
+.verify-options .fix-pair { margin:12px 0; }
+.verify-plan p { white-space:pre-wrap; line-height:1.55; margin:10px 0; }
+.verify-plan summary { padding:8px 0; }
+.verify-plan .btn { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.verify-plan pre { margin:8px 0; }
+.verify-lab { border-color:var(--field-border); background:var(--card); }
+.verification-check { border-bottom:1px solid var(--line); padding:4px 0; }
+.verify-plan .mono { font:13px/1.55 var(--mono); }
+.fixes .form-actions { flex-wrap:wrap; }
 .fix-pair,.fix-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; }
 .fix-pair label { margin:0; }
 .fix-acceptance { margin:12px 0; min-width:0; }
@@ -609,7 +621,8 @@ form input.mono,form select.mono { font-size:13px; }
 .dialog.wide:has(.batches) { width:min(760px,calc(100vw - 32px)); }
 .batch-nav { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .batches h3 { font-size:16px; margin-bottom:8px; }
-.batches .fix-pair { grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); margin-bottom:12px; }
+.batches .fix-pair { margin-bottom:12px; }
+.batches .fix-pair:has(> :nth-child(4)) { grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); }
 .batches .form-actions { flex-wrap:wrap; }
 .batch-base { font-size:13px; color:var(--muted); margin-top:6px; }
 .batch-base svg { margin-right:6px; vertical-align:text-bottom; }

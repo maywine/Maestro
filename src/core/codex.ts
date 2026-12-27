@@ -124,7 +124,7 @@ export async function runCodex(ctx: AgentContext) {
   const command = sessionCommand(ctx.message.text);
   const goalRun = runsCodexGoal(ctx.message.text) ? new CodexGoalRun() : undefined;
   let status: CodexStatus, weeklyRevision = 0;
-  const earlyUsage = new Map<string, TokenUsage>();
+  const earlyTurnEvents: Notification[] = [];
   function updateStatus(patch: Partial<CodexStatus>) {
     const next = { ...status, ...patch };
     if (JSON.stringify(next) !== JSON.stringify(status)) ctx.codexStatus(next);
@@ -174,7 +174,6 @@ export async function runCodex(ctx: AgentContext) {
       compactStarted(p.turn.id);
     } else if (method === 'thread/tokenUsage/updated') {
       if (turnId) updateUsage(p.tokenUsage);
-      else earlyUsage.set(p.turnId, p.tokenUsage);
     } else if (method === 'thread/settings/updated') {
       const { model, effort, cwd, serviceTier } = p.threadSettings;
       updateStatus({ model, effort, cwd, ...(serviceTier !== undefined && { serviceTier: serviceTier ?? 'default' }), branch: cwd === status.cwd ? status.branch : undefined,
@@ -230,6 +229,8 @@ export async function runCodex(ctx: AgentContext) {
     if ((method === 'turn/started' || method === 'turn/completed') && p.threadId === (threadId || ctx.session.nativeId))
       goalRun?.trackTurn(p.turn.id, method === 'turn/started');
     if (startupEvents) startupEvents.push(event);
+    else if (accepting && !goalRun && !turnId && p.threadId === threadId && p.turnId && method !== 'turn/started')
+      earlyTurnEvents.push(event);
     else handleNotification(...event);
   };
   const request: RequestHandler = async (...[method, p, id]) => {
@@ -411,8 +412,8 @@ export async function runCodex(ctx: AgentContext) {
     const response = await rpc.request('turn/start', { threadId, input, ...turnSettings });
     turnId = response.turn.id;
   }
-  if (earlyUsage.has(turnId)) updateUsage(earlyUsage.get(turnId)!);
-  earlyUsage.clear();
+  for (const event of earlyTurnEvents) handleNotification(...event);
+  earlyTurnEvents.length = 0;
   ctx.started(turnId);
   ctx.setInterrupt(() => rpc.request('turn/interrupt', { threadId, turnId }, 5000));
   const turn = earlyCompletions.get(turnId) || await Promise.race([

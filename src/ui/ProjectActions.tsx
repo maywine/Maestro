@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActionResult, ProjectAction } from '../core/projectTools.ts';
 import { api, ErrorLine, explain } from './shared.tsx';
+import { CapabilitySettings } from './Capabilities.tsx';
 import { QuoteButton } from './QuoteButton.tsx';
 import { quoteText } from './messageQuote.ts';
 
@@ -47,6 +48,7 @@ export function ActionSettings({ projectId }: { projectId: string }) {
           添加命令
         </button>
       </div>
+      {!edit&&<CapabilitySettings key={projectId} projectId={projectId} choose={(name,command)=>setEdit({id:'',name,command})}/>}
       {edit && (
         <form
           onSubmit={(e) => {

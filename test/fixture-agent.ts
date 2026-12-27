@@ -85,6 +85,26 @@ function finish(stopped = false) {
     if (evidence.some(item=>item.issue.includes('越界分组'))) sources.push('fix:unselected');
     body = JSON.stringify([{sources, cause:'分页排序不稳定', prevention:'使用唯一排序键并检查跨页重复', keywords:'分页,排序'}]);
   }
+  if (text.startsWith('只读规划本次任务')) {
+    const readonly=text.includes('只读核查示例');
+    const tests=text.includes('添加测试样例')?'regression.test.ts':'';
+    if(text.includes('污染工作树'))writeFileSync(join(cwd,'demo.txt'),'unexpected');
+    body=JSON.stringify({
+      kind:readonly?'regression':'fix',repository:text.includes('其他仓库示例')?'another':'current',
+      reproduce:'复核原始文件与返回值',acceptance:'校验文件内容和重复操作',
+      command:text.includes('echo existing; exit 1')?'echo existing; exit 1':readonly?'cat demo.txt':(tests?'test -f regression.test.ts && ':'')+'cat demo.txt && ! grep -q original demo.txt',
+      stages:text.includes('分阶段验收')?[{name:'比较',mode:'compare',command:'cat demo.txt'},{name:'静态检查',mode:'candidate',command:'echo verified'}]:undefined,
+      tests,scope:readonly?'':tests?'demo.txt\nregression.test.ts':'demo.txt',
+      external:text.includes('集群回归')?'核对三节点切主和恢复耗时':'',
+    });
+  }
+  if (text.startsWith('只读规划实机回归')) {
+    const wrong=text.includes('错误版本演练');
+    body=JSON.stringify({steps:[
+      {name:'部署候选',kind:'deploy',impact:'替换模拟版本',command:'printf %s "$MAESTRO_CANDIDATE" > "$HOME/version"; echo deployed',proof:'deployed'},
+      {name:'检查版本',kind:'verify',impact:'读取模拟记录',command:wrong?'echo MAESTRO_OBSERVED_VERSION stale':'echo MAESTRO_OBSERVED_VERSION "$(cat "$HOME/version")"',proof:'MAESTRO_OBSERVED_VERSION'}
+    ],restore:'echo restored > "$HOME/version"'});
+  }
   if (text.startsWith('调查并修复缺陷')) {
     const autonomous = text.includes('AI 自主验收。');
     const before = autonomous && !text.includes('已核对的初次复现输出') ? checkDemo('before') : '';
@@ -110,6 +130,11 @@ function finish(stopped = false) {
     if (text.includes('AI 自主验收。') && body.endsWith('MAESTRO_PASS')) {
       const result = text.includes('省略复验') ? 'demo.txt = first' : checkDemo('review');
       body = '复核方法：独立检查 demo.txt 的内容\n复核输出：'+result+'\nMAESTRO_PASS';
+    }
+    const criteria=text.match(/^MAESTRO_CRITERIA (.+)$/m);
+    if(criteria&&!text.includes('模拟遗漏覆盖')){
+      const evidence=JSON.parse(criteria[1]).map(({index}:{index:number})=>({index,state:'passed',evidence:'已核对 demo.txt 和测试输出'}));
+      body='MAESTRO_COVERAGE '+JSON.stringify(evidence)+'\n'+body;
     }
     if (text.includes('缺少结论')) body = '暂未发现问题';
   }
@@ -558,6 +583,10 @@ for await (const line of jsonLines(process.stdin)) {
     });
     persist();
     appendFileSync(join(cwd, '.maestro-fixture-starts'), nativeId + '\n');
+    if (agent === 'codex' && text === '任务进度') {
+      codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
+      codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
+    }
     if (agent === 'codex') reply({ turn: { id: turn } });
     if (agent === 'agy' && text === '底栏') {
       effort = 'high';
@@ -600,8 +629,6 @@ for await (const line of jsonLines(process.stdin)) {
         update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'pending'}]});
         update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'completed'}, {content:'复核', status:'in_progress'}]});
       } else {
-        codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
-        codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
         const items = [
           {type:'subAgentActivity', id:'a', agentThreadId:'one', agentPath:'/one', kind:'started'},
           {type:'collabAgentToolCall', id:'b', tool:'spawnAgent', receiverThreadIds:['two'], prompt:'调查失败',

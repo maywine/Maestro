@@ -164,11 +164,32 @@ def fingerprint(root, target, scope, capture=None, required=()):
     return Candidate(digest.hexdigest(), tree, contents, paths)
 
 
-def run_acceptance(cwd, command, lock):
-    with tempfile.TemporaryFile() as output:
+def run_acceptance(cwd, command, lock, environment="", nodes="", version="", repositories=None):
+    with contextlib.ExitStack() as stack:
+        output = stack.enter_context(tempfile.TemporaryFile())
+        env = os.environ.copy()
+        if repositories:
+            for key in list(env):
+                if key.startswith("MAESTRO_REPO_"):
+                    del env[key]
+            env.update(repositories)
+        handles = (lock,)
+        if environment:
+            directory = Path.home() / ".local/state/maestro/environments"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            key = hashlib.sha256(environment.casefold().encode()).hexdigest()
+            lease = stack.enter_context((directory / key).open("a"))
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("测试环境正在使用，请等待当前验证结束后再授权。")
+            env["MAESTRO_ENVIRONMENT"] = environment
+            env["MAESTRO_NODES"] = nodes
+            env["MAESTRO_CANDIDATE"] = version
+            handles += (lease.fileno(),)
         with subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-                              pass_fds=(lock,)) as process:
+                              env=env, pass_fds=handles) as process:
             try:
                 code = process.wait(timeout=1800)
             except subprocess.TimeoutExpired:
@@ -241,10 +262,10 @@ def apply_candidate(candidate, scratch):
 
 
 @contextlib.contextmanager
-def temporary_checkout(cwd, path, head, candidate=None):
-    options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null") if candidate else ()
+def temporary_checkout(cwd, path, head, candidate=None, empty=False):
+    options = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null") if candidate or empty else ()
     try:
-        checkout = ("--no-checkout",) if candidate else ()
+        checkout = ("--no-checkout",) if candidate or empty else ()
         git(cwd, *options, "worktree", "add", "-q", "--detach", *checkout, str(path), head)
         if candidate:
             git(path, *options, "read-tree", candidate.tree)
@@ -258,14 +279,14 @@ def temporary_checkout(cwd, path, head, candidate=None):
             git(cwd, *options, "worktree", "remove", "--force", str(path))
 
 
-def accept_candidate(root, prefix, head, candidate, command, lock):
+def accept_candidate(root, prefix, head, candidate, command, lock, environment="", nodes=""):
     with tempfile.TemporaryDirectory(prefix="maestro-accept-") as directory:
         scratch = Path(directory).resolve() / "checkout"
         with temporary_checkout(root, scratch, head, candidate):
             target = scratch / prefix
             if not target.is_dir() or target.resolve() != target:
                 raise ValueError("检出版本缺少项目目录，或目录包含符号链接。")
-            result = run_acceptance(target, command, lock)
+            result = run_acceptance(target, command, lock, environment, nodes, candidate.fingerprint)
             check_index(scratch)
             if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != candidate.tree
                     or checkout_contents(scratch) != candidate.contents):
@@ -300,13 +321,196 @@ def replay_check(request, cwd, prefix, candidate=None):
             return dict(exitCode=code, output=output)
 
 
+def history_result(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            match = re.search(r"(?m)^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$", value[:640])
+            if not match or len(re.findall(r"(?m)^Process exited with code ", value)) > 1:
+                return None
+            return int(match[1]), value
+    if not isinstance(value, dict):
+        return None
+    meta = value.get("metadata") or {}
+    code = value.get("exit_code", meta.get("exit_code") if isinstance(meta, dict) else None)
+    if type(code) is not int or value.get("session_id"):
+        return None
+    return code, str(value.get("output", ""))
+
+
+def history_tags(text):
+    topics = {
+        "故障切换": r"切主|故障转移|高可用|failover|switchover|重连|reconnect|\bcdc\b",
+        "升级": r"升级|upgrade|预检|precheck",
+        "数据迁移": r"迁移|migration|postgres|etcd",
+        "磁盘": r"磁盘|disk|盘符",
+        "分页": r"分页|pagination|paging",
+        "并发": r"并发|竞态|race|concurrent|goroutine",
+        "性能": r"性能|压测|吞吐|延迟|benchmark|latency",
+        "集群": r"节点|集群|cluster|node",
+        "国际化": r"国际化|i18n|翻译",
+    }
+    return [tag for tag, pattern in topics.items() if re.search(pattern, text, re.I)]
+
+
+def history_command(command):
+    if len(command) > 220 or "\n" in command or ".." in command.replace("/...", ""):
+        return False
+    return bool(re.fullmatch(r"(?:go (?:test|vet)(?: (?:-(?:v|short|race|count=\d+)|-run[ =]\^?Test[\w/]+\$?|\./[\w./-]+))+|"
+                             r"\./run-ut\.sh [\w.-][\w./-]*_test\.go|make (?:unittest|validate|test|check|lint)|"
+                             r"npm (?:test|run (?:lint|check|typecheck))|(?:python3 -m )?pytest [\w.-][\w./-]*\.py)", command))
+
+
+def history_arguments(payload):
+    if payload.get("type") == "function_call" and payload.get("name") == "exec_command":
+        return json.loads(payload["arguments"])
+    if payload.get("type") != "custom_tool_call" or payload.get("name") != "exec":
+        return None
+    wrapper = re.fullmatch(r'\s*text\(\s*await tools\.exec_command\((\{[^{}]+\})\)\s*\);?\s*', payload["input"])
+    if not wrapper:
+        return None
+    return json.loads(re.sub(r'([{,]\s*)(cmd|workdir|yield_time_ms|max_output_tokens)\s*:', r'\1"\2":', wrapper[1]))
+
+
+def test_history(cwd):
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    hints, stats = [], {}
+    budget = 36 * 1024 * 1024
+    try:
+        import sqlite3
+        db = max(home.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime_ns, default=None)
+        if not db:
+            return dict(hints=[], methods=[])
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
+            paths = connection.execute("SELECT DISTINCT rollout_path FROM threads WHERE cwd=? ORDER BY updated_at DESC LIMIT 80", (str(cwd),)).fetchall()
+        for (name,) in paths:
+            if not isinstance(name, str):
+                continue
+            path = Path(name).resolve()
+            if home not in path.parents or path.suffix != ".jsonl" or not path.is_file():
+                continue
+            try:
+                with path.open("rb") as log:
+                    sample = log.read(min(65536, budget))
+                    size = path.stat().st_size
+                    if size > len(sample):
+                        log.seek(max(len(sample), size - 1536 * 1024))
+                        sample += b"\n" + log.read(min(budget - len(sample), 1536 * 1024))
+            except OSError:
+                continue
+            budget -= len(sample)
+            calls, failed, topics = {}, set(), []
+            for line in sample.splitlines():
+                try:
+                    payload = json.loads(line)["payload"]
+                    kind = payload.get("type")
+                    key = payload.get("call_id")
+                    if kind == "user_message":
+                        topics = history_tags(str(payload.get("message", ""))[:2000])
+                        continue
+                    args = history_arguments(payload)
+                    if args is not None:
+                        if args.get("workdir") and Path(args["workdir"]).resolve() != cwd:
+                            continue
+                        command = args["cmd"].strip()
+                        prefix = re.match(r"^(go test(?: -(?:short|race|v|count=\d+))* \./[\w./-]+)(?: |$)", command)
+                        hint = prefix[1] if prefix else command
+                        if len(hints) < 8 and history_command(hint) and hint not in hints:
+                            hints.append(hint)
+                        if key and history_command(command):
+                            calls[key] = (command, topics)
+                    elif kind in ("function_call_output", "custom_tool_call_output") and key in calls:
+                        command, tags = calls.pop(key)
+                        result = history_result(payload.get("output"))
+                        if result is None:
+                            continue
+                        code, output = result
+                        if code < 0 or code in (75, 126, 127) or re.search(r"no tests (?:to run|found|ran|collected)|ran 0 tests", output, re.I):
+                            continue
+                        if "[no test files]" in output and not re.search(r"(?m)^ok\s+", output):
+                            continue
+                        if command not in stats and len(stats) >= 240:
+                            continue
+                        item = stats.setdefault(command, dict(command=command, passed=0, failed=0, caught=0,
+                                                              topics=[], source="codex"))
+                        if code:
+                            failed.add(command)
+                            item["failed"] += 1
+                        else:
+                            item["passed"] += 1
+                            if command in failed:
+                                item["caught"] += 1
+                                failed.remove(command)
+                            item["topics"] = sorted(set(item["topics"] + tags + history_tags(command)))
+                except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError):
+                    continue
+            if not budget:
+                break
+    except (OSError, ImportError, RuntimeError):
+        pass
+    except sqlite3.Error:
+        pass
+    return dict(hints=hints, methods=[v for v in stats.values() if v["passed"]])
+
+
+
+def baseline_check(request, root, head, prefix, lock):
+    tree = request["tree"]
+    if tree.get("parent"):
+        if tree.get("gitlab", {}).get("head") != head:
+            raise ValueError("MR 版本与任务不一致。")
+        raw = git(root, "--no-replace-objects", "cat-file", "commit", head).stdout
+        parents = [row[7:].decode("ascii") for row in raw.split(b"\n\n", 1)[0].splitlines() if row.startswith(b"parent ")]
+        if not parents or value(root, "--no-replace-objects", "cat-file", "-t", parents[0]) != "commit":
+            raise ValueError("未找到 MR 第一父提交，请补齐提交历史。")
+        head = parents[0]
+    tests = tree.get("baselineTests", "")
+    candidate = None
+    if tests:
+        candidate = fingerprint(root, root / prefix, tree["scope"])
+        if candidate.fingerprint != tree.get("expectedFingerprint"):
+            raise ValueError("回归测试版本发生变化，无法比较。")
+    with tempfile.TemporaryDirectory(prefix="maestro-baseline-") as directory:
+        scratch = Path(directory).resolve() / "checkout"
+        with temporary_checkout(root, scratch, head, empty=True):
+            git(scratch, "--no-replace-objects", "read-tree", head)
+            if candidate:
+                for name in tests.splitlines():
+                    path = prefix + name
+                    if path not in candidate.paths or not (root / path).is_file():
+                        raise ValueError("未找到本轮修改的回归测试文件 " + name)
+                    git(scratch, "--no-replace-objects", "--literal-pathspecs", "restore", "--staged",
+                        "--source=" + candidate.tree, "--", path)
+            git(scratch, "--no-replace-objects", "checkout-index", "--all")
+            target = scratch / prefix
+            if not target.is_dir() or target.resolve() != target:
+                raise ValueError("基准缺少项目目录。")
+            original = checkout_contents(scratch)
+            if request["key"] == "planning":
+                check_index(root)
+                if checkout_contents(root) != original or value(root, "write-tree") != value(root, "rev-parse", head + "^{tree}"):
+                    raise ValueError("只读阶段工作树偏离基准，请核对并恢复后再试。")
+                return test_history(Path.cwd()) if tree.get("history") else dict(hints=[])
+            revision = candidate.fingerprint if candidate else head
+            if tree.get("expectedFingerprint", revision) != revision:
+                raise ValueError("基准版本已变化，停止验证。")
+            index = value(scratch, "write-tree")
+            code, output = run_acceptance(target, request["message"]["text"], lock, tree.get("environment"), tree.get("nodes", ""), revision)
+            check_index(scratch)
+            if (value(scratch, "rev-parse", "HEAD") != head or not index or value(scratch, "write-tree") != index
+                    or checkout_contents(scratch) != original):
+                raise ValueError("命令修改了基准内容，结果无效。")
+            return dict(exitCode=code, output=output, fingerprint=head if tree.get("parent") else revision)
+
+
 def fix_inspection(request, cwd, root, branch):
     stage = request["key"]
     prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
     replay = request["tree"].get("replay")
     if replay and stage in ("reproducing", "reference"):
         return replay_check(request, cwd, prefix)
-    if stage not in ("preparing", "resuming", "checking", "verifying"):
+    if stage not in ("preparing", "resuming", "checking", "verifying", "planning", "baseline"):
         raise ValueError("未知的缺陷修复阶段。")
     base = value(cwd, "symbolic-ref", "-q", "HEAD")
     head = request["tree"].get("head")
@@ -366,6 +570,10 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         if stage in ("preparing", "resuming"):
             return dict(head=head, tree=dict(id=request["id"], cwd=str(target), base=base,
                                              branch=branch[len("refs/heads/"):]))
+        if stage in ("planning", "baseline"):
+            result = baseline_check(request, root, head, prefix, lock)
+            validate()
+            return result
         scope = request["tree"]["scope"]
         before = fingerprint(root, target, scope)
         if stage == "verifying":
@@ -381,7 +589,7 @@ def inspect_fix_tree(request, cwd, root, branch, base, head, prefix):
         if replay:
             result = replay_check(request, cwd, prefix, root)
         else:
-            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock)
+            code, output = accept_candidate(root, prefix, head, before, request["message"]["text"], lock, request["tree"].get("environment"), request["tree"].get("nodes", ""))
             result = dict(exitCode=code, output=output)
         validate()
         if fingerprint(root, target, scope) != before:
@@ -661,6 +869,177 @@ def recent_fixes(cwd):
     return fixes
 
 
+
+def project_capabilities(cwd, head):
+    if not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head) or value(cwd, "--no-replace-objects", "cat-file", "-t", head) != "commit":
+        raise ValueError("无法读取项目验证能力对应的提交。")
+    files = git(cwd, "--no-replace-objects", "ls-tree", "-r", "-z", "-l", head, "--", ".").stdout
+    entries = {}
+    for entry in files.split(b"\0"):
+        if not entry:
+            continue
+        meta, raw = entry.split(b"\t", 1)
+        mode, kind, sha, size = meta.split()
+        name = raw.decode("utf-8", "replace")
+        if kind == b"blob" and mode in (b"100644", b"100755") and re.fullmatch(r"[\w./@+-]{1,180}", name):
+            entries[name] = (sha.decode(), int(size), mode == b"100755")
+    rows, seen = [], set()
+
+    def add(category, label, source, command=""):
+        key = (category, label, command)
+        if key not in seen and len(rows) < 80:
+            rows.append(dict(category=category, label=label, source=source, command=command))
+            seen.add(key)
+
+    def content(name):
+        sha, size, _ = entries[name]
+        if size > 256 * 1024:
+            return ""
+        return git(cwd, "--no-replace-objects", "cat-file", "blob", sha).stdout.decode("utf-8", "replace")
+
+    if "go.mod" in entries:
+        add("test", "Go 短测试", "go.mod", "go test -short ./...")
+        add("test", "Go 竞态检测", "go.mod", "go test -race ./...")
+        add("static", "Go 静态检查", "go.mod", "go vet ./...")
+    if "pytest.ini" in entries:
+        add("test", "pytest", "pytest.ini", "python3 -m pytest")
+    if "package.json" in entries:
+        try:
+            scripts = json.loads(content("package.json")).get("scripts", {})
+            for name in sorted(scripts):
+                if re.fullmatch(r"(?:test|lint|check|typecheck|validate|i18n)(?:[:.-][\w.-]+)*", name):
+                    add("test" if name.startswith("test") else "static", name, "package.json", "npm run " + name)
+        except (ValueError, AttributeError, TypeError):
+            pass
+    configs = []
+    for name in sorted(entries, key=lambda path: (path.count("/"), path)):
+        short = name.rsplit("/", 1)[-1]
+        lower = name.lower()
+        if name == ".gitlab-ci.yml":
+            add("ci", "GitLab CI", name)
+        if short.startswith("Jenkinsfile"):
+            add("ci", "Jenkins", name)
+        if name.startswith(".github/workflows/") and lower.endswith((".yaml", ".yml")):
+            add("ci", "GitHub Actions", name)
+        if "/migrations/" in "/" + lower and lower.endswith((".sql", ".go", ".py")):
+            add("database", "数据库迁移", name)
+        if re.search(r"(^|[-_/])(ha|upgrade|failover|cluster|deploy|lab|sds)([-_/.]|$)", lower) and lower.endswith((".sh", ".yaml", ".yml")):
+            add("lab", "实机或集群脚本", name)
+        if short in ("run-ut.sh", "run-tests.sh", "check-all.sh", "validate.sh", "test.sh", "lint.sh") and entries[name][2]:
+            add("test" if "test" in short or "ut." in short else "static", short, name, "./" + name)
+        if name in ("go.mod", "AGENTS.md", "Makefile", "GNUmakefile", ".gitlab-ci.yml", "pyproject.toml", "package.json") or short.startswith(("Jenkinsfile", "README", "docker-compose", "compose.")) or name.startswith((".github/workflows/", "docs/")) and lower.endswith((".md", ".yml", ".yaml")):
+            configs.append(name)
+    for name in configs[:36]:
+        data = content(name)
+        if name in ("Makefile", "GNUmakefile"):
+            for target in re.findall(r"(?m)^([a-zA-Z][\w.-]*)\s*:", data):
+                if re.fullmatch(r"(?:test|unittest|unit-test|check|validate|lint|vet|i18n|race|e2e|integration)(?:[-._][\w.-]+)?", target):
+                    category = "lab" if target.startswith(("e2e", "integration")) else "test" if "test" in target or "race" in target else "static"
+                    add(category, target, name, "make " + target if category != "lab" else "")
+        for raw in re.findall(r"(?<![\w./-])(?:go test(?: -(?:race|short|v|count=\d+))* \./[\w./-]+|make (?:unittest|test|validate|check|lint)|npm test|python3 -m pytest)(?![\w./-])", data):
+            if len(raw) <= 140 and ".." not in raw.replace("/...", ""):
+                add("test" if "test" in raw else "static", raw[5:] if raw.startswith("make ") else raw, name, raw)
+        for regex, label in [(r"postgres(?:ql)?|lib/pq|jackc/pgx", "PostgreSQL"), (r"\betcd\b", "etcd"), (r"\bmysql\b", "MySQL"), (r"\bredis\b", "Redis")]:
+            if re.search(regex, data, re.I):
+                add("database", label, name)
+        if re.search(r"多节点|主备切换|故障注入|实机|failover|high availability", data, re.I):
+            add("lab", "高可用与故障恢复", name)
+    tools = [tool for tool in ("go", "make", "python3", "pytest", "node", "npm", "psql", "etcdctl", "docker", "podman", "glab", "jenkins-cli") if shutil.which(tool)]
+    return dict(head=head, items=rows, tools=tools)
+
+
+
+
+def joint_checkout(member, directory):
+    cwd = Path(member["project"]["cwd"]).resolve()
+    alias = member["alias"]
+    if not re.fullmatch("[A-Z][A-Z0-9_]{0,29}", alias):
+        raise ValueError("请检查仓库代号。")
+    scratch = directory / alias
+    scratch.mkdir()
+    prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+    fmt = value(cwd, "rev-parse", "--show-object-format")
+    if fmt not in ("sha1", "sha256"):
+        raise ValueError("无法确认 Git 对象格式。")
+    objects = value(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    if not Path(objects).is_absolute() or "\n" in objects:
+        raise ValueError("无法核对 Git 对象目录。")
+    git(scratch, "init", "-q", "--object-format=" + fmt)
+    (scratch / ".git/objects/info/alternates").write_text(objects + "\n")
+    opts = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null")
+    revisions = []
+    env = dict(os.environ, GIT_AUTHOR_NAME="Maestro", GIT_COMMITTER_NAME="Maestro",
+               GIT_AUTHOR_EMAIL="joint@localhost", GIT_COMMITTER_EMAIL="joint@localhost",
+               GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
+
+    def commit(tree, *parents):
+        args = [arg for parent in parents for arg in ("-p", parent)]
+        return git(scratch, *opts, "commit-tree", tree, *args, "-m", "joint check", env=env).stdout.decode().strip()
+
+    if member.get("source"):
+        original = capture_fix(cwd, prefix, member["head"], member["source"], directory / ("capture-" + alias))
+        revisions.append(commit(original.tree, member["head"]))
+    for reference in member.get("refs") or []:
+        sha = reference["head"]
+        if value(scratch, *opts, "cat-file", "-t", sha) != "commit":
+            raise ValueError(alias + " 缺少待审提交，请先取回 Git 对象。")
+        revisions.append(sha)
+    head = revisions[0]
+    for sha in revisions[1:]:
+        merged = git(scratch, *opts, "merge-tree", "--write-tree", head, sha, check=False)
+        if merged.returncode:
+            raise ValueError(alias + " 联合版本存在冲突、历史缺失或 Git 不支持 merge-tree --write-tree。请核对版本。")
+        head = commit(merged.stdout.decode().strip(), head, sha)
+    tree = value(scratch, *opts, "rev-parse", head + "^{tree}")
+    if not tree or member.get("tree", tree) != tree:
+        raise ValueError(alias + " 的组合内容已变化，请重新预览。")
+    git(scratch, *opts, "checkout", "-q", "--detach", head)
+    target = scratch / prefix
+    if not target.is_dir() or target.resolve() != target:
+        raise ValueError(alias + " 的组合版本缺少有效项目目录。")
+    check_index(scratch)
+    return scratch, target, head, tree, checkout_contents(scratch)
+
+
+def joint_check(plan):
+    with tempfile.TemporaryDirectory(prefix="maestro-joint-") as temp:
+        directory = Path(temp).resolve()
+        snapshots = [joint_checkout(m, directory) for m in plan["members"]]
+        result = dict(trees=[s[3] for s in snapshots])
+        if not plan["command"]:
+            return result
+        paths = {"MAESTRO_REPO_" + m["alias"]: str(s[1]) for m, s in zip(plan["members"], snapshots)}
+        lock = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY)
+        lab = plan.get("lab") or {}
+        fingerprint = hashlib.sha256("\n".join(result["trees"]).encode()).hexdigest()
+        try:
+            args = (lock, lab.get("name"), lab.get("nodes"), fingerprint, paths)
+            try:
+                code, output = run_acceptance(snapshots[0][1], plan["command"], *args)
+            finally:
+                if lab.get("restore"):
+                    restore_code, restore_output = run_acceptance(snapshots[0][1], lab["restore"], *args)
+                    result.update(restoreCode=restore_code, restoreOutput=restore_output)
+        finally:
+            os.close(lock)
+        if lab and not code:
+            versions = [line.strip() for line in output.splitlines() if line.strip().startswith("MAESTRO_OBSERVED_VERSION ")]
+            if versions != ["MAESTRO_OBSERVED_VERSION " + fingerprint]:
+                code, output = 1, "无法确认实机组合版本。\n" + output
+        for member, (scratch, _, head, tree, contents) in zip(plan["members"], snapshots):
+            check_index(scratch)
+            if (value(scratch, "rev-parse", "HEAD") != head or value(scratch, "write-tree") != tree
+                    or checkout_contents(scratch) != contents):
+                raise ValueError(member["alias"] + " 的联合版本被命令修改。")
+            if member.get("source"):
+                cwd = Path(member["project"]["cwd"]).resolve()
+                prefix = os.fsdecode(git(cwd, "rev-parse", "--show-prefix").stdout).rstrip("\n")
+                capture_fix(cwd, prefix, member["head"], member["source"], directory / ("verify-" + member["alias"]))
+        result.update(exitCode=code, output=output)
+        return result
+
+
+
 def main():
     request = json.load(sys.stdin)
     if request["mode"] in ("releaseCommit", "releasePreview"):
@@ -674,6 +1053,12 @@ def main():
         return
     if request["mode"] in ("fixBatchCheck", "fixBatchDeliver"):
         print(json.dumps(check_batch(request, Path.cwd().resolve())))
+        return
+    if request["mode"] == "jointCheck":
+        print(json.dumps(joint_check(request["joint"])))
+        return
+    if request["mode"] == "projectCapabilities":
+        print(json.dumps(project_capabilities(Path.cwd(), request["tree"]["head"])))
         return
     if request["mode"] == "fixBatchBase":
         cwd = Path.cwd()

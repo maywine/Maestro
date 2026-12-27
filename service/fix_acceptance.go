@@ -97,7 +97,7 @@ func (sv *server) checkAcceptanceEvidence(f *fixRun, j job, summary string) erro
 			}
 			continue
 		}
-		if e.Key != beforeKey && !e.Execution.Failed && strings.Contains(output, after) {
+		if e.Key != beforeKey && !e.Execution.Failed && strings.Contains(output, after) && !noTestsRan(output) {
 			if !review && f.Reproduction == "" {
 				f.Reproduction = before
 			}

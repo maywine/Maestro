@@ -1,16 +1,24 @@
 import type {FixSummary, GitLabVersion} from './types.ts';
 
+export interface MRMetadata {
+  title?:string; description?:string; reviewers?:string; assignees?:string;
+  labels?:string; milestone?:string; squash?:boolean; removeSource?:boolean;
+}
 export interface ShipPolicy {
+  metadata?:MRMetadata;
   title:string; branch:string; target:string; remoteKey:string; repo:string;
   push:boolean; jenkins:string; trigger:boolean; review:boolean; reply:boolean; resolve:boolean; limit:number; archive:boolean;
 }
 export interface Shipment extends ShipPolicy {
+  errors?:number;lastChecked?:number;openThreads?:number;
   canPublishCommit?:boolean;
+  recheck?:import('./types.ts').VerificationPlan;
+  needsLab?:boolean;
   pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;
   snapshot:{id:string;scope:string;fingerprint:string}; template:{aiAcceptance?:boolean;command:string;scope:string;extra?:string};
-  checks:{name:string;url:string;state:string}[] | null; repairs:string[] | null; history:string[] | null;
+  checks:{name:string;url:string;state:string;optional?:boolean}[] | null; repairs:string[] | null; history:string[] | null;
 }
 export interface Efficiency extends FixSummary {
   service?:string;

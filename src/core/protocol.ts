@@ -43,7 +43,8 @@ export interface Job {
   measureUsage?: boolean;
   literalPrompt?: boolean;
   ship?: {jenkins:string;commit:string;jenkinsQueueId?:number;jenkinsBuild?:number};
-  mode: 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
+  joint?:import('./types.ts').JointPlan;
+  mode: 'jointCheck' | 'projectCapabilities' | 'preventionScan' | 'releasePreview' | 'releaseCommit' | 'releaseOrigin' | 'releaseTarget' | 'releaseValidate' | 'releasePush' | 'releasePoll' | 'releaseReply' | 'releaseTrigger' | 'releasePreflight' | 'releaseJenkins' | 'fixBatchDeliver' | 'fixDeliveryVerify' | 'fixBatchCheck' | 'fixBatchBase' | 'causeCommits' | 'replayCommits' | 'replayResolve' | 'fixInspect' | 'treeClean' | 'treeInspect' | 'send' | 'probe' | 'diagnostics' | 'models' | 'commands' | 'list' | 'inspect' | 'read' | 'recover' | 'codexStatus' | 'agyStatus' | 'agyQuota' | 'questionHistory' | 'goalStatus';
   agent: Agent;
   project: AgentProject;
   message: { text: string; images: ImageData[] };
@@ -269,6 +270,12 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  jointPreview:import('./types.ts').JointPlan;
+  jointList:import('./types.ts').JointRun[];
+  jointStart:string;
+  jointFix:string;
+  manageLabs:import('./types.ts').LabCatalog;
+  projectCapabilities:import('./types.ts').ProjectCapabilities;
   shipList: Shipment[];
   shipPreview: Shipment;
   shipStart: string;
@@ -279,6 +286,8 @@ export interface RpcResults {
   evaluationList: Evaluation;
   evaluationSave: boolean;
   fixStartAdvanced: string;
+  fixPlanStart: string;
+  fixBatchPlanStart: string;
   fixStartAI: string;
   replayCompare: string;
   sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };

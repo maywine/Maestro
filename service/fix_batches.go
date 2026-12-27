@@ -38,6 +38,7 @@ type batchIssue struct {
 
 type fixBatchPlan struct {
 	AIAcceptance bool         `json:"aiAcceptance,omitempty"`
+	Automatic    bool         `json:"automatic,omitempty"`
 	AutoDeliver  bool         `json:"autoDeliver,omitempty"`
 	AutoCheck    bool         `json:"autoCheck,omitempty"`
 	Name         string       `json:"name"`
@@ -50,6 +51,9 @@ type fixBatchPlan struct {
 }
 
 func (plan *fixBatchPlan) spec(item batchIssue) fixSpec {
+	if plan.Automatic {
+		return fixSpec{Issue: item.Issue, Acceptance: item.Acceptance, Scope: item.Scope, Agent: plan.Agent, Limit: plan.Limit, Planning: planningOptions{Kind: "fix"}}
+	}
 	return fixSpec{Issue: item.Issue, Acceptance: item.Acceptance, Scope: item.Scope, Agent: plan.Agent, AIAcceptance: plan.AIAcceptance, Command: plan.Command, Limit: plan.Limit}
 }
 
@@ -57,13 +61,16 @@ func (plan *fixBatchPlan) validate() error {
 	if plan == nil || !validFixText(plan.Name, 80) || !commitPattern.MatchString(plan.Base.Head) || plan.Parallel < 1 || plan.Parallel > 3 || len(plan.Items) < 2 || len(plan.Items) > 20 {
 		return errors.New("请核对批次名称、基准、并发数和缺陷数量。每批可安排 2 至 20 个缺陷，并发数为 1 至 3。")
 	}
-	if plan.AIAcceptance && (plan.AutoCheck || plan.AutoDeliver) {
-		return errors.New("集成验收需要固定的项目命令。")
+	if plan.AIAcceptance && (plan.Automatic || plan.AutoCheck || plan.AutoDeliver) {
+		return errors.New("AI 自主验收不能同时启用逐项规划或集成验收。")
+	}
+	if plan.Automatic && (plan.AutoCheck && plan.Command == "" || plan.Command != "" && !validFixText(plan.Command, 16000) || plan.AutoDeliver && !plan.AutoCheck) {
+		return errors.New("自动集成验收需要单独选择批次命令。")
 	}
 	seen := map[string]int{}
 	for i, item := range plan.Items {
 		spec := plan.spec(item)
-		if !spec.valid() || strings.ContainsAny(item.Issue, "\r\n") {
+		if plan.Automatic && !spec.canPlan() || !plan.Automatic && !spec.valid() || strings.ContainsAny(item.Issue, "\r\n") {
 			return fmt.Errorf("请检查第 %d 项的缺陷描述、验收条件、修改范围和运行设置。", i+1)
 		}
 		key := strings.ToLower(strings.TrimSpace(item.Issue))
@@ -138,9 +145,18 @@ func (sv *server) fixBatchRequest(ctx context.Context, method string, p params) 
 	switch method {
 	case "fixBatchDeliver":
 		return sv.deliveryRequest(ctx, p, false)
-	case "fixBatchStart", "fixBatchStartAI", "fixBatchAutoStart", "fixBatchDeliveryStart":
-		if p.FixBatch == nil || p.FixBatch.AIAcceptance != (method == "fixBatchStartAI") ||
-			p.FixBatch.AutoCheck != (method == "fixBatchAutoStart" || method == "fixBatchDeliveryStart") || p.FixBatch.AutoDeliver != (method == "fixBatchDeliveryStart") {
+	case "fixBatchPlanStart":
+		if p.FixBatch == nil || !p.FixBatch.Automatic {
+			return nil, errors.New("请核对逐项规划方式。")
+		}
+		return sv.startFixBatch(ctx, p)
+	case "fixBatchStartAI":
+		if p.FixBatch == nil || !p.FixBatch.AIAcceptance {
+			return nil, errors.New("请核对 AI 自主验收的授权。")
+		}
+		return sv.startFixBatch(ctx, p)
+	case "fixBatchStart", "fixBatchAutoStart", "fixBatchDeliveryStart":
+		if p.FixBatch == nil || p.FixBatch.Automatic || p.FixBatch.AIAcceptance || p.FixBatch.AutoCheck != (method != "fixBatchStart") || p.FixBatch.AutoDeliver != (method == "fixBatchDeliveryStart") {
 			return nil, errors.New("请核对自动集成验收的授权。")
 		}
 		return sv.startFixBatch(ctx, p)
@@ -208,6 +224,10 @@ func (sv *server) startFixBatch(ctx context.Context, p params) (string, error) {
 		var ids []string
 		for _, item := range plan.Items {
 			f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: plan.spec(item), Batch: p.ID, BaseHead: base.Head, BaseBranch: base.Branch}
+			f.rememberRequest()
+			if plan.Automatic {
+				f.BatchCommand = plan.Command
+			}
 			ids = append(ids, f.ID)
 			f.begin("queued")
 			if err := f.insert(tx); err != nil {
@@ -297,7 +317,7 @@ func (j *journal) batchReport(cwd, id string) (fixBatchReport, error) {
 		}
 		for _, f := range runs {
 			report.AIAcceptance = f.AIAcceptance
-			report.CheckCommand = f.Command
+			report.CheckCommand = f.integrationCommand()
 			report.Base = fixBatchBase{Head: f.BaseHead, Branch: f.BaseBranch}
 			item := fixBatchItem{fixSummary: f.summary(), Reworks: f.Reworks}
 			switch f.Phase {
@@ -305,7 +325,7 @@ func (j *journal) batchReport(cwd, id string) (fixBatchReport, error) {
 				item.fixChanges = f.fixChanges
 			case "blocked", "closed":
 				item.Reason = f.last().Detail
-			case "implementing", "reviewing":
+			case "implementing", "reviewing", "planning", "labPlanning":
 				sessionID := f.Main
 				if f.Phase == "reviewing" {
 					sessionID = f.Reviewer

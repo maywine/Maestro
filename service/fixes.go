@@ -42,23 +42,25 @@ func (v gitLabVersion) valid() bool {
 }
 
 type fixSpec struct {
-	AIAcceptance bool          `json:"aiAcceptance,omitempty"`
-	TestPath     string        `json:"testPath,omitempty"`
-	Extra        string        `json:"extra,omitempty"`
-	RetryInfra   bool          `json:"retryInfra,omitempty"`
-	Regression   bool          `json:"regression,omitempty"`
-	Guidance     string        `json:"guidance,omitempty"`
-	Replay       replayTrial   `json:"replay,omitzero"`
-	GitLab       gitLabVersion `json:"gitlab,omitzero"`
-	Issue        string        `json:"issue"`
-	Acceptance   string        `json:"acceptance"`
-	Scope        string        `json:"scope"`
-	Agent        string        `json:"agent"`
-	Command      string        `json:"command"`
-	Limit        int           `json:"limit"`
+	AIAcceptance bool            `json:"aiAcceptance,omitempty"`
+	Planning     planningOptions `json:"planning,omitzero"`
+	TestPath     string          `json:"testPath,omitempty"`
+	Extra        string          `json:"extra,omitempty"`
+	RetryInfra   bool            `json:"retryInfra,omitempty"`
+	Regression   bool            `json:"regression,omitempty"`
+	Guidance     string          `json:"guidance,omitempty"`
+	Replay       replayTrial     `json:"replay,omitzero"`
+	GitLab       gitLabVersion   `json:"gitlab,omitzero"`
+	Issue        string          `json:"issue"`
+	Acceptance   string          `json:"acceptance"`
+	Scope        string          `json:"scope"`
+	Agent        string          `json:"agent"`
+	Command      string          `json:"command"`
+	Limit        int             `json:"limit"`
 }
 
 type fixStep struct {
+	Stage       string `json:"stage,omitempty"`
 	Phase       string `json:"phase"`
 	Started     int64  `json:"started"`
 	Ended       int64  `json:"ended,omitempty"`
@@ -68,6 +70,36 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	Methods         []verificationMethod `json:"methods,omitempty"`
+	Coverage        []criterionResult    `json:"coverage,omitempty"`
+	AutoShip        *shipPolicy          `json:"autoShip,omitempty"`
+	Destination     *shipPolicy          `json:"destination,omitempty"`
+	DeliveryProblem string               `json:"deliveryProblem,omitempty"`
+	Team            string               `json:"team,omitempty"`
+	labParent       bool
+	DraftLab        bool                 `json:"draftLab,omitempty"`
+	LabPlan         *labPlan             `json:"labPlan,omitempty"`
+	LabResults      []labResult          `json:"labResults,omitempty"`
+	LabAnalysis     *checkComparison     `json:"labAnalysis,omitempty"`
+	LabPermit       labPermit            `json:"permit,omitzero"`
+	LabProfile      *labProfile          `json:"labProfile,omitempty"`
+	RestoreCheck    *checkEvidence       `json:"restoreCheck,omitempty"`
+	Capabilities    *projectCapabilities `json:"capabilities,omitempty"`
+	StageRuns       []stageRun           `json:"stageRuns,omitempty"`
+	stageName       string
+	ParentCheck     *checkEvidence    `json:"parentCheck,omitempty"`
+	MRComparison    *checkComparison  `json:"mrComparison,omitempty"`
+	Analysis        *checkComparison  `json:"analysis,omitempty"`
+	BatchCommand    string            `json:"batchCommand,omitempty"`
+	Request         *fixSpec          `json:"request,omitempty"`
+	Plan            *verificationPlan `json:"plan,omitempty"`
+	Approved        bool              `json:"approved,omitempty"`
+	Baseline        *checkEvidence    `json:"baseline,omitempty"`
+	LocalCheck      *checkEvidence    `json:"localCheck,omitempty"`
+	LabCheck        *checkEvidence    `json:"labCheck,omitempty"`
+	AwaitingLab     bool              `json:"awaitingLab,omitempty"`
+	LabCommand      string            `json:"labCommand,omitempty"`
+	HistoryHints    []string          `json:"historyHints,omitempty"`
 	fixChanges
 	Reproduction       string   `json:"reproduction,omitempty"`
 	InheritedDecisions []string `json:"inheritedDecisions,omitempty"`
@@ -252,11 +284,12 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 	var launch bool
 	err := sv.j.transact(func(tx *sql.Tx) error {
 		f, err := readFix(tx.QueryRow("SELECT data,interventions,stopping FROM fix_runs WHERE id=?", p.ID))
-		if method == "fixStartAI" || method == "fixStartAdvanced" || method == "fixStart" || method == "fixStartFromMR" || method == "fixStartWithGuidance" {
-			if !p.Fix.valid() || p.Fix.AIAcceptance != (method == "fixStartAI") || p.Fix.Replay != (replayTrial{}) {
+		if method == "fixStartAI" || method == "fixPlanStart" || method == "fixStartAdvanced" || method == "fixStart" || method == "fixStartFromMR" || method == "fixStartWithGuidance" {
+			planning := method == "fixPlanStart"
+			if p.Fix == nil || p.Fix.AIAcceptance != (method == "fixStartAI") || p.Fix.Replay != (replayTrial{}) || planning && !p.Fix.canPlan() || !planning && (!p.Fix.valid() || p.Fix.Planning != (planningOptions{})) {
 				return errors.New("请检查缺陷、验收条件、授权范围、验收方式和返修次数")
 			}
-			advanced := method == "fixStartAdvanced" || method == "fixStartAI"
+			advanced := method == "fixStartAdvanced" || planning || method == "fixStartAI"
 			if !advanced && (p.Fix.Extra != "" || p.Fix.RetryInfra || p.Fix.Regression) {
 				return errors.New("请核对附加验收设置。")
 			}
@@ -269,7 +302,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				return errors.New("请刷新 GitLab MR 并核对提交版本。")
 			}
 			if err == nil {
-				if f.Project != p.Project || f.fixSpec != *p.Fix {
+				if f.Project != p.Project || f.original() != *p.Fix {
 					return errors.New("此编号已用于其他修复任务")
 				}
 				return nil
@@ -278,6 +311,7 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				return err
 			}
 			run = fixRun{ID: p.ID, Project: p.Project, fixSpec: *p.Fix}
+			run.rememberRequest()
 			run.begin("preparing")
 			launch = true
 			return run.insert(tx)
@@ -304,8 +338,8 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 		switch p.Key {
 		case "close":
 			f.conclude("closed", "已结束任务，保留工作树和会话。")
-		case "resume":
-			if f.Tree == nil || !validFixText(p.Answer, 2000) {
+		case "resume", "approveDelivery", "approve", "lab", "replan", "planLab", "executeLab":
+			if f.Tree == nil || (p.Key == "resume" || p.Key == "replan") && !validFixText(p.Answer, 2000) {
 				return errors.New("请检查工作树和继续执行的说明")
 			}
 			if f.Replay.Batch != "" {
@@ -318,6 +352,9 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 				}
 			}
 			for _, id := range []string{f.Main, f.Reviewer} {
+				if id == "" && f.Request != nil && !f.Approved {
+					continue
+				}
 				s, err := load(tx, id)
 				if err != nil {
 					return err
@@ -338,8 +375,73 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 					return errors.New("批次已达到并发上限。请等待空位，或先暂停派发新任务。")
 				}
 			}
-			f.begin("decision")
-			f.end(p.Answer)
+			switch p.Key {
+			case "replan":
+				if f.Request == nil || f.startedImplementation() {
+					return errors.New("修复开始后不能替换授权方案。")
+				}
+				f.fixSpec = *f.Request
+				f.Coverage = nil
+				f.AutoShip, f.Destination, f.DeliveryProblem = nil, nil, ""
+				f.StageRuns = nil
+				f.LabProfile, f.RestoreCheck = nil, nil
+				f.LabPlan, f.LabResults, f.LabAnalysis, f.DraftLab = nil, nil, nil, false
+				f.LabPermit = labPermit{}
+				f.ParentCheck, f.MRComparison, f.Analysis = nil, nil, nil
+				f.Planning.AutoRun = false
+				f.Plan, f.Baseline, f.LocalCheck, f.LabCheck = nil, nil, nil, nil
+				f.Approved, f.AwaitingLab, f.LabCommand = false, false, ""
+				f.begin("decision")
+				f.end(p.Answer)
+			case "approve", "approveDelivery":
+				if p.Key == "approveDelivery" {
+					if err := f.authorizeDelivery(p.Policy); err != nil {
+						return err
+					}
+				}
+				if err := f.approvePlan(p.Plan); err != nil {
+					return err
+				}
+			case "planLab":
+				if !f.AwaitingLab || f.LocalCheck == nil || !validEnvironment(p.Answer) {
+					return errors.New("请核对版本和登记的环境。")
+				}
+				f.Planning.Environment = p.Answer
+				f.DraftLab = true
+				f.LabCommand = ""
+				f.LabPermit = labPermit{}
+			case "executeLab":
+				plan := f.LabPlan
+				if !f.AwaitingLab || plan == nil || f.LocalCheck == nil || plan.Candidate != f.LocalCheck.Fingerprint || plan.Target != p.Answer || plan.ID != p.Permit.PlanID || plan.Restore != p.Permit.Restore || plan.Revision != p.Permit.Revision {
+					return errors.New("实机方案、版本或环境不一致，请重新核对。")
+				}
+				f.LabPermit = p.Permit
+				f.LabResults, f.LabCheck, f.RestoreCheck, f.LabAnalysis = nil, nil, nil, nil
+				f.LabCommand = plan.Steps[0].Command
+				f.AwaitingLab = false
+			case "lab":
+				if p.Permit.PlanID != "" || !f.AwaitingLab || f.LocalCheck == nil || !validFixText(p.Message.Text, 16000) || emptyCheck(p.Message.Text) || !validEnvironment(p.Answer) {
+					return errors.New("请核对环境、命令和本轮本地验收记录。")
+				}
+				f.LabPermit = p.Permit
+				f.LabCheck, f.RestoreCheck = nil, nil
+				f.LabResults, f.LabAnalysis, f.LabPlan = nil, nil, nil
+				f.LabCommand = p.Message.Text
+				f.Planning.Environment = p.Answer
+				f.AwaitingLab = false
+			default:
+				f.AutoShip = nil
+				if f.AwaitingLab {
+					f.AwaitingLab = false
+					f.LabCheck = nil
+					if f.readOnly() {
+						f.Baseline, f.LocalCheck = nil, nil
+					}
+				}
+				f.LabCommand = ""
+				f.begin("decision")
+				f.end(p.Answer)
+			}
 			f.begin("resuming")
 			launch = true
 		default:
@@ -361,6 +463,9 @@ func (sv *server) fixRequest(method string, p params) (any, error) {
 
 func (sv *server) recoverFixes() error {
 	return sv.j.transact(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE lab_uses SET state='recovery',detail='服务重启，需核对原命令和环境状态。' WHERE state='running'"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE fix_deliveries SET state='interrupted',detail='服务已重启。请重试以核对已有目录，原文件不会被覆盖。' WHERE state='creating'"); err != nil {
 			return err
 		}
@@ -447,13 +552,22 @@ func (f *fixRun) decisions() []string {
 }
 
 func (f *fixRun) prompt(feedback string) string {
+	if f.Phase == "labPlanning" {
+		return f.labPrompt()
+	}
+	if f.Phase == "planning" {
+		return f.planningPrompt()
+	}
 	task := fmt.Sprintf("缺陷或 Jira 链接：%s\n验收条件：%s\n允许的修改范围：%s\n基准提交：%s\n", f.Issue, f.Acceptance, f.Scope, f.BaseHead)
 	decisions := f.decisions()
 	if len(decisions) > 0 {
 		task += "用户决策按时间先后排列。同一问题以最新决策为准。不得扩大修改范围或操作权限。\n" + strings.Join(decisions, "\n") + "\n"
 	}
+	if f.Plan != nil {
+		task += f.planContext()
+	}
 	if f.GitLab.URL != "" {
-		task += "来源 MR：" + f.GitLab.URL + "\n请只修复选定问题。不要回复、解决讨论、重跑流水线或触发 Jenkins 构建。\n"
+		task += f.mergeContext()
 	}
 	if f.Replay.Batch != "" {
 		task += "这是独立回放。只依据当前工作树和给出的问题描述工作，不要查看其他分支、后续提交、其他工作树或外部工单。保持独立验收文件不变。\n"
@@ -469,6 +583,15 @@ func (f *fixRun) prompt(feedback string) string {
 		task += f.acceptanceInstructions()
 	}
 	if f.Phase == "reviewing" {
+		if f.AIAcceptance || f.Plan != nil {
+			task += f.coveragePrompt()
+		}
+		if f.Plan != nil {
+			task += "逐项核对基线和本轮证据。检查验收命令是否实际运行目标用例、覆盖关键场景并保留异常路径。禁止仅凭退出码或修复者自述通过。证据不足或无法确认时输出 MAESTRO_BLOCKED。\n"
+			if f.readOnly() {
+				task += "这是只读核查任务。核对原始证据和分析结果，禁止修改代码。\n"
+			}
+		}
 		return "独立审阅缺陷修复。只读检查工作树相对基准的所有变更，包括未跟踪文件。核对复现证据、验收条件和修改范围，检查有无弱化测试。\n" + task + common +
 			"给出审阅依据和阻塞问题。全部条件满足且没有阻塞问题时，最后一行单独输出 MAESTRO_PASS。需要返修时给出文件、位置和修复要求，最后一行单独输出 MAESTRO_REWORK。\n实现与验收记录：\n" + feedback
 	}
@@ -541,6 +664,8 @@ func fixResponse(tx *sql.Tx, s session) (string, error) {
 }
 
 type fixInspection struct {
+	Methods []verificationMethod `json:"methods"`
+	Hints   []string             `json:"hints"`
 	fixChanges
 	Tree        *directoryTree `json:"tree"`
 	Head        string         `json:"head"`
@@ -550,7 +675,7 @@ type fixInspection struct {
 }
 
 func runsCheck(phase string) bool {
-	return phase == "checking" || phase == "reproducing" || phase == "reference"
+	return phase == "parent" || phase == "baseline" || phase == "lab" || phase == "checking" || phase == "reproducing" || phase == "reference"
 }
 
 func (sv *server) inspectFix(f *fixRun) (fixInspection, error) {
@@ -562,11 +687,37 @@ func (sv *server) inspectFixAt(f *fixRun, expectedFingerprint string) (fixInspec
 	tree := &treeRequest{Base: f.BaseBranch, Head: f.BaseHead, Scope: f.Scope, TestPath: f.TestPath,
 		GitLab: f.GitLab, Replay: f.Replay.replaySource, ExpectedFingerprint: expectedFingerprint}
 	request := job{Mode: "fixInspect", params: params{Project: f.Project, ID: f.ID, Key: f.Phase, Tree: tree}}
+	if f.Phase == "planning" {
+		tree.History = f.Planning.History
+	}
+	if f.Phase == "parent" {
+		request.Key = "baseline"
+		tree.Parent = true
+	}
+	if (f.Phase == "baseline" || f.Phase == "parent") && f.Plan != nil {
+		tree.BaselineTests = f.Plan.Tests
+	}
 	if f.Phase == "evidence" {
 		request.Key = "verifying"
 	}
 	if runsCheck(f.Phase) {
 		request.Message.Text = f.Command
+	}
+	if f.Phase == "lab" {
+		request.Message.Text = f.LabCommand
+		tree.Environment = f.Planning.Environment
+		if f.LabProfile != nil {
+			tree.Nodes = f.LabProfile.Nodes
+		}
+		if f.labParent {
+			request.Key = "baseline"
+			tree.ExpectedFingerprint = ""
+			tree.Parent = true
+		} else if f.readOnly() {
+			request.Key = "baseline"
+		} else {
+			request.Key = "checking"
+		}
 	}
 	data, err := sv.inspect(context.Background(), request)
 	if err != nil {
@@ -613,7 +764,7 @@ func (f *fixRun) createSessions(tx *sql.Tx) error {
 
 func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan struct{}, error) {
 	var agyID string
-	if phase == "implementing" && f.Agent == "agy" {
+	if (phase == "implementing" || phase == "planning" || phase == "labPlanning") && f.Agent == "agy" {
 		agyID = f.Main
 	} else if phase == "reviewing" && f.Agent == "codex" {
 		agyID = f.Reviewer
@@ -647,7 +798,20 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			f.Reworks++
 		}
 		f.begin(phase)
+		f.last().Stage = f.stageName
 		if phase == "implementing" || phase == "reviewing" {
+			f.Coverage = nil
+		}
+		if phase == "implementing" && f.Plan != nil {
+			f.LocalCheck, f.Analysis, f.LabCheck = nil, nil, nil
+			f.RestoreCheck = nil
+			f.LabPlan, f.LabResults, f.LabAnalysis = nil, nil, nil
+			for i := range f.StageRuns {
+				f.StageRuns[i].Analysis = nil
+				f.StageRuns[i].Candidate = nil
+			}
+		}
+		if phase == "implementing" || phase == "reviewing" || phase == "planning" || phase == "labPlanning" {
 			id := f.Main
 			if phase == "reviewing" {
 				id = f.Reviewer
@@ -659,7 +823,11 @@ func (sv *server) startFixStage(f *fixRun, phase, feedback string) (job, <-chan 
 			if s.State != "idle" || sv.tasks[id] != nil || s.Project.Cwd != f.Tree.Cwd || s.FixID != f.ID {
 				return errors.New("修复会话状态已变化，请核对工作树。")
 			}
-			p := params{ID: id, Project: s.Project, Agent: s.Agent, Operation: rand.Text(), Message: message{Text: f.prompt(feedback)}}
+			peers, err := f.peerEvidence(tx)
+			if err != nil {
+				return err
+			}
+			p := params{ID: id, Project: s.Project, Agent: s.Agent, Operation: rand.Text(), Message: message{Text: f.prompt(feedback) + "\n" + peers}}
 			next, err = startSessionMessage(tx, &s, p, nil)
 			next.LiteralPrompt = true
 			next.MeasureUsage = f.Replay.Batch != "" && s.FixMain
@@ -728,7 +896,10 @@ func (sv *server) driveFix(f fixRun) {
 		phase, reason = "passed", "验收命令和独立审阅均通过，工作树内容已复核。"
 		if f.AIAcceptance {
 			reason = "AI 已按本项方案验证修复。独立复验与审阅通过，工作树内容已复核。"
-		} else if f.Replay.Solo {
+		} else if f.readOnly() {
+			reason = "只读核查和独立审阅通过，未创建修复提交。"
+		}
+		if f.Replay.Solo {
 			reason = "单 Agent 回放通过验收命令和工作树复核。"
 		}
 	}
@@ -757,6 +928,11 @@ func (sv *server) driveFix(f fixRun) {
 		if err := f.save(tx); err != nil {
 			return err
 		}
+		if f.Phase == "passed" && f.AutoShip != nil {
+			if err := f.enqueueDelivery(tx); err != nil {
+				return err
+			}
+		}
 		if f.Main == "" {
 			return nil
 		}
@@ -771,6 +947,8 @@ func (sv *server) driveFix(f fixRun) {
 	})
 	if err != nil {
 		log.Printf("记录修复任务 %s 失败: %v", f.ID, err)
+	} else if f.Phase == "passed" && f.AutoShip != nil {
+		go sv.stepShip(f.ID)
 	}
 }
 
@@ -808,6 +986,15 @@ func (sv *server) executeFix(f *fixRun) error {
 	phase := "implementing"
 	reviewRework := false
 	var fingerprint, implementation string
+	if f.Request != nil {
+		phase, feedback, err = sv.preparePlannedRun(f)
+		if err != nil {
+			return err
+		}
+		if f.LocalCheck != nil {
+			fingerprint = f.LocalCheck.Fingerprint
+		}
+	}
 	for {
 		next, done, err := sv.startFixStage(f, phase, feedback)
 		if err != nil {
@@ -821,6 +1008,20 @@ func (sv *server) executeFix(f *fixRun) error {
 				return err
 			}
 			verdict, summary := fixVerdict(answer)
+			if phase == "reviewing" && (f.AIAcceptance || f.Plan != nil) {
+				coverageErr := f.recordCoverage(answer)
+				var lines []string
+				for line := range strings.SplitSeq(summary, "\n") {
+					if !strings.HasPrefix(strings.TrimSpace(line), "MAESTRO_COVERAGE ") {
+						lines = append(lines, line)
+					}
+				}
+				summary = strings.Join(lines, "\n")
+				if coverageErr != nil && verdict == "MAESTRO_PASS" {
+					f.end(summary)
+					return coverageErr
+				}
+			}
 			f.end(summary)
 			if f.AIAcceptance && (phase == "implementing" && verdict == "MAESTRO_READY" || phase == "reviewing" && verdict == "MAESTRO_PASS") {
 				if err := sv.checkAcceptanceEvidence(f, next, summary); err != nil {
@@ -832,6 +1033,18 @@ func (sv *server) executeFix(f *fixRun) error {
 				return errors.New(summary)
 			case phase == "implementing" && verdict == "MAESTRO_READY":
 				implementation = summary
+				if f.Plan != nil && f.Plan.Tests != "" {
+					probe := *f
+					probe.Phase = "verifying"
+					snapshot, err := sv.inspectFix(&probe)
+					if err != nil {
+						return err
+					}
+					if err := sv.baseline(f, snapshot.Fingerprint); err != nil {
+						return err
+					}
+					fingerprint = snapshot.Fingerprint
+				}
 				phase = "checking"
 				if f.AIAcceptance {
 					phase = "evidence"
@@ -839,6 +1052,9 @@ func (sv *server) executeFix(f *fixRun) error {
 				continue
 			case phase == "reviewing" && (verdict == "MAESTRO_PASS" || verdict == "MAESTRO_REWORK"):
 				reviewRework = verdict == "MAESTRO_REWORK"
+				if reviewRework && f.readOnly() {
+					return errors.New(summary)
+				}
 				if reviewRework {
 					feedback = "审阅要求返修：\n" + summary
 				}
@@ -862,7 +1078,11 @@ func (sv *server) executeFix(f *fixRun) error {
 			phase = "reviewing"
 			continue
 		case "checking":
-			check, err := sv.inspectFix(f)
+			expected := ""
+			if f.Plan != nil && f.Plan.Tests != "" {
+				expected = fingerprint
+			}
+			check, err := sv.inspectFixAt(f, expected)
 			if err != nil {
 				return err
 			}
@@ -916,9 +1136,32 @@ func (sv *server) executeFix(f *fixRun) error {
 				return errors.New("验收结果不完整，请核对命令执行情况。")
 			}
 			feedback = fmt.Sprintf("验收命令退出码 %d\n%s", *check.ExitCode, f.last().Detail)
-			if *check.ExitCode == 0 {
+			passed := *check.ExitCode == 0
+			if f.Plan != nil {
+				f.LocalCheck = &checkEvidence{f.Command, f.last().Detail, *check.ExitCode, check.Fingerprint}
+				if *check.ExitCode == 0 && noTestsRan(check.Output) {
+					return errors.New("验收命令没有运行目标用例，请核对测试入口。")
+				}
+				f.LabCheck = nil
+				if err := f.assessCandidate(); err != nil {
+					return err
+				}
+				if passed {
+					passed, err = sv.candidateStages(f)
+					if err != nil {
+						return err
+					}
+				}
+				feedback = f.evidence()
+			}
+			if passed {
+				if f.needsLab() {
+					return sv.requestLab(f)
+				}
 				fingerprint = check.Fingerprint
-				feedback = implementation + "\n" + feedback
+				if f.Plan == nil {
+					feedback = implementation + "\n" + feedback
+				}
 				phase = "reviewing"
 				if f.Replay.Solo {
 					phase = "verifying"
@@ -926,6 +1169,13 @@ func (sv *server) executeFix(f *fixRun) error {
 				continue
 			}
 		case "verifying":
+			if f.readOnly() {
+				if err := sv.cleanPlanTree(f); err != nil {
+					return err
+				}
+				f.end("只读核查结束，工作树与基准一致。")
+				return nil
+			}
 			check, err := sv.inspectFix(f)
 			if err != nil {
 				return err
@@ -934,7 +1184,7 @@ func (sv *server) executeFix(f *fixRun) error {
 				return errors.New("审阅期间内容发生变化，原验收结果已失效。")
 			}
 			f.last().Fingerprint = check.Fingerprint
-			if f.Batch != "" {
+			if f.Batch != "" || f.Plan != nil || f.AIAcceptance {
 				f.fixChanges = check.fixChanges
 			}
 			f.end("工作树与验收版本一致。")
