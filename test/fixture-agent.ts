@@ -583,6 +583,10 @@ for await (const line of jsonLines(process.stdin)) {
     });
     persist();
     appendFileSync(join(cwd, '.maestro-fixture-starts'), nativeId + '\n');
+    if (agent === 'codex' && text === '任务进度') {
+      codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
+      codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
+    }
     if (agent === 'codex') reply({ turn: { id: turn } });
     if (agent === 'agy' && text === '底栏') {
       effort = 'high';
@@ -625,8 +629,6 @@ for await (const line of jsonLines(process.stdin)) {
         update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'pending'}]});
         update({sessionUpdate:'plan', entries:[{content:'检查日志', status:'completed'}, {content:'复核', status:'in_progress'}]});
       } else {
-        codex('turn/plan/updated', {plan:[{step:'检查日志', status:'completed'}, {step:'复核', status:'inProgress'}]});
-        codex('turn/plan/updated', {turnId:'other',plan:[{step:'无关', status:'completed'}]});
         const items = [
           {type:'subAgentActivity', id:'a', agentThreadId:'one', agentPath:'/one', kind:'started'},
           {type:'collabAgentToolCall', id:'b', tool:'spawnAgent', receiverThreadIds:['two'], prompt:'调查失败',
