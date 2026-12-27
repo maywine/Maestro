@@ -27,12 +27,13 @@ export function useModelCatalog(id: string, binary: string, target: string, cwd:
   return { ...catalog, retry: () => setRetry(n => n + 1) };
 }
 
-export function ModelPicker({ catalog, session, onSave, onCancel, modelRef }: {
-  catalog: ReturnType<typeof useModelCatalog>; session: Session; onSave: (model: string, effort: string) => Promise<void>;
+export function ModelPicker({ catalog, session, canSwitchModel, onSave, onCancel, modelRef }: {
+  catalog: ReturnType<typeof useModelCatalog>; session: Session; canSwitchModel: boolean; onSave: (model: string, effort: string, applyNow: boolean) => Promise<void>;
   onCancel: () => void; modelRef: RefObject<HTMLSelectElement | null>;
 }) {
   const { models, error, retry } = catalog;
   const [choice, setChoice] = useState<{model: string; effort?: string} | null>(null), [saving, setSaving] = useState(false);
+  const [applyNow, setApplyNow] = useState(true);
   const busy = useRef(false);
   const reported = session.agent === 'agy' ? session.agyStatus : session.codexStatus;
   const previousModel = session.model || reported?.model;
@@ -47,25 +48,29 @@ export function ModelPicker({ catalog, session, onSave, onCancel, modelRef }: {
     event.preventDefault();
     if (!model || busy.current) return;
     busy.current = true; setSaving(true);
-    try { await onSave(model.id, effort); }
+    try { await onSave(model.id, effort, canSwitchModel && applyNow); }
     finally { busy.current = false; setSaving(false); }
   }
   return <form className="model-picker" aria-label="会话模型设置" onSubmit={apply}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onCancel(); } }}>
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); if (!saving) onCancel(); } }}>
     {model ? <div className="model-fields">
-      <label>模型<select ref={modelRef} value={model.id} onChange={e => setChoice({ model: e.target.value })}>
+      <label>模型<select ref={modelRef} disabled={saving} value={model.id} onChange={e => setChoice({ model: e.target.value })}>
         {models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
       </select></label>
-      <label>推理等级<select disabled={!model.efforts.length} value={effort}
+      <label>推理等级<select disabled={saving || !model.efforts.length} value={effort}
         onChange={e => setChoice({ model: model.id, effort: e.target.value })}>
         <option value="">Agent 默认</option>{model.efforts.map(level => <option key={level} value={level}>{level}</option>)}
       </select></label>
     </div> : !error && <span role="status">正在读取模型列表…</span>}
     {error && <ErrorLine>{model ? '列表刷新失败，当前显示缓存。' : error}</ErrorLine>}
     <div className="model-actions">
+      {canSwitchModel && <label className="model-scope">
+        <input type="checkbox" checked={applyNow} disabled={saving} onChange={e => setApplyNow(e.target.checked)}/>
+        同时应用到本轮后续步骤
+      </label>}
       {error && <button className="btn small" type="button" onClick={retry}>重新读取</button>}
-      <button className="btn small" type="button" onClick={onCancel}>取消</button>
-      <button className="btn small primary" type="submit" disabled={!model || saving}>应用</button>
+      <button className="btn small" type="button" disabled={saving} onClick={onCancel}>取消</button>
+      <button className="btn small primary" type="submit" disabled={!model || saving}>{saving ? '应用中…' : '应用'}</button>
     </div>
   </form>;
 }

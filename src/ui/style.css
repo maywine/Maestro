@@ -295,7 +295,9 @@ form input.mono,form select.mono { font-size:13px; }
 .model-picker { padding:12px; margin-bottom:8px; border:1px solid var(--line); border-radius:9px; background:var(--card); }
 .model-fields { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:12px; }
 .model-fields label { min-width:0; }
-.model-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
+.model-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; margin-top:8px; }
+.model-actions .model-scope { display:flex; align-items:center; gap:6px; margin-right:auto; cursor:pointer; font-weight:400; }
+.model-actions .model-scope input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:var(--accent); }
 .image-row,.attachments { display:flex; flex-wrap:wrap; gap:8px; }
 .image-thumbnail { display:block; max-width:100%; padding:0; border-radius:6px; cursor:zoom-in; }
 .sent-image { display:block; max-width:min(180px,100%); max-height:160px; object-fit:contain; border-radius:inherit; } .image-row:not(:last-child) { margin-bottom:8px; }

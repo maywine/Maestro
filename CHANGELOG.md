@@ -1,5 +1,12 @@
 # Maestro 更新日志
 
+## v0.5.28 · 2026-12-27 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.28)
+
+- Codex 正在生成时，输入 `/model` 可切换模型或单独调整推理等级。默认勾选「同时应用到本轮后续步骤」。Codex 确认后，底栏会更新，本轮下一次模型请求和后续轮次使用新设置。已经发出的请求不受影响。
+- 只想从下一轮切换时，取消勾选即可。如果当前版本不支持本轮切换，或实验功能未开启，Maestro 会提示原因并保留下一轮设置。
+
+请同时更新 Maestro 桌面端和开发机服务。要在本轮切换，请在运行 Codex 的设备上执行 `codex features list`。如果列表中有 `step_model_switching` 且值为 `false`，可执行 `codex features enable step_model_switching`。这是实验功能，配置在新启动的 Codex 进程中生效。
+
 ## v0.5.27 · 2026-12-26 · [GitHub Release](https://github.com/maywine/Maestro/releases/tag/v0.5.27)
 
 - 点击侧栏中开发机名称右侧的项目数量或箭头，即可折叠或展开这台开发机的项目列表。重新打开客户端时，本机会恢复每台开发机的折叠状态。

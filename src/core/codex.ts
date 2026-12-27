@@ -337,6 +337,32 @@ export async function runCodex(ctx: AgentContext) {
   ctx.setCommand(async message => {
     if (startupEvents) await Promise.race([listening.promise, rpc.closed]);
     if (!accepting) throw new Error('当前轮次已结束。');
+    if ('preference' in message) {
+      const {nativeTurn: expectedTurn, preference} = message;
+      if (!expectedTurn || expectedTurn !== turnId) throw new Error('原生轮次已变化。');
+      const { model, effort } = preference;
+      const settings = { threadId, model, effort: effort || undefined };
+      let result;
+      try {
+        result = await liveRpc.request('turn/settings/update', { ...settings, turnId: expectedTurn });
+      } catch (err) {
+        if (err instanceof Error && /step_model_switching/.test(err.message))
+          throw new Error('Codex 未开启实验功能 step_model_switching。可在运行 Codex 的设备上执行 codex features enable step_model_switching。');
+        if (err instanceof Error && 'code' in err && err.code === -32601)
+          throw new Error('当前 Codex 版本不支持本轮切换模型。');
+        throw err;
+      }
+      if (result?.status !== 'applied' || !accepting || turnId !== expectedTurn)
+        throw new Error('Codex 未确认本轮切换，或本轮已结束。');
+      updateStatus({ model, effort: effort || status.effort, context: model === status.model ? status.context : undefined });
+      const note = '本轮后续步骤将使用 ' + [model, effort].filter(Boolean).join(' · ') + '。';
+      try {
+        await liveRpc.request('thread/settings/update', settings);
+      } catch {
+        return note + 'Codex 未确认会话默认设置，Maestro 将在下一轮重新指定模型。';
+      }
+      return note;
+    }
     if (!liveSessionCommand(message.text) || message.images.length) throw new Error('请在本轮结束后使用此命令。');
     const live = sessionCommand(message.text)!;
     if (live.name === 'fast') return fastCommand(ctx, liveRpc, live.args, {

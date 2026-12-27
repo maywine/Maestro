@@ -16,6 +16,7 @@ import type {
   HistoryPage,
   ImageData,
   Model,
+  ModelPreference,
   Option,
   Probe,
   Question,
@@ -58,6 +59,7 @@ export interface Job {
   agyStatus?: AgentStatus;
 }
 export type Steer = (turn: string, operation: string, message: Job['message']) => Promise<void>;
+export type LiveCommand = (input: Job['message'] | {nativeTurn: string; preference: ModelPreference}) => Promise<string>;
 export interface AgentContext {
   measureUsage?: boolean;
   literalPrompt?: boolean;
@@ -73,7 +75,7 @@ export interface AgentContext {
   codexStatus(status: CodexStatus): void;
   setModel(model: string): void;
   setServiceTier(tier: string): void;
-  setCommand(fn: (message: Job['message']) => Promise<string>): void;
+  setCommand(fn: LiveCommand): void;
   checkpoint(value: GoalCheckpoint): Promise<void>;
   syncBeforeNewTurn(): Promise<void>;
   restoreGoalHistory(beforeLiveTurn: () => string | undefined): Promise<void>;
@@ -340,10 +342,12 @@ export interface RpcResults {
   'thread/goal/set': { goal: ThreadGoal };
   'thread/goal/clear': { cleared: boolean };
   'thread/settings/update': unknown;
+  'turn/settings/update': {status: 'applied' | 'targetUnavailable'};
   'config/read': { config: { model?: string; service_tier?: string | null; features?: { fast_mode?: boolean } } };
   agyGoal: boolean;
   answerQuestion: unknown;
   codexCommand: unknown;
+  switchModel: boolean;
   'account/rateLimits/read': { rateLimits?: RateLimits; rateLimitsByLimitId?: { codex?: RateLimits } };
   'turn/start': { turn: CodexTurn };
   'turn/interrupt': unknown;
