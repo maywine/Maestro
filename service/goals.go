@@ -132,6 +132,7 @@ func (s *session) retainGoalCheckpoint(tx *sql.Tx) error {
 }
 
 func (s *session) applyGoalStatus(status string) {
+	s.QueueReason = ""
 	switch status {
 	case "active":
 		s.GoalNeedsResume = true
@@ -140,6 +141,7 @@ func (s *session) applyGoalStatus(status string) {
 		s.GoalNeedsResume = false
 		s.Outcome = "completed"
 	case "paused", "blocked", "budgetLimited", "usageLimited", "cleared":
+		s.QueueReason = status
 		s.GoalNeedsResume = false
 		s.Outcome = "interrupted"
 	default:

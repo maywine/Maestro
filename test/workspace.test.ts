@@ -1450,6 +1450,24 @@ test('跨项目待处理列表区分技能、授权及异步回答，过期选�
 });
 
 for (const agent of ['codex','agy'] as const) {
+  test(agent+' 同步任务进度，合并更新并保留重开后的执行记录', async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({projectId:h.id,agent});
+    await h.w.send({id,text:'任务进度'});
+    await h.matches(id,s=>s.state==='idle' && s.outcome==='completed');
+    const entries = () => h.w.store.historyPage(id,'latest').messages.filter(m=>m.progress);
+    const items = entries();
+    assert.equal(items.length,agent==='agy' ? 1 : 2);
+    assert.deepEqual(items[0].progress,[{title:'检查日志',state:'completed'},{title:'复核',state:'running'}]);
+    if (agent==='codex') {
+      assert.deepEqual(items[1].progress,[{title:'/one',state:'completed'},{title:'调查失败',state:'failed',detail:'任务超时'}]);
+      assert.equal((await h.w.store.searchHistory(id,{text:'任务超时'})).hits[0].id, items[1].id);
+    }
+    await h.detach();
+    h.attach();
+    assert.deepEqual(entries(),items);
+  });
+
   test(agent+' 按轮次保存文件变更和差异行号',async t=>{
     const h=await setup(t);
     const id=h.w.createSession({projectId:h.id,agent});
@@ -1879,6 +1897,7 @@ test('Antigravity 目标达到上限或被拒绝时保留目标并暂停队列',
     const paused = await h.matches(id,(s,ms) => s.state === 'idle' && ms.some(m => m.body.includes('（' + reason + '）')) && s);
     assert.equal(paused.outcome,'failed');
     assert.equal(paused.queuePaused,true);
+    assert.equal(paused.queueReason, reason === 'refusal' ? 'blocked' : 'usageLimited');
     assert.deepEqual(paused.queue?.map(q=>q.text),['后续检查']);
     await h.w.send({id,text:'/goal status'});
     assert.match(h.w.store.history(id).messages.at(-1)!.body,/目标已暂停/);
@@ -1958,7 +1977,8 @@ test('Codex 预算用尽后保留队列，清除目标及空目标恢复均不�
   const turn = await h.matches(id,s=>s.state==='running' && s.turn);
   await h.w.enqueue({id,text:'预算后发送',expectedTurn:turn});
   writeFileSync(join(h.project.cwd,'.reach-budget'),'');
-  await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算'));
+  const paused = await h.matches(id,(s,ms)=>s.state==='idle' && s.outcome==='interrupted' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes('已达目标预算') && s);
+  assert.equal(paused.queueReason,'budgetLimited');
   for (const [text, expected] of [['/goal status','已达目标预算'],['/goal resume','原生目标预算'],['/goal clear','目标已清除'],['/goal resume','此会话没有目标']]) {
     await h.w.send({id,text});
     await h.matches(id,(s,ms)=>s.state==='idle' && s.queuePaused && s.queue?.length===1 && ms.at(-1)?.body.includes(expected));
@@ -2302,6 +2322,127 @@ for (const timing of ['查询前','恢复线程时']) test('断线后暂停并�
   }
   assert.equal(JSON.parse(readFileSync(file,'utf8')).turns.length,previousTurns+2);
   assert.deepEqual(turnReports(messages).map(([,g])=>g.files.map(f=>f.path)),[['external.txt'],['second.txt'],['first.txt']]);
+});
+
+async function blockedCodexGoal(t: TestContext) {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const send = (text: string) => h.w.send({ id, text });
+  await send('准备');
+  const nativeId = await h.matches(id, s => s.state === 'idle' && s.nativeId);
+  const file = join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const original = read();
+  original.goal = { objective: '检查服务\n记录结果', status: 'blocked', createdAt: 100, tokensUsed: 272588, tokenBudget: 300000 };
+  writeFileSync(file, JSON.stringify(original));
+  return { h, id, send, read, file, original };
+}
+
+test('Codex 受阻目标可取消编辑，保存多行修改后先暂停，恢复时才执行', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  await send('/goal status');
+  const status = h.w.store.history(id).messages.at(-1)!.body;
+  assert.match(status, /目标受阻/);
+  assert.match(status, /\/goal resume/);
+  assert.match(status, /\/goal edit/);
+  await send('/goal edit');
+  const editor = await h.matches(id, s => s.requests.find(q => q.freeText));
+  assert.equal(editor.details, original.goal.objective);
+  assert.ok(editor.goalEdit);
+  await h.w.answer({ id, key: editor.key, answer: '' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('已取消修改'));
+  assert.deepEqual(read(), original);
+
+  const objective = '检查服务\n记录日志并重新验证';
+  await send('/goal edit');
+  const retry = await h.matches(id, s => s.requests.find(q => q.freeText));
+  await h.w.answer({ id, key: retry.key, answer: objective });
+  const note = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body);
+  assert.ok(note.includes('目标已暂停 · ' + objective));
+  assert.match(note, /\/goal resume/);
+  assert.deepEqual(read().goal, { ...original.goal, status: 'paused', objective });
+  assert.deepEqual(read().turns, original.turns);
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成 · ' + objective));
+  assert.equal(read().turns.length, original.turns.length + 2);
+});
+
+test('Codex 受阻时提交新任务，确认后才替换目标，保留用量和队列', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  const objective = '按计划执行测试\n记录每一步的结果';
+  for (const answer of ['cancel', 'apply']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => s.state === 'waiting' && s.requests.length > 0 && s);
+    const request = waiting.requests[0];
+    assert.ok(request.details?.includes(original.goal.objective) && request.details.includes(objective));
+    assert.deepEqual(read(), original);
+    if (answer === 'apply') await h.w.enqueue({ id, text: '等待目标完成', expectedTurn: waiting.turn });
+    await h.w.answer({ id, key: request.key, answer });
+    const state = await h.matches(id, s => s.state === 'idle' && s);
+    if (answer === 'cancel') {
+      assert.deepEqual(read(), original);
+      assert.match(h.w.store.history(id).messages.at(-1)!.body, /已取消替换/);
+    } else {
+      assert.ok(state.queuePaused && state.queue?.length === 1);
+      assert.equal(state.queueReason, 'paused');
+      assert.deepEqual(read().goal, { ...original.goal, status: 'paused', objective });
+      assert.deepEqual(read().turns, original.turns);
+    }
+  }
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && !s.queue?.length && ms.at(-1)?.body === '续聊完成');
+  assert.equal(read().goal.status, 'complete');
+  assert.equal(read().goal.objective, objective);
+});
+
+test('Codex 受阻目标在替换确认期间发生变化时再次核对', async t => {
+  const { h, id, send, read, file, original } = await blockedCodexGoal(t);
+  writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
+  await send('/goal 验证新任务');
+  const question = await h.matches(id, s => s.requests[0]);
+  const updated = { ...original, goal: { ...original.goal, createdAt: 101, objective: '其他客户端的任务' } };
+  writeFileSync(file, JSON.stringify(updated));
+  await h.w.answer({ id, key: question.key, answer: 'apply' });
+  const confirm = await h.matches(id, s => s.requests.find(q => q.key !== question.key));
+  assert.ok(confirm.details?.includes(updated.goal.objective) && confirm.details.includes('验证新任务'));
+  await h.w.answer({ id, key: confirm.key, answer: 'cancel' });
+  await h.matches(id, s => s.state === 'idle');
+  assert.deepEqual(read(), updated);
+});
+
+test('Codex 目标完成并续聊后可确认替换，恢复前不执行新任务', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  const send = (text: string) => h.w.send({ id, text });
+  await send('/goal 修复测试');
+  const nativeId = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成') && s.nativeId);
+  await send('核对修改');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body === '续聊完成');
+  const read = () => JSON.parse(readFileSync(join(h.project.cwd, '.maestro-fixture-codex-' + nativeId + '.json'), 'utf8'));
+  const original = read();
+  const objective = '修复测试\n提交修改并创建合并请求';
+  for (const answer of ['cancel', 'apply']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => (s.state === 'waiting' || s.state === 'idle') && s);
+    assert.equal(waiting.state, 'waiting', h.w.store.history(id).messages.at(-1)?.body);
+    const request = waiting.requests[0];
+    assert.ok(request.goalEdit && request.details?.includes('目标已完成 · 修复测试') && request.details.includes(objective));
+    assert.doesNotMatch(request.title, /受阻/);
+    assert.deepEqual(read(), original);
+    await h.w.answer({ id, key: request.key, answer });
+    const note = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body);
+    if (answer === 'cancel') {
+      assert.match(note, /已取消替换/);
+      assert.deepEqual(read(), original);
+    } else {
+      assert.ok(note.includes('目标已暂停 · ' + objective) && note.includes('/goal resume'));
+      assert.deepEqual(read().goal, { ...original.goal, objective, status: 'paused' });
+      assert.deepEqual(read().turns, original.turns);
+    }
+  }
+  await send('/goal resume');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已完成 · ' + objective));
+  assert.equal(read().turns.length, original.turns.length + 2);
 });
 
 test('修改已完成的目标后先暂停，显式恢复才执行新任务', async t => {
@@ -2791,6 +2932,40 @@ test('自动审阅将验收输出中的技能名作为普通文本',async t=>{
   const parts=JSON.parse(readFileSync(join(run.tree!.cwd,'.maestro-fixture-input'),'utf8'));
   assert.deepEqual(parts.map((part:{type:string})=>part.type),['text']);
   assert.match(parts[0].text,/log \$demo/);
+});
+
+test('AI 自主验收无需项目命令，保留初次复现证据并独立复验返修结果', async t=>{
+  const {h,action,fix,id}=await fixProject(t,'false');
+  h.w.deleteAction(h.id,action.id);
+  const input={...fix,aiAcceptance:true,command:'',acceptance:'要求复审'};
+  const client=h.connect();
+  t.after(()=>client.close());
+  await assert.rejects(h.w.fixStart(h.id,id,input,action.id),/项目命令/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...input,extra:'true'},''),/设置/);
+  await assert.rejects(h.w.fixStart(h.id,id,{...input,aiAcceptance:false},''),/命令/);
+  await assert.rejects(client.request('fixStartAI',{project:h.project,id,fix:input}),/授权/);
+  for (const invalid of [{command:'true'},{retryInfra:true},{extra:'true'},{aiAcceptance:false},{scope:'..'}]) {
+    await assert.rejects(client.request('fixStartAI',{project:h.project,id,fix:{...input,...invalid},confirmed:true}),/验收/);
+  }
+  await assert.rejects(client.request('fixStart',{project:h.project,id,fix:input,confirmed:true}),/验收/);
+  assert.equal(await h.w.fixStart(h.id,id,input,''),id);
+  assert.equal(await h.w.fixStart(h.id,id,input,''),id);
+  const run=await until(async()=>{
+    const row=await h.w.fixReport(h.id,id);
+    return (row.phase==='passed'||row.phase==='blocked') && row;
+  });
+  assert.equal(run.phase,'passed',JSON.stringify(run.steps));
+  assert.equal(run.aiAcceptance,true);
+  assert.equal(run.reworks,1);
+  assert.equal(run.command,'');
+  assert.equal(run.steps.some(step=>step.phase==='checking'||step.exitCode!=null),false);
+  assert.equal(run.steps.filter(step=>step.phase==='evidence'&&step.fingerprint).length,2);
+  assert.match(run.steps.find(step=>step.phase==='implementing')!.detail!,/修复前输出：demo.txt = original/);
+  assert.match(run.steps.findLast(step=>step.phase==='reviewing')!.detail!,/复核输出：demo.txt = reviewed/);
+  assert.equal(run.steps.at(-2)?.fingerprint,run.steps.findLast(step=>step.phase==='evidence')?.fingerprint);
+  const preview=await h.w.shipPreview(h.id,id,false);
+  assert.equal(preview.template.aiAcceptance,true);
+  await assert.rejects(h.w.shipStart(h.id,id,false,preview.snapshot.fingerprint,{...preview,archive:true,push:false}),/回放/);
 });
 
 test('缺陷修复离线运行、自动返修与复审，重复启动只执行一次', async t => {
@@ -3350,6 +3525,34 @@ async function batchProject(t:TestContext,command='true') {
   const report=()=>h.w.fixBatchReport(h.id,id);
   return {h,action,id,plan,report};
 }
+
+test('AI 自主验收逐项核对方案、命令输出和独立复验，阻塞项不影响后续任务',async t=>{
+  const {h,action,id,plan,report}=await batchProject(t);
+  h.w.deleteAction(h.id,action.id);
+  const items=['省略方案','错误证据','省略复验','审阅改动文件','范围不符','正常'].map(issue=>({
+    issue,acceptance:'逐项验证',scope:issue==='范围不符'?'other.txt':'demo.txt',
+  }));
+  const fixBatch={...plan,items,agent:'agy' as const,aiAcceptance:true,command:'',parallel:2};
+  const client=h.connect();
+  t.after(()=>client.close());
+  await assert.rejects(h.w.fixBatchStart(h.id,id,{...fixBatch,autoCheck:true},''),/集成验收/);
+  await assert.rejects(client.request('fixBatchAutoStart',{project:h.project,id,fixBatch:{...fixBatch,autoCheck:true},confirmed:true}),/授权/);
+  await assert.rejects(client.request('fixBatchStartAI',{project:h.project,id,fixBatch:{...fixBatch,command:'true'},confirmed:true}),/运行设置/);
+  await h.w.fixBatchStart(h.id,id,fixBatch,'');
+  const result=await until(async()=>{
+    const row=await report();
+    return row.completed+row.blocked===items.length && row;
+  });
+  assert.equal(result.aiAcceptance,true);
+  assert.equal(result.checkCommand,'');
+  assert.equal(result.checks?.length,0);
+  assert.deepEqual(result.items.map(row=>row.phase),['blocked','blocked','blocked','blocked','blocked','passed'],JSON.stringify(result.items));
+  for (const [i,reason] of [/验收方案/,/修复后输出/,/复核输出/,/内容发生变化/,/授权路径/].entries()) {
+    assert.match(result.items[i].reason!,reason);
+  }
+  assert.deepEqual(result.items[5].paths,['demo.txt']);
+  await assert.rejects(h.w.fixBatchCheck(h.id,id,randomUUID(),result.items.slice(0,2).map(item=>item.id),'true'),/原始验收命令/);
+});
 
 test('批量修复校验整批授权和版本，重复请求只创建一批，离线时跳过阻塞项并固定基准',async t=>{
   const {h,action,id,plan,report}=await batchProject(t);

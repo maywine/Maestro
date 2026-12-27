@@ -52,6 +52,7 @@ func applyAgyGoal(tx *sql.Tx, s *session, p params, t *task) (job, control, erro
 			note = "正在停止 Antigravity 目标。"
 		} else if arg == "clear" {
 			s.AgyGoal = nil
+			s.QueueReason = "cleared"
 			note = "目标已清除。"
 		} else {
 			note = g.summary()
@@ -65,6 +66,7 @@ func applyAgyGoal(tx *sql.Tx, s *session, p params, t *task) (job, control, erro
 			return job{}, control{}, errors.New("请先暂停目标并核对执行情况，再修改目标")
 		}
 		g.Objective, g.Status = objective, "paused"
+		s.QueueReason = "paused"
 		note = g.summary()
 	default:
 		objective := arg
@@ -111,6 +113,7 @@ func finishAgyGoal(s *session, turn string) {
 	case g.Status == "starting" && s.Outcome == "failed":
 		s.AgyGoal = nil
 	case g.Status == "clearing" && (s.Outcome == "completed" || s.Outcome == "interrupted"):
+		s.QueueReason = "cleared"
 		s.AgyGoal = nil
 	case g.Status == "pausing":
 		g.Status = "paused"

@@ -40,15 +40,16 @@ function Plan({projectId,id,delivery,started,cancel,local}: {
       <details><summary>验收变更 · {draft.count} 个文件{draft.count>200?'，仅列出前 200 项':''}</summary><pre>{draft.paths?.join('\n')}</pre></details>
       <label>提交说明{draft.mr?.url?'':'与新 MR 标题'}<input required readOnly={!!local} maxLength={160} value={title} onChange={e=>patch({title:e.target.value})}/></label>
       <p className="fix-note">{local?'推送此前已签署的本地提交 '+local.commit:'在独立发布分支执行 git commit -s，保留原工作树。每个来源只创建一条发布记录。'}</p>
-      <label className="lesson-option"><input type="checkbox" disabled={!!local} checked={archive} onChange={e=>patch({archive:e.target.checked})}/>提交后自动保存回放案例，预期旧版本退出码为 1</label>
+      {draft.template.aiAcceptance ? <p className="fix-note">本次使用 AI 自主验收。如需回放，提交后请在「历史回放」中添加案例并指定命令。</p> :
+        <label className="lesson-option"><input type="checkbox" disabled={!!local} checked={archive} onChange={e=>patch({archive:e.target.checked})}/>提交后自动保存回放案例，预期旧版本退出码为 1</label>}
       <label className="lesson-option"><input type="checkbox" disabled={!!pushDisabled||!!local} checked={push} onChange={e=>patch({push:e.target.checked})}/>
         {pushDisabled||'推送至 '+repo+' 并'+(draft.mr?.url?'更新现有 MR':'创建 GitLab MR')}</label>
       {push && <div className="ship-remote">
         <p>{draft.mr?.url}</p><p>推送分支 <code>{branch}</code></p>
         <label>目标分支<input required readOnly={!!draft.mr?.url} maxLength={240} value={target} onChange={e=>patch({target:e.target.value})}/></label>
         <label>远端自动返修上限<input type="number" min={0} max={5} required value={limit} onChange={e=>patch({limit:Number(e.target.value)})}/></label>
-        <small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收命令。</small>
-        <details><summary>核对返修范围与命令</summary><pre>{draft.template.scope}</pre><pre>{draft.template.command}</pre>{draft.template.extra&&<pre>{draft.template.extra}</pre>}</details>
+        <small>0 表示只监控。大于 0 时授权按检查结果自动修复、重新验收、提交并推送至同一分支，沿用原任务的修改范围和验收方式。</small>
+        <details><summary>核对返修范围与验收方式</summary><pre>{draft.template.scope}</pre>{draft.template.aiAcceptance ? <p>AI 自主验收</p> : <pre>{draft.template.command}</pre>}{draft.template.extra&&<pre>{draft.template.extra}</pre>}</details>
         <label>Jenkins 任务地址（可选）<input type="url" placeholder="https://ci.example.com/job/test/" value={jenkins} onChange={e=>patch({jenkins:e.target.value,trigger:false})}/></label>
         {jenkins&&<label className="lesson-option"><input type="checkbox" checked={trigger} onChange={e=>patch({trigger:e.target.checked})}/>每次推送后用 GIT_COMMIT 参数触发此任务</label>}
         {limit>0&&<>

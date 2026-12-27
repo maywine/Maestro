@@ -32,7 +32,7 @@ export interface DesktopUpdateAction {
   download?: DesktopDownload;
 }
 
-type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'historyPage' | 'promptBefore' | 'quoteSources' | 'image'> & {
+type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, 'history' | 'historyPage' | 'searchHistory' | 'promptBefore' | 'quoteSources' | 'image'> & {
   desktopUpdateAction(): DesktopUpdateAction;
   checkDesktopUpdate(): Promise<void>;
   saveDesktopUpdateProxy(proxy: UpdateProxy): void;

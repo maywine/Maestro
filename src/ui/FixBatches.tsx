@@ -8,6 +8,7 @@ import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 import { deliveryStates } from './Delivery.tsx';
 import { CheckStatus, IntegrationChecks } from './IntegrationChecks.tsx';
 import { phases } from './fixStatus.ts';
+import { FixAcceptance, defaultAcceptance } from './FixAcceptance.tsx';
 
 function BatchBase({base}: {base: FixBatchBase}) {
   return <p className="batch-base"><GitBranch size={15} aria-hidden="true"/>{base.branch.replace(/^refs\/heads\//,'') || '分离的 HEAD'} · <code>{base.head}</code></p>;
@@ -27,7 +28,7 @@ function BatchEditor({projectId,actions,cancel,started}: {
   useEffect(()=>{ heading.current?.focus(); },[!!plan]);
 
   async function submit(data:FormData) {
-    if (pending || !action) return;
+    if (pending || (actionId && !action)) return;
     setPending(true);
     setError('');
     try {
@@ -35,16 +36,17 @@ function BatchEditor({projectId,actions,cancel,started}: {
         const items = plan.items.map(item=>({...item,scope:item.scope.trim(),acceptance:item.acceptance.trim()}));
         const empty = items.findIndex(item=>!item.scope || !item.acceptance);
         if (empty!==-1) throw new Error('请填写第 '+(empty+1)+' 项的验收条件和允许修改的路径。');
-        started(await api.fixBatchStart(projectId,request.current,{...plan,items},action.id));
+        started(await api.fixBatchStart(projectId,request.current,{...plan,items},actionId));
         return;
       }
       const field = (name:string)=>String(data.get(name) ?? '').trim();
-      if (!field('name') || !field('acceptance') || !field('scope')) throw new Error('请填写批次名称、默认验收条件和授权路径。');
-      const items = batchIssues(field('issues'),field('acceptance'),field('scope')).map(item=>({...item,...changed.current.get(item.issue)}));
+      if (!field('name') || !field('scope')) throw new Error('请填写批次名称和授权路径。');
+      if (actionId && !field('acceptance')) throw new Error('请填写默认验收条件。');
+      const items = batchIssues(field('issues'),field('acceptance') || defaultAcceptance,field('scope')).map(item=>({...item,...changed.current.get(item.issue)}));
       const base = await api.fixBatchBase(projectId);
       setPlan({name:field('name'),parallel:Number(field('parallel')),agent:field('agent') as Agent,
-        limit:Number(field('limit')),command:action.command,base,items});
-    } catch (cause) { setError(explain(cause)); }
+        limit:Number(field('limit')),aiAcceptance:!actionId,command:action?.command ?? '',base,items});
+    } catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务以使用所选验收方式')); }
     finally { setPending(false); }
   }
 
@@ -64,7 +66,8 @@ function BatchEditor({projectId,actions,cancel,started}: {
       <label>缺陷描述或 Jira 链接<textarea name="issues" rows={4} required placeholder={'TEST-1 翻页时记录重复\nTEST-2 筛选后总数有误'}/>
         <small>每行一条，共 2 至 20 条。空行会跳过。</small>
       </label>
-      <label>默认验收条件<textarea name="acceptance" required maxLength={8000} placeholder="写明预期结果和回归检查。下一步可以按项修改。"/></label>
+      <label>默认验收条件{!actionId && '（可选）'}<textarea name="acceptance" required={!!actionId} maxLength={8000}
+        placeholder={actionId ? '写明预期结果和回归检查。下一步可以按项修改。' : defaultAcceptance}/></label>
       <label>默认允许修改的路径<textarea name="scope" className="mono" required maxLength={2000} placeholder={'src/api\ntest/api'}/>
         <small>每行一个项目相对路径。填 . 允许整个项目。</small>
       </label>
@@ -73,10 +76,7 @@ function BatchEditor({projectId,actions,cancel,started}: {
           <option value="codex">Codex → Antigravity</option>
           <option value="agy">Antigravity → Codex</option>
         </select></label>
-        <label>验收命令<select value={actionId} required onChange={event=>setAction(event.target.value)}>
-          <option disabled value="">选择项目命令</option>
-          {actions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
+        <FixAcceptance actions={actions} actionId={actionId} change={setAction}/>
         <label>每项自动返修上限<input name="limit" type="number" min={0} max={5} required defaultValue={2}/></label>
         <label>批次并发数<select name="parallel">
           {[1,2,3].map(count=><option value={count} key={count}>{count} 项</option>)}
@@ -89,8 +89,9 @@ function BatchEditor({projectId,actions,cancel,started}: {
         <strong>{plan.name}</strong>
         <BatchBase base={plan.base}/>
         <p>{agents[plan.agent]} 修复 · {agents[plan.agent==='agy'?'codex':'agy']} 审阅 · 每项最多返修 {plan.limit} 次 · 并发 {plan.parallel} 项</p>
-        <pre>{plan.command}</pre>
-        <p>展开单项可修改验收条件和授权路径。所有任务都使用上面的基准和命令。</p>
+        {plan.aiAcceptance ? <p><strong>AI 自主验收</strong> · 每项单独制定验证方案并独立复验。集成验收和创建交付工作树需要选择固定命令。</p> :
+          <pre>{plan.command}</pre>}
+        <p>所有任务使用同一基准。展开单项可修改验收条件和授权路径。</p>
       </div>
       {plan.items.map((item,i)=><details key={item.issue} className="batch-issue">
         <summary>{i+1} · {item.issue}<small>路径　{item.scope.split('\n').join('、') || '待填写'}</small>
@@ -98,19 +99,19 @@ function BatchEditor({projectId,actions,cancel,started}: {
         <label>验收条件<textarea maxLength={8000} value={item.acceptance} onChange={e=>update(item,'acceptance',e.target.value)}/></label>
         <label>允许修改的路径<textarea maxLength={2000} className="mono" name="scope" value={item.scope} onChange={e=>update(item,'scope',e.target.value)}/></label>
       </details>)}
-      <label className="lesson-option">
+      {!plan.aiAcceptance && <label className="lesson-option">
         <input type="checkbox" checked={!!plan.autoCheck} onChange={e=>setPlan({...plan,autoCheck:e.target.checked,autoDeliver:false})}/>
         <span>全部修复通过后自动集成验收
           <small>在临时副本中组合全部改动，额外运行一次上面的命令。遇到冲突或内容变化时停止。不会合入分支。</small>
         </span>
-      </label>
+      </label>}
       {plan.autoCheck && <label className="lesson-option delivery-choice">
         <input type="checkbox" checked={!!plan.autoDeliver} onChange={e=>setPlan({...plan,autoDeliver:e.target.checked})}/>
         <span>集成验收通过后自动创建交付工作树
           <small>从批次基准创建独立分支和交付会话，保留通过验收的全部改动。不会启动 Agent 或自动提交。</small>
         </span>
       </label>}
-      <p className="fix-note">每轮修复后运行验收命令，最长 30 分钟。命令和输出摘要会保存在开发机上，并提供给 Agent。请核对命令和项目代码。Agent 沿用 CLI 权限，工作树没有沙箱隔离。流程不安排提交、推送或合并。</p>
+      <p className="fix-note">{!plan.aiAcceptance && '每轮修复后运行验收命令，最长 30 分钟。'}验收记录保存在开发机上，并提供给 Agent。请核对项目和授权路径。Agent 沿用 CLI 权限，工作树没有沙箱隔离。流程不安排提交、推送或合并。</p>
     </fieldset>}
     <ErrorLine>{error}</ErrorLine>
     <footer className="form-actions">
@@ -118,7 +119,7 @@ function BatchEditor({projectId,actions,cancel,started}: {
         if (!plan) return cancel();
         setError(''); setPlan(undefined);
       }}>{plan?'返回修改':'取消'}</button>
-      <button type="submit" className="btn primary" disabled={pending || !action}>
+      <button type="submit" className="btn primary" disabled={pending}>
         {plan ? pending?'正在启动…':'授权并启动 '+plan.items.length+' 项修复' : pending?'正在读取基准…':'核对批次'}
       </button>
     </footer>
@@ -195,9 +196,9 @@ function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
   </>;
 }
 
-export function FixBatches({project,id,show,back,select,visit,close,settings}: {
+export function FixBatches({project,id,show,back,select,visit,close}: {
   project:Project; id:string; show:(id:string)=>void; back:()=>void; select:(id:string)=>void;
-  visit:(id:string)=>Promise<void>; close:()=>void; settings:()=>void;
+  visit:(id:string)=>Promise<void>; close:()=>void;
 }) {
   const [batches,setBatches]=useState<FixBatch[]>();
   const [report,setReport]=useState<FixBatchReport>();
@@ -257,10 +258,9 @@ export function FixBatches({project,id,show,back,select,visit,close,settings}: {
           change={key=>act(()=>api.fixBatchChange(project.id,id,selected.revision,key))}/> :
           !loadError && <p role="status">正在读取批次…</p> : batches ? <>
           <div className="tool-buttons">
-            {actions.length ? <button className="btn primary" onClick={()=>edit(true)}><Plus aria-hidden="true"/>新建批次</button> :
-              <button className="btn" onClick={settings}>设置验收命令</button>}
+            <button className="btn primary" onClick={()=>edit(true)}><Plus aria-hidden="true"/>新建批次</button>
           </div>
-          <p className="fix-note">{batches.length?'显示最近 30 个批次和更早的未结束批次。':'粘贴一组独立缺陷，核对每项验收条件。开发机会按顺序派发修复，并汇总待处理事项。'}</p>
+          <p className="fix-note">{batches.length?'显示最近 30 个批次和更早的未结束批次。':'点击「新建批次」，粘贴 2 至 20 条独立缺陷。默认由 AI 逐项制定验证方案，无需预先设置测试命令。'}</p>
           {batches.map(batch=><button key={batch.id} className="history-item batch-entry" onClick={()=>navigate(batch.id)}>
             <strong>{batch.name}</strong><small>{new Date(batch.started).toLocaleString()}</small>
             <BatchProgress batch={batch} overview/>

@@ -94,6 +94,7 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 func prepareTurn(tx *sql.Tx, s *session, p params, fromQueue bool) (job, error) {
 	s.Project = p.Project
 	s.GoalAction = parseGoalAction(p.Message.Text)
+	s.QueueReason = ""
 	if s.GoalNeedsResume && (s.GoalAction == "resume" || s.GoalCheckpoint != nil) {
 		if err := s.retainGoalCheckpoint(tx); err != nil {
 			return job{}, err

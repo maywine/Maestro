@@ -107,3 +107,53 @@ func TestFixResponseBoundToCurrentTurnAndFinalMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAIAcceptanceRequiresSeparateCurrentExecutions(t *testing.T) {
+	j, err := openJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	sv := &server{j: j}
+	s := session{ID: "fix", Turn: "current"}
+	task := job{params: params{ID: s.ID, Turn: s.Turn}}
+	f := &fixRun{fixSpec: fixSpec{AIAcceptance: true}, Phase: "implementing"}
+	output := func(key, command, text string, failed bool) {
+		t.Helper()
+		err := j.transact(func(tx *sql.Tx) error {
+			return add(tx, &s, entry{Key: key, Kind: "tool", Body: command + "\n" + text, Execution: &commandExecution{OutputBytes: len(text), Failed: failed}})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, after := "缺少第 2 条记录", "完整返回 2 条记录"
+	summary := "**验收方案**：检查分页\n修复前输出：" + before + "\n修复后输出：" + after
+	reject := func() {
+		t.Helper()
+		if err := sv.checkAcceptanceEvidence(f, task, summary); err == nil || f.Reproduction != "" {
+			t.Fatal("accepted unrelated or unsuccessful evidence")
+		}
+	}
+	output("old/1", "run", before, true)
+	output("current/1", "run", after, false)
+	reject()
+	output("current/2", "run", before, true)
+	output("old/2", "run", after, false)
+	output("current/2", "run", after, false)
+	output("current/3", after, "无关输出", false)
+	output("current/4", "run", after, true)
+	reject()
+	output("current/5", "run", after, false)
+	if err := sv.checkAcceptanceEvidence(f, task, summary); err != nil || f.Reproduction != before {
+		t.Fatalf("missing evidence %v, %q", err, f.Reproduction)
+	}
+	task.Turn = "next"
+	if err := sv.checkAcceptanceEvidence(f, task, summary); err == nil {
+		t.Fatal("reused previous verification output")
+	}
+	output("next/1", "run", after, false)
+	if err := sv.checkAcceptanceEvidence(f, task, "验收方案：检查分页\n修复后输出："+after); err != nil {
+		t.Fatal(err)
+	}
+}

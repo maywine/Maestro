@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('maestro', {
   stop: call('stop'),
   answer: call('answer'),
   history: call('history'),
+  searchHistory: call('searchHistory'),
   historyPage: call('historyPage'),
   promptBefore: call('promptBefore'),
   quoteSources: call('quoteSources'),

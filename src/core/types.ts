@@ -62,6 +62,7 @@ export interface AgentRequest {
   options: Option[];
   picker?: boolean;
   freeText?: boolean;
+  goalEdit?: boolean;
   details?: string;
 }
 export interface AgentStatus {
@@ -103,6 +104,7 @@ export interface GitLabVersion {
   head: string;
 }
 export interface FixInput {
+  aiAcceptance?: boolean;
   extra?:string;
   retryInfra?:boolean;
   regression?:boolean;
@@ -152,7 +154,7 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'evidence' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface FixRun extends FixInput {
   batch?: string;
   guidance?: string;
@@ -233,6 +235,8 @@ export interface TurnState {
   contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];
   queuePaused?: boolean;
+  queueReason?: string;
+  goalNeedsResume?: boolean;
   state: SessionState;
   outcome?: string;
   turn?: string;
@@ -286,7 +290,14 @@ export type Probe = Record<Agent, boolean>;
 export type ProjectProbe = Probe & { details?: Record<Agent, string> };
 
 export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
+export interface ProgressItem {
+  title: string;
+  state: 'running' | 'pending' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+  detail?: string;
+}
 export interface Entry {
+  execution?: {outputBytes: number; failed: boolean};
+  progress?: ProgressItem[];
   nativeTurn?: string;
   key?: string;
   kind: MessageKind | 'state';
@@ -299,6 +310,7 @@ export interface Entry {
   fileChanges?: FileChange[];
 }
 export interface Message {
+  progress?: ProgressItem[];
   id: number;
   kind: MessageKind;
   body: string;

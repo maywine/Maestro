@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Forward } from 'lucide-react';
 import { Dialog } from './shared.tsx';
 import { selectedText } from './selectionCopy.ts';
 
-export function QuoteButton({ source, label, disabled, attach }: {
+export function QuoteButton({ source, label, disabled, attach, share }: {
   source: RefObject<HTMLElement | null>;
   label: string;
   disabled?: boolean;
+  share?: (text: string) => void;
   attach: (text: string) => void;
 }) {
   const [picker, setPicker] = useState<{ text: string; attach: (text: string) => void } | null>(null);
@@ -33,6 +35,9 @@ export function QuoteButton({ source, label, disabled, attach }: {
       aria-label={'将' + label + '加入草稿'}
       onMouseDown={event => { if (selectedText(source.current)) event.preventDefault(); }}
       onClick={quote}>加入草稿</button>
+    {share && <button type="button" className="icon share-quote" title="引用到另一位 Agent" aria-label={'将' + label + '引用到另一位 Agent'}
+      onMouseDown={e => { if (selectedText(source.current)) e.preventDefault(); }}
+      onClick={() => share(selectedText(source.current) || source.current?.innerText || '')}><Forward size={15}/></button>}
     {picker && <Dialog title={'引用' + label} close={() => setPicker(null)}>
       <label>编辑引用文字，或选中要加入的片段
         <textarea ref={field} className="quote-picker" defaultValue={picker.text}
