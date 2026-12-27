@@ -275,6 +275,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const outcomeId = 'outcome-' + session.turn;
   const previousAnswers = useMemo(() => new Map(history?.answers.map(([id, replies]) => [id, new Map(replies)])), [history?.answers]);
   const latestQuestion = history?.question;
+  const earlierQuestions = useMemo(() => new Set(history?.earlierQuestions), [history?.earlierQuestions]);
   const missingChoices = agent === 'codex' && history?.missingChoices;
   useEffect(() => {
     if (missingChoices && session.nativeId && !session.offline) api.readQuestionChoices(id).catch(() => {});
@@ -340,6 +341,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const canStop = !unavailable && ['connecting', 'running', 'waiting'].includes(state) && !!session.turn;
   const canSend = !unavailable && (!needsCheck || confirmed);
   const [localSelection, setLocalSelection] = useState<ModelPreference | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const selectedSession = localSelection ? { ...session, ...localSelection } : session;
   const reported = agent === 'agy' ? session.agyStatus : session.codexStatus;
   const modelChanged = !!selectedSession.model && (selectedSession.model !== reported?.model ||
@@ -355,6 +357,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const catalog = useModelCatalog(id, project[`${agent}Bin`], project.target, project.cwd, showModels || !usesDefaultMacCodex(project, agent));
   const clearCommand = /^\/clear(?:\s|$)/u.test(draft.text.trim());
   const canSteer = agent === 'codex' && !session.compacting && !!session.nativeTurn && ['running','waiting'].includes(state);
+  const canSwitchModel = canSteer && !!session.turn && (!unavailable || switchingModel);
   const modeCommand = isModeCommand(agent, draft.text);
   const liveCommand = modeCommand && liveSessionCommand(draft.text) && !session.compacting && ['running','waiting'].includes(state);
   const queueOnEnter = active && (!canSteer || pendingSwitch) && !clearCommand && !modeCommand;
@@ -403,6 +406,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     if (!locked.current) { setError(''); void addImages(imgs); }
   }
   function closeModels() {
+    if (switchingModel) return;
     change(old => ({ ...old, text: '' }));
     requestAnimationFrame(() => input.current?.focus());
   }
@@ -418,10 +422,15 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     window.addEventListener('keydown', requestStop);
     return () => window.removeEventListener('keydown', requestStop);
   }, [canStop, showModels, session.turn]);
-  async function selectModel(model: string, effort: string) {
+  async function selectModel(model: string, effort: string, applyNow = true) {
+    if (locked.current) return;
+    locked.current = true;
+    const live = applyNow && canSwitchModel;
+    setSwitchingModel(live);
     const sent = draft;
     try {
-      const preference = await api.selectModel({ id, model, effort });
+      const preference = await api.selectModel({ id, model, effort,
+        ...(live && { turn: session.turn, nativeTurn: session.nativeTurn }) });
       if (mounted.current) {
         setLocalSelection(preference);
         setError('');
@@ -429,6 +438,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
         requestAnimationFrame(() => input.current?.focus());
       }
     } catch (err) { if (mounted.current) setError(explain(err)); }
+    finally { locked.current = false; if (mounted.current) setSwitchingModel(false); }
   }
   function recallPrompt(key: 'ArrowUp' | 'ArrowDown') {
     if (!savedDraft || hasAttachments) return false;
@@ -521,7 +531,8 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     </div>}
   </>;
   const sourceId = session.handoff?.sourceId;
-  const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
+  const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} canSwitchModel={canSwitchModel}
+    onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
   return <div className="chat">
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
@@ -563,7 +574,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
         {messages.map(m => <Message share={setShare} m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
           links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks open={openSession} text={m.body} sources={quoteSources} jump={jumpTo}/>}>
           {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
-            onAnswered={onAnswered}
+            hasFollowUp={earlierQuestions.has('question-' + m.id)} onAnswered={onAnswered}
             send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
         </Message>)}
         {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
@@ -586,10 +597,11 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
       {(!nearBottom || latestQuestion) && <div className="feed-actions">
         {!nearBottom && <button className="btn small" onClick={showLatest}><ArrowDown/> 最新消息</button>}
         {latestQuestion && <button className="btn small question-link" onClick={() =>
-          jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>查看待回答的提问</button>}
+          jumpTo(latestQuestion, Number(latestQuestion.slice('question-'.length)))}>
+          {earlierQuestions.has(latestQuestion) ? '查看旧提问 · 可能已解决' : '查看待回答的提问'}</button>}
       </div>}
       {!!session.queue?.length && <button className="btn small queue-open" onClick={()=>setQueueView(true)}>待发送 {session.queue.length} 条{session.queuePaused?' · 已暂停':''} · {queueStatus(session).label}</button>}
-      {session.pending && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
+      {session.pending && !switchingModel && <div className="chat-notice notice" role="status">正在核对操作回执…</div>}
       {needsCheck && !active && <label className="terminal-check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已检查远端任务，本轮仅从 Maestro 发送消息</label>}
       <ErrorLine>{error}</ErrorLine>
       <ErrorLine>{attachmentError}</ErrorLine>
@@ -626,7 +638,8 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
           {(!active || canSteer || liveCommand || clearCommand) && <button className={liveCommand || canSteer ? (queueOnEnter ? 'btn small' : 'btn primary small') : 'send'} aria-label={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加消息' : '发送消息'} title={clearCommand ? '重置当前上下文' : liveCommand ? '执行会话命令' : canSteer ? '追加到当前轮次' : '发送消息'} disabled={(!readyToSend && !modelCommand) || (!draft.text.trim() && !hasAttachments)} onClick={()=>send()}>{liveCommand ? '执行命令' : canSteer && !clearCommand ? '追加本轮' : <ArrowUp size={19}/>}</button>}
         </div>
       </div>}
-      {pendingSwitch && <div className="selected-model" role="status">下一轮模型 <code title={modelLabel}>{modelLabel}</code></div>}
+      {switchingModel ? <div className="selected-model" role="status">正在等待 Codex 确认本轮模型设置…</div> :
+        pendingSwitch && <div className="selected-model" role="status">下一轮模型 <code title={modelLabel}>{modelLabel}</code></div>}
       {compact
         ? <details className="session-details"><summary>会话详情{speed && <span role="status"> · {speed}</span>}</summary>{details}</details>
         : details}

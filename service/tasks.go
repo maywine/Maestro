@@ -25,6 +25,11 @@ type message struct {
 	Images json.RawMessage `json:"images"`
 }
 
+type modelPreference struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
+}
+
 type params struct {
 	Policy     *shipPolicy         `json:"policy,omitempty"`
 	Evaluation *evaluationSchedule `json:"evaluation,omitempty"`
@@ -42,23 +47,20 @@ type params struct {
 	ExpectedNativeTurn string           `json:"expectedNativeTurn,omitempty"`
 	Routine            *routineSpec     `json:"routine,omitempty"`
 	Tree               *treeRequest     `json:"tree,omitempty"`
-	Preference         *struct {
-		Model  string `json:"model"`
-		Effort string `json:"effort,omitempty"`
-	} `json:"preference,omitempty"`
-	ID           string  `json:"id"`
-	Operation    string  `json:"operation"`
-	Project      project `json:"project"`
-	Agent        string  `json:"agent"`
-	Native       string  `json:"nativeId"`
-	Turn         string  `json:"turn"`
-	After        int64   `json:"after"`
-	Key          string  `json:"key"`
-	Answer       string  `json:"answer"`
-	Confirmed    bool    `json:"confirmed"`
-	Message      message `json:"message"`
-	PreviousText string  `json:"previousText,omitempty"`
-	Cursor       string  `json:"cursor,omitempty"`
+	Preference         *modelPreference `json:"preference,omitempty"`
+	ID                 string           `json:"id"`
+	Operation          string           `json:"operation"`
+	Project            project          `json:"project"`
+	Agent              string           `json:"agent"`
+	Native             string           `json:"nativeId"`
+	Turn               string           `json:"turn"`
+	After              int64            `json:"after"`
+	Key                string           `json:"key"`
+	Answer             string           `json:"answer"`
+	Confirmed          bool             `json:"confirmed"`
+	Message            message          `json:"message"`
+	PreviousText       string           `json:"previousText,omitempty"`
+	Cursor             string           `json:"cursor,omitempty"`
 }
 type job struct {
 	Shipping        *shipment           `json:"ship,omitempty"`
@@ -102,15 +104,17 @@ type packet struct {
 	Uncertain      bool            `json:"uncertain"`
 }
 type control struct {
-	NativeTurn string   `json:"nativeTurn,omitempty"`
-	Message    *message `json:"message,omitempty"`
-	Type       string   `json:"type"`
-	Key        string   `json:"key,omitempty"`
-	Answer     string   `json:"answer,omitempty"`
+	Preference *modelPreference `json:"preference,omitempty"`
+	NativeTurn string           `json:"nativeTurn,omitempty"`
+	Message    *message         `json:"message,omitempty"`
+	Type       string           `json:"type"`
+	Key        string           `json:"key,omitempty"`
+	Answer     string           `json:"answer,omitempty"`
 }
 type pendingSteer struct {
 	message
-	queuedKey string
+	queuedKey  string
+	preference *modelPreference
 }
 type task struct {
 	finished chan struct{}
@@ -399,7 +403,15 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 			}
 			s.QueuePaused = false
 			s.QueueReason = ""
-		case "steer", "promoteQueued", "codexCommand", "answerQuestion":
+		case "steer", "promoteQueued", "codexCommand", "answerQuestion", "switchModel":
+			if method == "switchModel" {
+				if p.ExpectedNativeTurn == "" || p.ExpectedNativeTurn != s.NativeTurn || p.Native != s.Native {
+					return errors.New("原生轮次已变化，未切换本轮模型")
+				}
+				if p.Preference == nil || strings.TrimSpace(p.Preference.Model) == "" {
+					return errors.New("请选择模型")
+				}
+			}
 			if method == "answerQuestion" && (p.ExpectedNativeTurn == "" || p.ExpectedNativeTurn != s.NativeTurn) {
 				return errors.New("原生轮次已变化，请核对当前任务后再提交回答")
 			}
@@ -422,6 +434,9 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 			command = control{Type: "steer", Key: p.Operation, NativeTurn: s.NativeTurn, Message: &p.Message}
 			if method == "codexCommand" {
 				command.Type = method
+			} else if method == "switchModel" {
+				command.Type = "codexCommand"
+				command.Preference = p.Preference
 			}
 		case "answer":
 			if t == nil || s.State != "waiting" {
@@ -473,7 +488,7 @@ func (sv *server) mutate(ctx context.Context, method string, p params) error {
 		return sv.drainLocked(p.ID)
 	} else if command.Type != "" {
 		if command.Type == "steer" || command.Type == "codexCommand" {
-			pending := pendingSteer{message: p.Message}
+			pending := pendingSteer{message: p.Message, preference: command.Preference}
 			if method == "promoteQueued" {
 				pending.queuedKey = p.Key
 			}
@@ -529,7 +544,12 @@ func (sv *server) process(j job, t *task, p packet) error {
 			if !ok {
 				return nil
 			}
-			if p.Error == "" {
+			if p.Error == "" && msg.preference != nil {
+				s.Model, s.Effort = msg.preference.Model, msg.preference.Effort
+				if err := recordState(tx, s); err != nil {
+					return err
+				}
+			} else if p.Error == "" {
 				if err := add(tx, s, entry{Key: s.Turn + "/steer/" + p.Key, Kind: "user", Body: msg.Text, Images: msg.Images}); err != nil {
 					return err
 				}

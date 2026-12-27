@@ -851,6 +851,61 @@ test('agy 更改推理等级时如果模型被重置，停止发送并报告失�
   assert.ok(!existsSync(join(h.project.cwd, '.maestro-fixture-starts')));
 });
 
+test('Codex 本轮切换模型和推理等级，保留审批与原生轮次，下一轮沿用设置', async t => {
+  const h = await setup(t);
+  const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+  await h.w.refreshModels(id);
+  await h.w.send({ id, text: '审批' });
+  const initial = await h.matches(id, s => s.state === 'waiting' && s.nativeTurn && s);
+  const {turn, nativeTurn, nativeId} = initial;
+  for (const effort of ['low', 'high']) {
+    await h.w.selectModel({ id, turn, nativeTurn, model: 'second-model', effort });
+    const s = h.w.index().sessions.find(s => s.id === id)!;
+    assert.equal(s.codexStatus?.model, 'second-model');
+    assert.equal(s.codexStatus?.effort, effort);
+    assert.equal(s.modelPending, false);
+    assert.equal(s.nativeTurn, nativeTurn);
+    assert.equal(s.turn, turn);
+    assert.deepEqual(s.requests, initial.requests);
+  }
+  const settings = (name: string) => readFileSync(join(h.project.cwd, name), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const expected = ['low','high'].map(effort => ({threadId: nativeId, model: 'second-model', effort}));
+  assert.deepEqual(settings('.turn-settings'), expected.map(s => ({...s, turnId: nativeTurn})));
+  assert.deepEqual(settings('.thread-settings'), expected);
+  assert.deepEqual(h.w.store.history(id).messages.filter(m => m.kind === 'user').map(m => m.body), ['审批']);
+  await h.w.send({id, steerTurn: turn, text: '继续'});
+  await h.w.answer({id, key: initial.requests[0].key, answer: 'yes'});
+  await h.matches(id, s => s.state === 'idle');
+  await h.w.send({id, text: 'check parameters'});
+  const next = await h.matches(id, s => s.state === 'idle' && s);
+  assert.equal(next.outcome, 'completed');
+  assert.equal(next.nativeId, nativeId);
+  assert.equal(next.codexStatus?.effort, 'high');
+});
+
+for (const [text, reason] of [['未开启切换审批','step_model_switching'], ['旧版审批','版本不支持'], ['目标失效审批','未确认本轮切换'], ['轮次变化审批','原生轮次已变化']]) {
+  test('Codex 本轮未切换时只保留下一轮设置 · ' + text, async t => {
+    const h = await setup(t);
+    const id = h.w.createSession({ projectId: h.id, agent: 'codex' });
+    await h.w.refreshModels(id);
+    await h.w.send({id, text});
+    const initial = await h.matches(id, s => s.state === 'waiting' && s.nativeTurn && s);
+    const stale = text === '轮次变化审批';
+    await h.w.selectModel({id, turn: initial.turn, nativeTurn: stale ? 'obsolete' : initial.nativeTurn, model: 'second-model', effort: 'high'});
+    const s = h.w.index().sessions.find(s => s.id === id)!;
+    assert.equal(s.modelPending, true);
+    assert.equal(s.codexStatus?.model, initial.codexStatus?.model);
+    assert.equal(s.codexStatus?.effort, initial.codexStatus?.effort);
+    assert.equal(existsSync(join(h.project.cwd, '.turn-settings')), !stale);
+    assert.equal(existsSync(join(h.project.cwd, '.thread-settings')), false);
+    assert.ok(h.w.store.history(id).messages.some(m => m.kind === 'notice' && m.body.includes(reason)));
+    await h.w.answer({id, key: initial.requests[0].key, answer: 'yes'});
+    await h.matches(id, s => s.state === 'idle');
+    await h.w.send({id, text: 'check parameters'});
+    await h.matches(id, s => s.outcome === 'completed' && s.codexStatus?.model === 'second-model' && !s.modelPending);
+  });
+}
+
 test('Codex 恢复已加载的会话后，普通消息和排队消息使用新模型并保留上下文', async t => {
   const h = await setup(t);
   const id = h.w.createSession({ projectId: h.id, agent: 'codex' });

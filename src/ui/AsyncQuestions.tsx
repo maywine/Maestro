@@ -6,6 +6,8 @@ import { api, Dialog, ErrorLine, explain } from './shared.tsx';
 
 import { start, end, questionItemKey } from '../core/questions.ts';
 type AnswerField = {mode?: 'option' | 'custom'; option?: string; text?: string};
+const questionDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+export const questionTime = (time: number) => time > 0 ? questionDate.format(time) : '提问时间未知';
 
 export function CloseQuestion({ sessionId, questionKey, disabled, onClosing }: {
   sessionId: string; questionKey: string; disabled?: boolean; onClosing?: (closing: boolean) => void;
@@ -23,15 +25,16 @@ export function CloseQuestion({ sessionId, questionKey, disabled, onClosing }: {
   </button><ErrorLine>{error}</ErrorLine></>;
 }
 
-export function AsyncQuestions({ item, previous, session, active, disabled, send, pauseFollow, onAnswered }: {
-  item: Message; previous?: Map<string, string>; session: Session; active: boolean; disabled: boolean;
+export function AsyncQuestions({ item, previous, session, active, hasFollowUp, disabled, send, pauseFollow, onAnswered }: {
+  item: Message; previous?: Map<string, string>; session: Session; active: boolean; hasFollowUp: boolean; disabled: boolean;
   send: (text: string, turn: string, nativeTurn?: string) => Promise<unknown>; pauseFollow: () => void; onAnswered: () => void;
 }) {
   const draftKey = ['answer', session.id, item.itemId];
   if (session.contextStart) draftKey.push(String(session.contextStart));
   const { draft, change, error: draftError, retry } = useSessionDraft(JSON.stringify(draftKey));
   const [busy, setBusy] = useState(false), [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState(''), [confirmTurn, setConfirmTurn] = useState<{turn: string; nativeTurn: string} | null>(null);
+  const [error, setError] = useState('');
+  const [confirmTurn, setConfirmTurn] = useState<{turn: string; nativeTurn?: string; active: boolean} | null>(null);
   const locked = useRef(false);
   const firstMissingGroup = useRef<HTMLFieldSetElement>(null);
   const values: Record<string, AnswerField> = JSON.parse(draft?.text || '{}');
@@ -46,6 +49,10 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
   const showProgress = rows.length > 1 && !!draft && pending.length > 0 && !submitted;
   const progressId = 'question-progress-' + item.id;
   const sameTurn = !!session.nativeTurn && item.originNativeTurn === session.nativeTurn;
+  const turn = session.turn || '';
+  const nativeTurn = active ? session.nativeTurn : undefined;
+  const needsConfirmation = hasFollowUp || (active && !sameTurn);
+  const confirming = confirmTurn && confirmTurn.active === active && confirmTurn.turn === turn && confirmTurn.nativeTurn === nativeTurn;
   const ready = !!draft && !disabled && !busy && !submitted && pending.length > 0 && !firstMissing;
   function edit(key: string, fields: AnswerField) {
     change(old => {
@@ -70,14 +77,17 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!ready) return;
-    if (!active) { void deliver(session.turn || ''); return; }
-    const { turn, nativeTurn } = session;
-    if (!turn || !nativeTurn) return;
-    if (sameTurn) void deliver(turn, nativeTurn);
-    else setConfirmTurn({turn, nativeTurn});
+    if (!ready || (active && (!turn || !nativeTurn))) return;
+    if (needsConfirmation) setConfirmTurn({turn, nativeTurn, active});
+    else void deliver(turn, nativeTurn);
   }
+  const closeButton = item.questionKey && <CloseQuestion sessionId={session.id} questionKey={item.questionKey} disabled={busy} onClosing={setBusy}/>;
   return <><form id={'question-' + item.id} tabIndex={-1} aria-label="Codex 提问" className="async-questions" onSubmit={submit} onFocusCapture={pauseFollow}>
+    {hasFollowUp && !!pending.length && !submitted && <div className="question-reminder">
+      <span role="status"><strong>可能已解决</strong> · <time>{questionTime(item.time)}</time>
+        <br/>提问后你又发了消息。关闭提问不会发送回答。</span>
+      {closeButton}
+    </div>}
     {rows.map(q => <fieldset key={q.key} ref={q === firstMissing ? firstMissingGroup : undefined} disabled={!draft || busy || submitted || q.previous != null}>
       <legend>{rows.length > 1 && `第 ${q.number} 题 · `}{q.title}</legend>
       {q.previous != null ? <p>已回答 · {q.previous}</p> : item.questionsClosed ? <p>已关闭</p> : <>
@@ -104,13 +114,14 @@ export function AsyncQuestions({ item, previous, session, active, disabled, send
         firstMissingGroup.current?.querySelector<HTMLInputElement>(selector)?.focus();
       }}>填写第 {firstMissing.number} 题</button>}
       <button className="btn small primary" disabled={!ready} aria-describedby={showProgress ? progressId : undefined}>
-        {submitted ? '已提交' : !active ? '以回答开始新一轮' : sameTurn ? '提交回答' : '选择如何回答'}</button>
-      {item.questionKey && <CloseQuestion sessionId={session.id} questionKey={item.questionKey} disabled={busy} onClosing={setBusy}/>}
+        {submitted ? '已提交' : hasFollowUp ? '继续回答…' : !active ? '以回答开始新一轮' : sameTurn ? '提交回答' : '选择如何回答'}</button>
+      {!hasFollowUp && closeButton}
     </div>}
   </form>
-  {confirmTurn != null && !!pending.length && active && confirmTurn.turn === session.turn && confirmTurn.nativeTurn === session.nativeTurn && <Dialog title="将回答发给当前任务？" close={() => setConfirmTurn(null)}>
-    <p>{item.originNativeTurn ? '这个问题来自之前的轮次。' : '此问题缺少原生轮次记录。'}你可以保留草稿，等当前任务结束后再回答。</p>
+  {confirming && !!pending.length && <Dialog title={active ? '将回答发给当前任务？' : '以回答开始新一轮？'} close={() => setConfirmTurn(null)}>
+    {hasFollowUp && <p><time>{questionTime(item.time)}</time> · 提问后你又发了消息，问题可能已解决。</p>}
+    {active && !sameTurn && <p>{item.originNativeTurn ? '这个问题来自之前的轮次。' : '此问题缺少原生轮次记录。'}你可以保留草稿，等当前任务结束后再回答。</p>}
     <div className="form-actions end"><button className="btn" onClick={() => setConfirmTurn(null)}>保留草稿</button>
-      <button className="btn primary" disabled={!ready} onClick={() => deliver(confirmTurn.turn, confirmTurn.nativeTurn)}>追加到当前任务</button></div>
+      <button className="btn primary" disabled={!ready} onClick={() => deliver(turn, nativeTurn)}>{active ? '追加到当前任务' : '以回答开始新一轮'}</button></div>
   </Dialog>}</>;
 }
