@@ -25,7 +25,7 @@ if (args.includes('models')) {
 }
 const record = (id: string) => join(cwd, '.maestro-fixture-' + agent + '-' + id + '.json');
 const send = (packet: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
-let nativeId!: string, turn!: string, promptId: number, text: string, resumed = false;
+let nativeId!: string, turn!: string, promptId: number, text = '', resumed = false;
 let timer: NodeJS.Timeout | undefined;
 let history!: {id: string; name: string; cwd: string; turns: CodexTurn[]; value?: string; serviceTier?: string; goal?: ThreadGoal;
   model?: string; reasoningEffort?: string};
@@ -312,8 +312,15 @@ for await (const line of jsonLines(process.stdin)) {
       defaultReasoningEffort: p.cursor ? 'low' : null }], nextCursor: p.cursor ? null : 'next' });
   } else if (method === 'config/read') {
     reply({config: {model: 'fixture-model'}});
+  } else if (method === 'turn/settings/update') {
+    if (p.threadId !== nativeId || !turn || p.turnId !== turn) { error('wrong active turn'); continue; }
+    appendFileSync(join(cwd, '.turn-settings'), JSON.stringify(p) + '\n');
+    if (text === '未开启切换审批') { error('turn settings updates require the step_model_switching feature'); continue; }
+    if (text === '旧版审批') { send({ id, error: { code: -32601, message: 'method not found' } }); continue; }
+    reply({status: text === '目标失效审批' ? 'targetUnavailable' : 'applied'});
   } else if (method === 'thread/settings/update') {
     if (p.threadId !== nativeId) { error('wrong thread settings'); continue; }
+    if (p.model) appendFileSync(join(cwd, '.thread-settings'), JSON.stringify(p) + '\n');
     if (p.serviceTier !== undefined) serviceTier = p.serviceTier;
     applyCodexSettings(p);
     reply({});

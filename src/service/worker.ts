@@ -1,4 +1,5 @@
-import type { AgentContext, Job, Steer } from '../core/protocol.ts';
+import type { AgentContext, Job, LiveCommand, Steer } from '../core/protocol.ts';
+import type { ModelPreference } from '../core/types.ts';
 import { randomUUID } from 'node:crypto';
 import { runCodex } from '../core/codex.ts';
 import { runAgy } from '../core/agy.ts';
@@ -19,8 +20,8 @@ process.stdout.on('error', (err) => {
 const write = (packet: object) => process.stdout.write(JSON.stringify(packet) + '\n');
 let rpc: Rpc, interrupt: (() => unknown) | undefined, steer: Steer | null;
 let stopping = false, ready: (() => void) | undefined, stopTimer: NodeJS.Timeout | undefined;
-let command: ((message: Job['message']) => Promise<string>) | undefined;
-type Supplement = {type: 'steer' | 'codexCommand'; key: string; nativeTurn: string; message: Job['message']};
+let command: LiveCommand | undefined;
+type Supplement = {type: 'steer' | 'codexCommand'; key: string; nativeTurn: string; message: Job['message']; preference?: ModelPreference};
 type Control = Supplement | {type: 'ready' | 'stop'} | {type: 'answer'; key: string; answer?: string};
 let nativeReady = false, checkpointReady = false;
 let interrupting: Promise<unknown> | undefined;
@@ -31,7 +32,9 @@ async function supplement(packet: Supplement) {
   try {
     if (packet.type === 'codexCommand') {
       if (!command || stopping) throw new Error('当前轮次无法处理会话命令。');
-      const note = await command(messageInput(packet.message));
+      const note = await command(packet.preference
+        ? { nativeTurn: packet.nativeTurn, preference: packet.preference }
+        : messageInput(packet.message));
       write({ type: 'steered', key: packet.key, note });
       return;
     }
@@ -39,7 +42,8 @@ async function supplement(packet: Supplement) {
     await steer(packet.nativeTurn, packet.key, messageInput(packet.message));
     write({ type: 'steered', key: packet.key });
   } catch (error) {
-    write({ type: 'steered', key: packet.key, error: (packet.type === 'codexCommand' ? '会话命令失败。' : '追加消息未获确认。') + (error instanceof Error ? error.message : String(error)) });
+    const prefix = packet.preference ? '' : packet.type === 'codexCommand' ? '会话命令失败。' : '追加消息未获确认。';
+    write({ type: 'steered', key: packet.key, error: prefix + (error instanceof Error ? error.message : String(error)) });
   }
 }
 function control(packet: Control) {

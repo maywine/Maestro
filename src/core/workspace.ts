@@ -20,7 +20,7 @@ import { connectService, createRemoteDirectory, readRemoteDirectory, hostExec, l
 import { canQueueMessage, liveSessionCommand, sessionCommand, skillCommand } from './commands.ts';
 import { agyVariant } from './models.ts';
 
-type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
+type Mutation = 'answerQuestion' | 'agyGoal' | 'codexCommand' | 'switchModel' | 'send' | 'clear' | 'steer' | 'stop' | 'answer' | 'enqueue' | 'withdraw' | 'editQueued' | 'promoteQueued' | 'resumeQueue' | 'acknowledge';
 interface MutationFields {
   expectedNativeTurn?: string;
   turn?: string;
@@ -1053,7 +1053,7 @@ export class Workspace extends EventEmitter {
     return work;
   }
 
-  selectModel({ id, model, effort = '' }: {id: string; model: string; effort?: string}) {
+  selectModel({ id, model, effort = '', turn, nativeTurn }: {id: string; model: string; effort?: string; turn?: string; nativeTurn?: string}) {
     const models = this.cachedModels(id);
     let option = models.find(m => m.id === model);
     if (!option && this.store.session(id).agent === 'agy') {
@@ -1064,9 +1064,13 @@ export class Workspace extends EventEmitter {
       }
     }
     if (!option || (effort && !option.efforts.includes(effort))) throw new Error('请选择列表中的模型和推理等级。');
+    const live = turn && nativeTurn && this.store.session(id).agent === 'codex';
+    if (live && !effort && option.defaultEffort && option.efforts.includes(option.defaultEffort)) effort = option.defaultEffort;
     this.store.db.prepare('INSERT OR REPLACE INTO model_preferences(sessionId,model,effort) VALUES(?,?,?)').run(id, model, effort);
     this.change(id);
-    return { model, effort };
+    const preference = { model, effort };
+    if (!live) return preference;
+    return this.queue('switchModel', id, { turn, expectedNativeTurn: nativeTurn, preference }).then(() => preference);
   }
 
   async openHistory({ projectId, agent, nativeId, title, treeId }: {projectId: string; agent: Agent; nativeId: string; title?: string; treeId?: string}, expectedLocal?: string) {
@@ -1272,6 +1276,7 @@ export class Workspace extends EventEmitter {
         const p: MutationFields & {id: string; operation: string} = JSON.parse(op.payload);
         const receipt = await rpc.request('operation', { operation: p.operation });
         if (receipt.id && (receipt.id !== p.id || receipt.method !== op.method)) throw new Error('远端操作回执不匹配。');
+        let rejected: Error | undefined;
         if (!receipt.id || receipt.error) {
           try {
             if (receipt.error) throw Object.assign(new Error(receipt.error), { remote: true });
@@ -1281,6 +1286,9 @@ export class Workspace extends EventEmitter {
             } else if (op.method === 'agyGoal') {
               const result = await optionalHostRequest(rpc.request('agyGoal', p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用 Antigravity 目标。'), {remote:true});
+            } else if (op.method === 'switchModel') {
+              const result = await optionalHostRequest(rpc.request('switchModel', p));
+              if (result !== true) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再切换本轮模型。'), {remote:true});
             } else if (op.method === 'codexCommand') {
               const result = await optionalHostRequest(rpc.request(op.method, p));
               if (result === undefined) throw Object.assign(new Error('请更新开发机上的 Maestro 服务后再使用运行中的会话命令。'), {remote:true});
@@ -1298,16 +1306,18 @@ export class Workspace extends EventEmitter {
             if (/SQLITE_BUSY|database (?:table )?is locked/iu.test(err.message)) {
               throw new Error('服务正在切换或写入，将重新核对操作回执。');
             }
-            this.store.transaction(() => {
-              this.store.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
-              this.store.entry(id, { kind: 'error', body: err.message });
-            });
-            this.change(id);
-            if (report) throw err;
+            rejected = err;
           }
         }
-        this.store.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+        this.store.transaction(() => {
+          this.store.db.prepare('DELETE FROM outbox WHERE sessionId=?').run(id);
+          if (op.method === 'switchModel') {
+            if (rejected) this.store.entry(id, { kind: 'notice', body: '未确认本轮切换，已保留下一轮模型设置。' + rejected.message });
+            else this.store.db.prepare('DELETE FROM model_preferences WHERE sessionId=? AND operation=?').run(id, p.operation);
+          } else if (rejected) this.store.entry(id, { kind: 'error', body: rejected.message });
+        });
         this.change(id);
+        if (rejected && report && op.method !== 'switchModel') throw rejected;
       }
       let after = replica.cursor;
       while (!this.closed) {

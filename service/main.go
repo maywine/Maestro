@@ -20,7 +20,7 @@ import (
 var serviceVersion = "dev"
 
 func waitsForSteerReceipt(method string) bool {
-	return method == "steer" || method == "promoteQueued" || method == "codexCommand" || method == "answerQuestion"
+	return method == "steer" || method == "promoteQueued" || method == "codexCommand" || method == "answerQuestion" || method == "switchModel"
 }
 
 func (sv *server) lockAgyOpening(ctx context.Context, id string) (func(), error) {
@@ -106,7 +106,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 	case "queuedText":
 		item, err := readQueued(sv.j, p.ID, p.Key)
 		return item.Message.Text, err
-	case "agyGoal", "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "codexCommand", "answerQuestion", "enqueue", "withdraw", "resumeQueue", "acknowledge":
+	case "agyGoal", "editQueued", "promoteQueued", "send", "clear", "stop", "answer", "steer", "codexCommand", "switchModel", "answerQuestion", "enqueue", "withdraw", "resumeQueue", "acknowledge":
 		if !filepath.IsAbs(p.Project.Cwd) || (p.Agent != "codex" && p.Agent != "agy") {
 			return nil, errors.New("无效的项目或 Agent")
 		}

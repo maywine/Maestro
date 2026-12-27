@@ -348,6 +348,8 @@ export interface InboxItem {
   anchor: string;
   title: string;
   questionKey?: string;
+  askedAt?: number;
+  hasFollowUp?: boolean;
 }
 export interface HostActivity {
   id: string;
