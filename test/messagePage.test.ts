@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { maxMessages, mergeMessages, pageSize, retryAfterScroll, type PageAction } from '../src/core/messagePage.ts';
+import { maxMessages, mergeById, mergeMessages, pageSize, retryAfterScroll, type PageAction } from '../src/core/messagePage.ts';
 import { Store } from '../src/core/store.ts';
 import { start, end, questionItemKey } from '../src/core/questions.ts';
 import { chatOutcome } from '../src/ui/chatOutcome.ts';
@@ -24,11 +24,74 @@ function fixture(t: TestContext) {
   function read(action: PageAction) {
     const page = store.historyPage(id, action, current?.window);
     const messages = mergeMessages(current?.messages ?? [], page.messages, page.window);
-    current = { ...page, messages };
-    return { ...page, visible: messages.map(m => m.id) };
+    const timeline = mergeById(current?.timeline ?? [], page.timeline);
+    current = { ...page, messages, timeline };
+    return { ...page, visible: messages.map(m => m.id), timelineEntries: timeline };
   }
   return { store, id, other, read, ids, fill };
 }
+
+test('会话时间轴跨页定位用户消息，只显示下一条输入之前的最后一条回复', t => {
+  const { store, id, other, read, fill } = fixture(t);
+  store.entry(id, { kind: 'assistant', body: '历史开头' });
+  assert.deepEqual(read('latest').timeline, []);
+  const first = store.entry(id, { kind: 'user', body: '第一条输入', time: 1 });
+  store.entry(id, { kind: 'assistant', body: '处理中' });
+  fill(maxMessages + 1);
+  store.entry(id, { key: 'reply', kind: 'assistant', body: '结果' });
+  store.entry(id, { kind: 'notice', body: '状态' });
+  const image = store.entry(id, { kind: 'user', body: '', time: 2 });
+  store.entry(other, { kind: 'user', body: '另一会话' });
+  store.entry(other, { kind: 'assistant', body: '另一会话的结果' });
+  const latest = read('latest');
+  assert.ok(!latest.visible.includes(first));
+  assert.deepEqual(latest.timeline, [
+    { id: first, time: 1, prompt: '第一条输入', reply: '结果', bookmarked: false },
+    { id: image, time: 2, prompt: '图片消息', reply: '', bookmarked: false },
+  ]);
+  const around = read({ around: first });
+  assert.ok(around.visible.includes(first));
+  assert.deepEqual(around.timeline, []);
+  assert.equal(around.timelineEntries, latest.timelineEntries);
+  store.entry(id, { kind: 'tool', body: '查看详情' });
+  assert.deepEqual(read('refresh').timeline, []);
+  store.entry(id, { key: 'reply', kind: 'assistant', body: '已更新', append: true });
+  const changed = read('refresh');
+  assert.deepEqual(changed.timeline, [{ ...latest.timeline[0], reply: '结果已更新' }]);
+  assert.deepEqual(changed.timelineEntries, [...changed.timeline, latest.timeline[1]]);
+  store.entry(id, { kind: 'error', body: '读取图片失败' });
+  assert.deepEqual(read('refresh').timeline, [{ ...latest.timeline[1], reply: '读取图片失败' }]);
+});
+
+test('时间轴限制预览长度，提问答复只显示用户填写的内容', t => {
+  const { store, id, read } = fixture(t);
+  store.entry(id, { kind: 'user', body: '问'.repeat(1000) });
+  store.entry(id, { kind: 'assistant', body: '答'.repeat(1000) });
+  const body = start + JSON.stringify([{ questionItemId: 'id', question: '选择'.repeat(200), answer: '选项一' }]) + end;
+  store.entry(id, { kind: 'user', body });
+  const { timeline } = read('latest');
+  assert.equal(timeline[0].prompt, '问'.repeat(120));
+  assert.equal(timeline[0].reply, '答'.repeat(240));
+  assert.equal(timeline[1].prompt, '选项一');
+});
+
+test('书签只用于本会话的用户消息，重新打开时保留，删除会话时清除', t => {
+  const { store, id, other, read, fill } = fixture(t);
+  const first = store.entry(id, { kind: 'user', body: '打开项目' });
+  const reply = store.entry(id, { kind: 'assistant', body: '已打开' });
+  fill(pageSize);
+  const entry = read('latest').timeline[0];
+  assert.throws(() => store.setMessageBookmark(other, first, true), /找不到/);
+  assert.throws(() => store.setMessageBookmark(id, reply, true), /找不到/);
+  store.setMessageBookmark(id, first, true);
+  assert.deepEqual(read('follow').timeline, [{ ...entry, bookmarked: true }]);
+  assert.equal(store.historyPage(id, 'latest').timeline[0].bookmarked, true);
+  store.setMessageBookmark(id, first, false);
+  assert.deepEqual(read('refresh').timeline, [entry]);
+  store.setMessageBookmark(id, first, true);
+  store.deleteSession(id);
+  assert.deepEqual(store.db.prepare('SELECT * FROM message_bookmarks').all(), []);
+});
 
 test('失败提醒定位旧服务的随机键报错，不复用上一轮报错', t => {
   const { store, id, read } = fixture(t);

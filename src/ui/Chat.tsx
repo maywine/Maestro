@@ -24,6 +24,7 @@ import { appendQuote, messageReference, quotedReferences, quoteText } from './me
 import { stepPromptHistory, type PromptHistory } from './promptHistory.ts';
 import { AsyncQuestions } from './AsyncQuestions.tsx';
 import { useChatHistory } from './useChatHistory.ts';
+import { ChatTimeline } from './ChatTimeline.tsx';
 import { chatOutcome } from './chatOutcome.ts';
 import { useQuoteSources, type QuoteSource } from './useQuoteSources.ts';
 import { readAnswers } from '../core/questions.ts';
@@ -557,36 +558,40 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
       <span role="status" className={'state ' + (session.offline ? 'offline' : state)}><i/>{sessionStatus(session)}</span>
     </header>
     <TeamProgress session={session} sessions={sessions} open={openSession} report={showFix}/>
-    <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}
-      onPointerDownCapture={() => {
-        if (input.current?.closest('.compose-area')?.contains(document.activeElement)) setHoldComposerSize(true);
-      }}>
-      <div className="feed-content" ref={feedContent}>
-        {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
-        {history?.window.hasOlder && <button className="btn small history-page" disabled={!!loading} onClick={() => load('older')}>
-          <ArrowUp/>{loading === 'older' ? '正在加载…' : '加载更早的消息'}
-        </button>}
-        {!history && !historyError && <div className="live-state" role="status">正在加载消息…</div>}
-        {history && !messages.length && !active && !historyError && <div className="empty-chat">
-          <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
-          <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
-        </div>}
-        {messages.map(m => <Message share={setShare} m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
-          links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks open={openSession} text={m.body} sources={quoteSources} jump={jumpTo}/>}>
-          {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
-            hasFollowUp={earlierQuestions.has('question-' + m.id)} onAnswered={onAnswered}
-            send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
-        </Message>)}
-        {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
-          <ArrowDown/>{loading === 'newer' ? '正在加载…' : '加载后续消息'}
-        </button>}
-        {outcome?.kind === 'failed' && outcome.messageId === undefined && <ErrorNotice key={outcomeId} outcomeId={outcomeId}><span>本轮失败。</span></ErrorNotice>}
-        {outcome?.kind === 'unknown' && <div tabIndex={-1} id={outcomeId} className="chat-notice notice">
-          <span>请在开发机上确认原生任务是否已结束。</span>
-          <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>
-        </div>}
-        {!history?.window.hasNewer && active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
-          {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
+    <div className="chat-history">
+      {!!history?.timeline.length && <ChatTimeline sessionId={id} entries={history.timeline} feed={scroll}
+        following={nearBottom} jump={jumpTo} report={setError}/>}
+      <div className="feed" data-following={nearBottom || undefined} data-reading-question={pausedForQuestion.current || undefined} ref={scroll} onScroll={track}
+        onPointerDownCapture={() => {
+          if (input.current?.closest('.compose-area')?.contains(document.activeElement)) setHoldComposerSize(true);
+        }}>
+        <div className="feed-content" ref={feedContent}>
+          {sourceId && <div><button className="btn small" onClick={()=>openSession(sourceId)}>返回原会话</button></div>}
+          {history?.window.hasOlder && <button className="btn small history-page" disabled={!!loading} onClick={() => load('older')}>
+            <ArrowUp/>{loading === 'older' ? '正在加载…' : '加载更早的消息'}
+          </button>}
+          {!history && !historyError && <div className="live-state" role="status">正在加载消息…</div>}
+          {history && !messages.length && !active && !historyError && <div className="empty-chat">
+            <span className={'agent-mark hero ' + agent}><AgentIcon agent={agent} size={30}/></span>
+            <h2>向 {agents[agent]} 发送消息</h2><p>当前项目 <strong>{project.name}</strong> · 支持文字和截图</p>
+          </div>}
+          {messages.map(m => <Message share={setShare} m={m} agent={agent} key={m.id} outcomeId={m.id === outcome?.messageId ? outcomeId : undefined} attach={savedDraft ? appendToDraft : undefined}
+            links={m.kind === 'user' && m.body.includes('[#') && <QuoteLinks open={openSession} text={m.body} sources={quoteSources} jump={jumpTo}/>}>
+            {m.itemId && !!m.questions?.length && <AsyncQuestions item={m} previous={previousAnswers.get(m.id)} session={session} active={active} pauseFollow={pauseQuestionFollow} disabled={!canDeliver || sending}
+              hasFollowUp={earlierQuestions.has('question-' + m.id)} onAnswered={onAnswered}
+              send={(text, turn, nativeTurn) => api.send({ id, confirmed, ...(nativeTurn ? { steerTurn: turn, expectedNativeTurn: nativeTurn } : { expectedTurn: turn }), text, images: [] })}/>}
+          </Message>)}
+          {history?.window.hasNewer && <button className="btn small history-page" disabled={!!loading} onClick={() => load('newer')}>
+            <ArrowDown/>{loading === 'newer' ? '正在加载…' : '加载后续消息'}
+          </button>}
+          {outcome?.kind === 'failed' && outcome.messageId === undefined && <ErrorNotice key={outcomeId} outcomeId={outcomeId}><span>本轮失败。</span></ErrorNotice>}
+          {outcome?.kind === 'unknown' && <div tabIndex={-1} id={outcomeId} className="chat-notice notice">
+            <span>请在开发机上确认原生任务是否已结束。</span>
+            <button className="btn small" disabled={!confirmed || unavailable} onClick={()=>api.acknowledge(id,session.turn || '').catch(e=>setError(explain(e)))}>已核对，标记空闲</button>
+          </div>}
+          {!history?.window.hasNewer && active && !session.offline && <div className="live-state" role="status">{state === 'waiting' ? <ShieldQuestion size={14}/> : <LoaderCircle className="spin" size={14}/>}
+            {state === 'connecting' ? '正在连接远端会话…' : state === 'running' ? agents[agent] + ' 正在处理…' : states[state]}</div>}
+        </div>
       </div>
     </div>
     <div className="compose-area" data-hold-size={holdComposerSize || undefined}>

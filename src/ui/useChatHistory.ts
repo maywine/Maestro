@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RequestTarget, Requests } from '../desktop/api.ts';
 import type { Session } from '../core/types.ts';
-import { mergeMessages, retryAfterScroll, type PageAction } from '../core/messagePage.ts';
+import { mergeById, mergeMessages, retryAfterScroll, type PageAction } from '../core/messagePage.ts';
 import { api, explain } from './shared.tsx';
 
 type History = Awaited<ReturnType<Requests['historyPage']>>;
@@ -80,7 +80,8 @@ export function useChatHistory({ id, requests }: Session, focus: RequestTarget |
           return;
         }
         const messages = mergeMessages(current?.messages ?? [], page.messages, page.window);
-        current = { ...page, messages };
+        const timeline = mergeById(current?.timeline ?? [], page.timeline);
+        current = { ...page, messages, timeline };
         if (paging && !stick.current) rememberPosition();
         setHistory(current);
         setFailure(undefined);
@@ -114,8 +115,8 @@ export function useChatHistory({ id, requests }: Session, focus: RequestTarget |
     lastPinnedTop.current = feed.scrollTop;
   }
 
-  function pauseQuestionFollow() {
-    pausedForQuestion.current = true;
+  function pauseFollow(forQuestion: boolean) {
+    pausedForQuestion.current = forQuestion;
     stick.current = false;
     setNearBottom(false);
   }
@@ -123,10 +124,11 @@ export function useChatHistory({ id, requests }: Session, focus: RequestTarget |
   function reveal(anchor: string) {
     const element = document.getElementById(anchor);
     if (!element) return false;
-    pauseQuestionFollow();
+    const userMessage = !match.current && element.classList.contains('user-message');
+    pauseFollow(!userMessage);
     for (let details = element.closest('details'); details; details = details.parentElement?.closest('details') ?? null)
       details.open = true;
-    element.scrollIntoView({ block: 'center' });
+    element.scrollIntoView({ block: userMessage ? 'start' : 'center' });
     element.focus({ preventScroll: true });
     const search = match.current;
     if (search) requestAnimationFrame(() => {
@@ -180,7 +182,7 @@ export function useChatHistory({ id, requests }: Session, focus: RequestTarget |
   function jumpTo(anchor: string, messageId: number, search = '') {
     CSS.highlights.delete('search-match');
     match.current = search;
-    if (reveal(anchor)) return;
+    if ((!messageId || (!target.current && !loading)) && reveal(anchor)) return;
     target.current = anchor;
     load.current({ around: messageId });
   }
@@ -205,6 +207,6 @@ export function useChatHistory({ id, requests }: Session, focus: RequestTarget |
   return {
     history, error: failure?.error, retryHistory: () => failure && load.current(failure.action),
     loading, nearBottom, pausedForQuestion, scroll, feedContent, track,
-    jumpLatest, jumpTo, pauseQuestionFollow, load: (direction: Direction) => load.current(direction),
+    jumpLatest, jumpTo, pauseQuestionFollow: () => pauseFollow(true), load: (direction: Direction) => load.current(direction),
   };
 }

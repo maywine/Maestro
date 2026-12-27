@@ -1,6 +1,6 @@
 import type { Agent, DeletedSession, TurnState, Entry, Message, ModelPreference, Project, ProjectInput, Question, QuestionHistory, SavedImage, Worktree, InboxItem, StoredSession, SyncPage } from './types.ts';
 import { searchMessages, type SearchOptions } from './conversationSearch.ts';
-import { messageRange, type MessageWindow, type PageAction } from './messagePage.ts';
+import { messageRange, timelineChanges, type MessageWindow, type PageAction } from './messagePage.ts';
 import { patchFiles } from './diffs.ts';
 import { readAnswers, questionItemKey, start as replyStart } from './questions.ts';
 import { lessonSchema } from './lessonStore.ts';
@@ -69,9 +69,11 @@ export class Store {
       CREATE INDEX IF NOT EXISTS actions_by_project ON project_actions(projectId);
       CREATE TABLE IF NOT EXISTS message_progress(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, progress TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS message_changes(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, changes TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS message_bookmarks(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);
       CREATE INDEX IF NOT EXISTS messages_revision ON messages(sessionId, revision);
       CREATE INDEX IF NOT EXISTS messages_by_session ON messages(sessionId, id);
       CREATE INDEX IF NOT EXISTS messages_by_user ON messages(sessionId, id) WHERE kind='user';
+      CREATE INDEX IF NOT EXISTS messages_by_reply ON messages(sessionId, id) WHERE kind IN ('assistant','error');
       CREATE INDEX IF NOT EXISTS messages_answers ON messages(sessionId, id) WHERE ${questionReplies};
       CREATE INDEX IF NOT EXISTS messages_calls ON messages(sessionId, id) WHERE ${questionCalls};
       CREATE INDEX IF NOT EXISTS messages_resets ON messages(sessionId, id) WHERE ${resetMarker};
@@ -558,7 +560,18 @@ export class Store {
     const pending = questions.inbox.filter(item => item.sessionId === id);
     const question = pending.at(-1)?.anchor;
     const earlierQuestions = pending.filter(item => item.hasFollowUp).map(item => item.anchor);
-    return { window, messages, answers, question, earlierQuestions, missingChoices: questions.missingChoices.has(id) };
+    const timeline = timelineChanges(this.db, id, current?.revision);
+    return { window, messages, timeline, answers, question, earlierQuestions, missingChoices: questions.missingChoices.has(id) };
+  }
+
+  setMessageBookmark(id: string, messageId: number, enabled: boolean) {
+    this.transaction(() => {
+      const updated = this.db.prepare("UPDATE messages SET revision=? WHERE sessionId=? AND id=? AND kind='user'")
+        .run(++this.revision, id, messageId);
+      if (!updated.changes) throw new Error('找不到这条消息。');
+      if (enabled) this.db.prepare('INSERT OR IGNORE INTO message_bookmarks VALUES(?)').run(messageId);
+      else this.db.prepare('DELETE FROM message_bookmarks WHERE messageId=?').run(messageId);
+    });
   }
 
   searchHistory(id: string, options: SearchOptions) {

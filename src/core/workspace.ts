@@ -982,6 +982,11 @@ export class Workspace extends EventEmitter {
     if (this.store.dismissQuestion(id, questionKey)) this.change(id);
   }
 
+  setMessageBookmark(id: string, messageId: number, enabled: boolean) {
+    this.store.setMessageBookmark(id, messageId, enabled);
+    this.change(id);
+  }
+
   async readQuestionChoices(id: string) {
     const s = this.store.session(id), replica = this.store.replica(id);
     if (s.agent !== 'codex' || !s.nativeId || !replica) return;

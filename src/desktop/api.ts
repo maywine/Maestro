@@ -13,7 +13,7 @@ export const workspaceMethods = [
   'pullRequest', 'jenkinsBuild', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',
   'index', 'editProject', 'deleteProject', 'moveProject', 'openHistory', 'listHistory', 'readCodexStatus', 'readAgyStatus', 'agyQuota', 'readQuestionChoices',
-  'dismissQuestion', 'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',
+  'dismissQuestion', 'setMessageBookmark', 'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',
   'listDirectories', 'createDirectory', 'addProject', 'probe', 'createSession', 'renameSession', 'deleteSession', 'moveSession',
   'clearedDrafts', 'send', 'stop', 'answer',
 ] as const satisfies readonly (keyof Workspace)[];

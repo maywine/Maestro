@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('maestro', {
   agyQuota: call('agyQuota'),
   readQuestionChoices: call('readQuestionChoices'),
   dismissQuestion: call('dismissQuestion'),
+  setMessageBookmark: call('setMessageBookmark'),
   cachedCommands: call('cachedCommands'),
   refreshCommands: call('refreshCommands'),
   cachedModels: call('cachedModels'),
