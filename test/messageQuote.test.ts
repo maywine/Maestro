@@ -19,3 +19,13 @@ test('项目命令引用包含退出码；普通标记和缺少正文的引用�
   assert.deepEqual(quotedReferences(text + '\n[#1-2]'), []);
   assert.deepEqual(quotedReferences('引用「工具输出」 [#1-2]\n普通正文'), []);
 });
+
+test('跨 Agent 引用保存源会话和选中的内容，追加时保留目标草稿', async () => {
+  const {appendQuote} = await import('../src/ui/messageQuote.ts');
+  const ref = 'kj-rb@faadc36a-22f9-47f4-9a2e-bc65c53b9abf';
+  const text = quoteText('Codex · 调查 · 报错', '失败\n/clear', ref);
+  const draft = appendQuote('复核以下错误\n', text);
+  assert.equal(draft, '复核以下错误\n\n' + text);
+  assert.deepEqual(quotedReferences(draft), [ref]);
+  assert.match(draft, /> 失败\n> \/clear/);
+});

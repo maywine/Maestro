@@ -194,7 +194,7 @@ func (r shipment) view() shipment {
 	r.Pending = nil
 	r.Decisions = nil
 	r.Project = project{}
-	r.Template = fixSpec{Scope: r.Template.Scope, Command: r.Template.Command, Extra: r.Template.Extra}
+	r.Template = fixSpec{Scope: r.Template.Scope, AIAcceptance: r.Template.AIAcceptance, Command: r.Template.Command, Extra: r.Template.Extra}
 	return r
 }
 func (r shipment) canPublishCommit() bool {
@@ -296,6 +296,9 @@ func (sv *server) shipRequest(ctx context.Context, method string, p params) (any
 		if err != nil || j.User != nil || j.Hostname() == "" || j.RawQuery != "" || j.Fragment != "" || (j.Scheme != "https" && j.Scheme != "http") || !strings.Contains(j.Path, "/job/") {
 			return nil, errors.New("请提供无凭据和查询参数的 Jenkins 任务地址。")
 		}
+	}
+	if policy.Archive && r.Template.AIAcceptance {
+		return nil, errors.New("自主验收未设置固定命令。请在历史回放中手动添加案例。")
 	}
 	if policy.Archive && r.Commit == "" && !validFixScope(r.Template.Scope) {
 		return nil, errors.New("合并后的修改范围无效或超过 2000 个字符，无法归档。请拆分交付或取消保存回放案例。")

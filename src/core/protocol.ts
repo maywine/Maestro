@@ -85,6 +85,16 @@ export interface AgentContext {
 }
 
 export interface CodexItem {
+  exitCode?: number | null;
+  kind?: string;
+  prompt?: string | null;
+  agentThreadId?: string;
+  agentPath?: string;
+  receiverThreadIds?: string[];
+  newThreadId?: string;
+  receiverThreadId?: string;
+  agentStatus?: string;
+  agentsStates?: Record<string,{status: string; message?: string | null}>;
   id: string;
   type: string;
   status?: string;
@@ -181,6 +191,7 @@ export interface AgySession {
   models?: { currentModelId: string; availableModels: AgyModel[] };
 }
 export interface AgyTool {
+  kind?: string;
   title?: string;
   status?: string;
   content?: { type: string; path?: string; oldText?: string; newText?: string; content?: { type: string; text?: string } }[];
@@ -204,6 +215,7 @@ interface Notifications {
   'thread/goal/cleared': {};
   'session/update': { sessionId: string; update: AgyUpdate };
   'account/rateLimits/updated': { rateLimits: RateLimits };
+  'turn/plan/updated': { plan: {status: string; step: string}[] };
   'turn/diff/updated': {diff: string};
   'turn/started': { turn: CodexTurn };
   'turn/completed': { turn: CodexTurn };
@@ -274,6 +286,7 @@ export interface RpcResults {
   fixStartAdvanced: string;
   fixPlanStart: string;
   fixBatchPlanStart: string;
+  fixStartAI: string;
   replayCompare: string;
   sessionDirectory: { revision: number; sessions: DirectorySession[] | null; deleted?: DeletedSession[]; blockedFixes?: {id:string;cwd:string;issue:string}[] };
   deleteSession: boolean;
@@ -290,6 +303,7 @@ export interface RpcResults {
   fixBatchBase: FixBatchBase;
   fixBatches: FixBatch[];
   fixBatchStart: string;
+  fixBatchStartAI: string;
   fixBatchAutoStart: string;
   fixBatchDeliveryStart: string;
   fixBatchDeliver: string;

@@ -7,6 +7,7 @@ import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 import { phases, terminal, elapsed, evaluations } from './fixStatus.ts';
 import type { LessonRef } from '../core/causes.ts';
 import { Causes, LessonPicker } from './Causes.tsx';
+import { FixAcceptance, defaultAcceptance, type AcceptanceMode } from './FixAcceptance.tsx';
 import { FixBatches } from './FixBatches.tsx';
 import { Operations, Decision, Minutes } from './Operations.tsx';
 import { RegressionReport } from './RegressionReport.tsx';
@@ -28,7 +29,10 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
   const [id, setId] = useState(() => crypto.randomUUID());
   const [lessons,setLessons] = useState<LessonRef[]>([]);
   const [description,setDescription] = useState([merge?.issue,merge?.acceptance].join('\n'));
-  const [automatic,setAutomatic] = useState(true);
+  const [mode,setMode] = useState<AcceptanceMode>('ai');
+  const planning = mode==='plan';
+  const manual = mode==='manual';
+  const aiAcceptance = mode==='ai';
   const [kind,setKind] = useState<NonNullable<FixInput['planning']>['kind']>('auto');
   const [scope,setScope] = useState('');
   const [actionId, setAction] = useState('');
@@ -41,33 +45,35 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
     setDescription(['issue','acceptance','scope'].map(key => data.get(key) || '').join('\n'));
   }} onSubmit={event => {
     event.preventDefault();
-    if ((!automatic && !action) || busy) return;
+    if ((manual && !action) || busy) return;
     const data = new FormData(event.currentTarget);
     const field = (key: string) => String(data.get(key) || '').trim();
-    start(id, {gitlab:merge?.gitlab,issue:field('issue'),acceptance:field('acceptance'),scope:scope.trim(),
+    start(id, {gitlab:merge?.gitlab,issue:field('issue'),acceptance:field('acceptance') || (aiAcceptance ? defaultAcceptance : ''),scope:scope.trim(),aiAcceptance,
       agent:field('agent') as FixInput['agent'],limit:Number(field('limit')),command:action?.command||'',
-      planning:automatic?{kind,history:data.has('history'),autoRun:data.has('autoRun'),environment:field('environment'),delivery:data.has('mr')?'mr':undefined}:undefined,
-      extra:automatic?undefined:extra?.command,retryInfra:!automatic&&data.has('retryInfra')},action?.id||'',lessons,automatic?'':extraId);
+      planning:planning?{kind,history:data.has('history'),autoRun:data.has('autoRun'),environment:field('environment'),delivery:data.has('mr')?'mr':undefined}:undefined,
+      extra:manual?extra?.command:undefined,retryInfra:manual&&data.has('retryInfra')},action?.id||'',lessons,manual?extraId:'');
   }}>
     {merge && <div className="fix-decision">
       <p>从指定的 GitLab MR 提交开始，先核对来源和版本。</p>
       <p>{merge.gitlab.url}</p><code>{merge.gitlab.head}</code>
     </div>}
     <label>Issue、MR 链接或问题描述<textarea required autoFocus name="issue" defaultValue={merge?.issue} maxLength={500} rows={2} placeholder="粘贴工单链接，或描述遇到的问题"/></label>
-    <label>{automatic?'补充要求（可选）':'验收条件'}<textarea required={!automatic} name="acceptance" defaultValue={merge?.acceptance} maxLength={8000} placeholder="例如，只修后端，核对工单备注，保留现有接口兼容性"/></label>
+    <label>{planning?'补充要求（可选）':manual?'验收条件':'验收条件（可选）'}<textarea required={manual} name="acceptance" defaultValue={merge?.acceptance} maxLength={8000} placeholder={aiAcceptance ? defaultAcceptance : '例如，只修后端，核对工单备注，保留现有接口兼容性'}/></label>
     <div className="fix-pair">
-      <label>验收方式<select value={automatic?'auto':'manual'} onChange={e=>setAutomatic(e.target.value==='auto')}>
-        <option value="auto">按问题自动规划</option><option value="manual" disabled={!actions.length}>手动指定项目命令</option>
-      </select></label>
-      {automatic && <label>任务类型<select value={kind} onChange={e=>setKind(e.target.value as typeof kind)}>
+      <FixAcceptance mode={mode} hasCommands={!!actions.length} change={next=>{
+        setMode(next);
+        setAction('');
+        setExtra('');
+      }}/>
+      {planning && <label>任务类型<select value={kind} onChange={e=>setKind(e.target.value as typeof kind)}>
         <option value="auto">自动判断</option><option value="fix">修复缺陷</option><option value="diagnose">定位问题</option>
         <option value="regression">回归验证</option><option value="review">独立审阅</option>
       </select></label>}
     </div>
-    {automatic&&<p className="fix-note">先读取工单和当前项目，提出复现步骤、修改范围及检查命令。新命令经你核对后才会执行。仅在可信项目中启动，Agent 沿用开发机账号权限。</p>}
-    <details open={automatic?undefined:true} key={automatic?'auto':'manual'} className="verify-options">
+    {planning&&<p className="fix-note">先读取工单和当前项目，提出复现步骤、修改范围及检查命令。新命令经你核对后才会执行。仅在可信项目中启动，Agent 沿用开发机账号权限。</p>}
+    <details open={planning?undefined:true} key={mode} className="verify-options">
       <summary>范围、环境与执行选项</summary>
-      <label>允许修改的路径{automatic?'（留空自动建议）':''}<textarea required={!automatic} className="mono" name="scope" maxLength={2000} rows={2} placeholder={'src/api\ntest/api'} value={scope} onChange={e=>setScope(e.target.value)}/>
+      <label>允许修改的路径{planning?'（留空自动建议）':''}<textarea required={!planning} className="mono" name="scope" maxLength={2000} rows={2} placeholder={'src/api\ntest/api'} value={scope} onChange={e=>setScope(e.target.value)}/>
         <small>每行一个项目相对路径。填 . 允许整个项目。</small>
       </label>
       <LessonPicker projectId={projectId} description={description} selected={lessons}
@@ -79,12 +85,13 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
       </select></label>
       <label>自动返修上限<input name="limit" type="number" required defaultValue={2} min={0} max={5} step={1}/></label>
     </div>
-    <label>{automatic?'指定本地命令（可选）':'验收命令'}<select required={!automatic} value={actionId} onChange={e => setAction(e.target.value)}>
-      <option value="" disabled={!automatic}>{automatic?'由 Agent 根据问题提出':'选择已保存的项目命令'}</option>
+    {!aiAcceptance && <>
+    <label>{planning?'指定本地命令（可选）':'验收命令'}<select required={!planning} value={actionId} onChange={e => setAction(e.target.value)}>
+      <option value="" disabled={!planning}>{planning?'由 Agent 根据问题提出':'选择已保存的项目命令'}</option>
       {actions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
     </select></label>
     {action && <pre>{action.command}</pre>}
-    {automatic ? <>
+    {planning ? <>
       {action && scope.trim() && kind==='fix' && <label className="lesson-option"><input type="checkbox" name="autoRun"/>方案符合以上范围且仅使用此命令时，授权自动修复和验收</label>}
       <LabName projectId={projectId}/>
       <small>填入环境名后，实机验证需单独授权。同一开发机账号下的同名环境互斥使用。</small>
@@ -99,11 +106,13 @@ function FixForm({ projectId, actions, busy, start, cancel, merge }: {
       {extra&&<pre>{extra.command}</pre>}
       <label className="lesson-option"><input type="checkbox" name="retryInfra"/>第一级命令返回 75 时自动重试一次</label>
     </>}
+    </>}
     </details>
-    {!automatic&&<p className="fix-note">每轮修复后自动运行此命令，最长 30 分钟。命令输出会提供给 Agent 并保存在报告中。请只使用可信的测试命令。流程不安排提交、推送或合并。Agent 沿用开发机的 CLI 权限，工作树不提供沙箱隔离。</p>}
+    {aiAcceptance && <p className="fix-note">请核对项目和授权路径。Agent 沿用开发机的 CLI 权限，工作树不提供沙箱隔离。流程不安排提交、推送或合并。</p>}
+    {manual&&<p className="fix-note">每轮修复后自动运行此命令，最长 30 分钟。命令输出会提供给 Agent 并保存在报告中。请只使用可信的测试命令。流程不安排提交、推送或合并。Agent 沿用开发机的 CLI 权限，工作树不提供沙箱隔离。</p>}
     <footer className="form-actions end">
       <button className="btn" type="button" disabled={busy} onClick={cancel}>取消</button>
-      <button className="btn primary" disabled={busy || (!automatic&&!action)}>{busy ? '正在启动…' : automatic?'生成验收方案':'授权并启动修复'}</button>
+      <button className="btn primary" disabled={busy || (manual&&!action)}>{busy ? '正在启动…' : planning?'生成验收方案':'授权并启动修复'}</button>
     </footer>
   </form>;
 }
@@ -162,14 +171,14 @@ function FixReport({ projectId,run, busy, visit, decide, authorize, settings, re
         <button className="btn" disabled={busy} onClick={() => decide('pause')}>本阶段后暂停</button>}
     </div>
     <details className="fix-config">
-      <summary>验收条件、命令与工作树</summary>
+      <summary>验收条件、方式与工作树</summary>
       <p>{run.acceptance}</p>
-      <pre>{run.command}</pre>{run.extra&&<><p>第二级验收</p><pre>{run.extra}</pre></>}
+      {run.aiAcceptance ? <p>AI 自主验收</p> : <pre>{run.command}</pre>}{run.extra&&<><p>第二级验收</p><pre>{run.extra}</pre></>}
       <p>允许修改的路径</p><pre>{run.scope}</pre>
       {run.tree && <><p><GitBranch size={14} aria-hidden="true"/> {run.tree.branch}</p>
         <p>基准提交 {run.baseHead}</p><pre>{run.tree.cwd}</pre></>}
     </details>
-    <h3>执行记录</h3>
+    <h3>{run.aiAcceptance ? 'AI 自主验收与执行记录' : '执行记录'}</h3>
     <ol className="fix-steps">
       {run.steps.map((step,i) => <li key={i}>
         <details>
@@ -254,11 +263,11 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
     return () => {current = false; clearTimeout(timer);};
   },[project.id,revision,editing,selected,replayBatch,causes,batchId,operations]);
   useEffect(() => { if (run && !editing) back.current?.focus(); },[run?.id,editing]);
-  async function act(work: () => Promise<void>) {
+  async function act(work: () => Promise<void>, feature = '缺陷修复') {
     setBusy(true);
     setError('');
     try { await work(); }
-    catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务后再启动修复')); }
+    catch (cause) { setError(explain(cause).replace('未知的服务请求','请升级开发机上的 Maestro 服务以使用'+feature)); }
     finally { setBusy(false); refresh(n => n + 1); }
   }
   function overview() {if(run?.replay) setReplayBatch(run.replay.batch); setMerge(undefined); select(''); setReport(undefined); edit(false); setError(''); setLoadError('');}
@@ -269,7 +278,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
   if(joint)return <Joint project={project} show={showTask} close={close} back={()=>setJoint(false)}/>;
   if (operations && !selected) return <Operations project={project} back={()=>setOperations(false)} close={close} select={select}/>;
   if (batchId !== undefined && !selected) return <FixBatches project={project} id={batchId} show={setBatchId}
-    back={() => setBatchId(undefined)} close={close} settings={settings} select={select} visit={visit}/>;
+    back={() => setBatchId(undefined)} close={close} select={select} visit={visit}/>;
   if (causes && !selected) return <Causes project={project} back={() => setCauses(false)} close={close}
     report={select} visit={visit}/>;
   if (replayBatch !== undefined && !selected) return <Replays project={project} initial={replayBatch}
@@ -283,7 +292,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
         setMerge(undefined);
         select(remote);
         edit(false);
-      })}/> : selected ? <>
+      },input.aiAcceptance ? 'AI 自主验收' : '缺陷修复')}/> : selected ? <>
         <button className="btn subtle" ref={back} disabled={busy} onClick={overview}><ArrowLeft aria-hidden="true"/>{operations ? '返回交付与效率' : batchId !== undefined ? '返回批次' : causes ? '返回根因分析' : run?.replay || replayBatch !== undefined ? '返回回放结果' : '全部修复任务'}</button>
         {run?.batch && batchId === undefined && !causes && <button className="btn small" onClick={() => {
           setOperations(false); setBatchId(run.batch); overview();
@@ -311,7 +320,7 @@ export function Fixes({ project, initial, open, settings, close, seed, showTask 
           <button className="btn" onClick={() => setCauses(true)}>根因分析</button>
           <button className="btn" onClick={()=>setOperations(true)}>交付与效率</button>
         </div>
-        {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">粘贴一个工单或描述问题。Maestro 会先规划验收，再按授权范围执行。需要你核对的方案和异常会进入「待处理」。</p>}
+        {runs.length ? <FixOverview runs={runs} select={select}/> : <p className="fix-note">填写缺陷和允许修改的路径。默认由 AI 自主验收，无需预先设置测试命令。</p>}
       </>}
     </div>
   </Dialog>;

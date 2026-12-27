@@ -54,6 +54,7 @@ export function IntegrationChecks({report,select,start,skip,actions}: {
   const [busy,setBusy]=useState(false);
   const request=useRef(crypto.randomUUID());
   const {checks,checkCommand:command}=report;
+  if (report.aiAcceptance) return <p className="fix-note">AI 自主验收 · 打开单项报告查看验证方案、修复前后的结果和独立复验记录。本批次未设置集成验收命令。</p>;
   if (command==='') return <p className="fix-note">本批次未指定集成验收命令。可在单项报告中核对并交付。</p>;
   if (!checks || !command) return <p className="fix-note">升级开发机服务后可使用集成验收。</p>;
   const waiting=checks.find(check=>check.state==='waiting');

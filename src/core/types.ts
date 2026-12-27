@@ -62,6 +62,7 @@ export interface AgentRequest {
   options: Option[];
   picker?: boolean;
   freeText?: boolean;
+  goalEdit?: boolean;
   details?: string;
 }
 export interface AgentStatus {
@@ -204,6 +205,7 @@ export interface CheckEvidence {
 }
 export interface FixInput {
   planning?: PlanningOptions;
+  aiAcceptance?: boolean;
   extra?:string;
   retryInfra?:boolean;
   regression?:boolean;
@@ -253,7 +255,7 @@ export interface ReplayResult extends FixSummary {
   effort?: string;
   tokens?: number;
 }
-export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
+export type FixPhase = 'labPlanning' | 'parent' | 'planning' | 'baseline' | 'lab' | 'queued' | 'reproducing' | 'reference' | 'preparing' | 'implementing' | 'evidence' | 'checking' | 'reviewing' | 'verifying' | 'blocked' | 'decision' | 'resuming' | 'closed' | 'passed';
 export interface VerificationMethod {
   source:'codex'|'maestro';topics?:string[];matches?:string[];command?:string;procedure?:string[];passed:number;failed:number;caught:number;
 }
@@ -261,6 +263,7 @@ export interface CriterionResult {
   index:number;criterion:string;state:'passed'|'failed'|'not_run'|'unverified';evidence:string;
 }
 export interface FixRun extends FixInput {
+  reproduction?:string;
   coverage?:CriterionResult[];
   autoShip?:import('./automation.ts').ShipPolicy;
   destination?:import('./automation.ts').ShipPolicy;
@@ -363,6 +366,8 @@ export interface TurnState {
   contextTitle?: string;
   queue?: {id: string; text: string; images: number}[];
   queuePaused?: boolean;
+  queueReason?: string;
+  goalNeedsResume?: boolean;
   state: SessionState;
   outcome?: string;
   turn?: string;
@@ -416,7 +421,14 @@ export type Probe = Record<Agent, boolean>;
 export type ProjectProbe = Probe & { details?: Record<Agent, string> };
 
 export type MessageKind = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
+export interface ProgressItem {
+  title: string;
+  state: 'running' | 'pending' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+  detail?: string;
+}
 export interface Entry {
+  execution?: {outputBytes: number; failed: boolean};
+  progress?: ProgressItem[];
   nativeTurn?: string;
   key?: string;
   kind: MessageKind | 'state';
@@ -429,6 +441,7 @@ export interface Entry {
   fileChanges?: FileChange[];
 }
 export interface Message {
+  progress?: ProgressItem[];
   id: number;
   kind: MessageKind;
   body: string;

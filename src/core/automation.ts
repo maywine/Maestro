@@ -17,7 +17,7 @@ export interface Shipment extends ShipPolicy {
   pushDisabledReason?:string;
   id:string; state:string; detail:string; stopped:boolean; busy:boolean; updated:number;
   paths?:string[]; count:number; commit?:string; local?:string; mr?:GitLabVersion; base:string;
-  snapshot:{id:string;scope:string;fingerprint:string}; template:{command:string;scope:string;extra?:string};
+  snapshot:{id:string;scope:string;fingerprint:string}; template:{aiAcceptance?:boolean;command:string;scope:string;extra?:string};
   checks:{name:string;url:string;state:string;optional?:boolean}[] | null; repairs:string[] | null; history:string[] | null;
 }
 export interface Efficiency extends FixSummary {

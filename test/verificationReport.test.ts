@@ -36,3 +36,18 @@ test('回归报告区分未运行、待核实和恢复失败',()=>{
   assert.ok(report.items.some(i=>i.state==='unverified'));
   assert.match(report.advice,/暂缓/);
 });
+
+test('自主验收报告使用实际复现证据和复验版本，不伪造固定命令结果',()=>{
+  const {fix,ship}=sample();
+  const run:FixRun={...fix,aiAcceptance:true,approved:false,command:'',plan:undefined,localCheck:undefined,baseline:undefined,
+    reproduction:'缺少第 2 条记录',steps:[
+      {phase:'implementing',started:1,detail:'修复后输出：返回两条记录'},
+      {phase:'evidence',started:2,fingerprint:'abc'},...fix.steps]};
+  const report=verificationReport(run,ship,2000);
+  assert.equal(report.items.find(item=>item.name==='AI 自主验收')?.state,'passed');
+  assert.match(formatVerificationReport(report),/缺少第 2 条记录/);
+  assert.doesNotMatch(formatVerificationReport(report),/未执行|退出码|手动验收|当前 MR 已不同/);
+  assert.equal(report.advice,'需人工核对');
+  run.steps.at(-2)!.fingerprint='other';
+  assert.equal(verificationReport(run).items.find(item=>item.name==='AI 自主验收')?.state,'unverified');
+});
