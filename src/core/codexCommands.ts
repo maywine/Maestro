@@ -57,6 +57,11 @@ function canReopenGoal(goal: ThreadGoal) {
   return goal.status === 'blocked' || goal.status === 'complete';
 }
 
+function matchesDisplayedGoal(current: ThreadGoal | null, displayed: ThreadGoal) {
+  return current !== null && current.createdAt === displayed.createdAt && current.objective === displayed.objective &&
+    current.status === displayed.status && current.tokenBudget === displayed.tokenBudget;
+}
+
 async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed: ThreadGoal, objective: string) {
   if (!objective) {
     const answer = await ctx.ask(null, { title: '修改会话目标', details: displayed.objective, goalEdit: true,
@@ -69,8 +74,7 @@ async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed
   for (;;) {
     const { goal: current } = await readRunningGoal(rpc, threadId);
     if (!current) return goalResult(null, '原目标已清除。保留的修改文字：\n' + objective);
-    if (current.createdAt !== displayed.createdAt || current.objective !== displayed.objective ||
-        current.status !== displayed.status || current.tokenBudget !== displayed.tokenBudget) {
+    if (!matchesDisplayedGoal(current, displayed)) {
       if (!draftRecorded) {
         ctx.entry({ kind: 'notice', body: '待确认的目标修改：\n' + objective });
         draftRecorded = true;
@@ -99,7 +103,22 @@ async function editGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed
   }
 }
 
-type GoalPlan = { action: 'create'; objective: string } | { action: 'attach' | 'resume' };
+type GoalPlan = { action: 'create'; objective: string } | { action: 'attach' } | { action: 'resume'; confirmedGoal?: ThreadGoal };
+
+function changedGoalResult(goal: ThreadGoal | null) {
+  return goalResult(goal, '目标已变化，未恢复执行。\n' + goalNote(goal));
+}
+
+async function confirmPausedGoal(ctx: AgentContext, rpc: Rpc, threadId: string, displayed: ThreadGoal): Promise<GoalPlan | GoalResult> {
+  const choice = await ctx.ask(null, { title: '是否继续执行已暂停的目标？', details: goalSummary(displayed),
+    options: [{ id: 'cancel', label: '保持暂停' }, { id: 'resume', label: '继续执行' }] });
+  if (choice == null) return goalResult(displayed);
+  const { goal } = await readRunningGoal(rpc, threadId);
+  if (choice === 'resume' || goal?.status === 'complete') ctx.session.goalAction = 'resume';
+  if (!matchesDisplayedGoal(goal, displayed)) return changedGoalResult(goal);
+  if (choice !== 'resume') return goalResult(goal);
+  return { action: 'resume', confirmedGoal: displayed };
+}
 
 export class CodexGoalRun {
   private readonly done = Promise.withResolvers<GoalResult | CodexTurn>();
@@ -181,7 +200,14 @@ export class CodexGoalRun {
       if (!existing || existing.status === 'complete' || (ctx.session.goalNeedsResume && existing.status !== 'active')) return goalResult(existing);
       return { action: existing.status === 'active' ? 'attach' : 'resume' };
     }
-    if (id && existing && canReopenGoal(existing) && !ctx.session.goalNeedsResume) {
+    if (id && existing?.status === 'paused' && !ctx.session.goalNeedsResume && args === existing.objective)
+      return confirmPausedGoal(ctx, rpc, id, existing);
+    if (ctx.session.goalResumeOnly) {
+      const note = '请先继续或撤回已排队的消息，再设置新目标。';
+      if (existing?.status === 'paused') return goalResult(existing, note);
+      throw new Error(note);
+    }
+    if (id && existing && !ctx.session.goalNeedsResume && (existing.status === 'paused' || canReopenGoal(existing))) {
       if (args === existing.objective) return goalResult(existing);
       const choice = await ctx.ask(null, { title: '是否替换当前目标并暂停？', goalEdit: true,
         details: goalSummary(existing) + '\n\n新目标 · ' + args,
@@ -217,6 +243,7 @@ export class CodexGoalRun {
       this.activation = rpc.request('thread/goal/set', { ...params, objective: plan.objective });
     } else if (!this.stopping && plan.action === 'resume') {
       const { goal } = await readRunningGoal(rpc, threadId);
+      if (plan.confirmedGoal && !matchesDisplayedGoal(goal, plan.confirmedGoal)) return changedGoalResult(goal);
       if (!this.stopping && goal && goal.status !== 'active' && goal.status !== 'complete')
         this.activation = rpc.request('thread/goal/set', params);
     }

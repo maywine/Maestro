@@ -132,7 +132,8 @@ async function run(job: Job) {
   const ctx: AgentContext = {
     measureUsage: job.measureUsage,
     literalPrompt: job.literalPrompt,
-    session: { nativeId: job.nativeId, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, model: job.model, effort: job.effort, serviceTier: job.serviceTier },
+    session: { nativeId: job.nativeId, model: job.model, effort: job.effort, serviceTier: job.serviceTier,
+      goalAction: job.goalAction, goalCheckpoint: job.goalCheckpoint, goalNeedsResume: job.goalNeedsResume, goalResumeOnly: job.goalResumeOnly },
     setServiceTier: serviceTier => { ctx.session.serviceTier = serviceTier; write({ type: 'serviceTier', serviceTier }); },
     setCommand: fn => { command = fn; },
     setModel: model => write({ type: 'model', model }),
@@ -185,7 +186,8 @@ async function run(job: Job) {
   command = undefined;
   await Promise.all(supplements);
   const pausedByStop = stopping && typeof note === 'object' && note.goalStatus === 'paused';
-  if (!pausedByStop && job.goalCheckpoint && typeof note === 'object' && (!job.goalAction || job.goalAction === 'resume' || note.goalStatus === 'cleared')) {
+  const action = ctx.session.goalAction;
+  if (!pausedByStop && job.goalCheckpoint && typeof note === 'object' && (!action || action === 'resume' || note.goalStatus === 'cleared')) {
     try { await restoreGoalHistory(note.goalStatus); }
     catch (cause) {
       if (job.goalAction !== 'clear' || !job.goalCheckpoint.checked || note.goalStatus !== 'cleared' ||

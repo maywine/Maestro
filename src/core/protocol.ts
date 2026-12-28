@@ -36,6 +36,7 @@ export interface GoalCheckpoint {
 export interface Job {
   snapshots?: {id:string;scope:string;fingerprint:string}[];
   goalAction?: 'status' | 'pause' | 'resume' | 'clear' | 'edit' | 'start';
+  goalResumeOnly?: boolean;
   goalNeedsResume?: boolean;
   goalCheckpoint?: GoalCheckpoint;
   id?: string;
@@ -65,7 +66,7 @@ export interface AgentContext {
   measureUsage?: boolean;
   literalPrompt?: boolean;
   project: AgentProject;
-  session: Pick<Job, 'goalCheckpoint' | 'goalNeedsResume' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
+  session: Pick<Job, 'goalAction' | 'goalCheckpoint' | 'goalNeedsResume' | 'goalResumeOnly' | 'nativeId' | 'model' | 'effort' | 'serviceTier'>;
   message: Job['message'];
   previousStatus?: CodexStatus;
   previousAgyStatus?: AgentStatus;

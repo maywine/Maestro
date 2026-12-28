@@ -74,6 +74,7 @@ type job struct {
 	LiteralPrompt   bool                `json:"literalPrompt,omitempty"`
 	FromQueue       bool                `json:"-"`
 	GoalAction      goalAction          `json:"goalAction,omitempty"`
+	GoalResumeOnly  bool                `json:"goalResumeOnly,omitempty"`
 	GoalNeedsResume bool                `json:"goalNeedsResume,omitempty"`
 	GoalCheckpoint  *goalCheckpoint     `json:"goalCheckpoint,omitempty"`
 	ServiceTier     string              `json:"serviceTier,omitempty"`

@@ -76,7 +76,8 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 		return job{}, err
 	}
 	action := parseGoalAction(p.Message.Text)
-	if count > 0 && (action == "" || action == "start") {
+	resumeOnly := count > 0 && action == "start" && s.Agent == "codex" && s.QueueReason == "paused" && s.Native != "" && !s.GoalNeedsResume
+	if count > 0 && (action == "" || action == "start" && !resumeOnly) {
 		return job{}, errors.New("请先继续或撤回已排队的消息")
 	}
 	if s.GoalNeedsResume && action == "" && !strings.HasPrefix(strings.TrimSpace(p.Message.Text), "/") {
@@ -88,7 +89,9 @@ func startSessionMessage(tx *sql.Tx, s *session, p params, t *task) (job, error)
 			s.GoalCheckpoint.Checked = true
 		}
 	}
-	return prepareTurn(tx, s, p, false)
+	next, err := prepareTurn(tx, s, p, false)
+	next.GoalResumeOnly = resumeOnly
+	return next, err
 }
 
 func prepareTurn(tx *sql.Tx, s *session, p params, fromQueue bool) (job, error) {

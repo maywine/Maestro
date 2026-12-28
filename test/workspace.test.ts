@@ -2395,6 +2395,108 @@ test('Codex 受阻时提交新任务，确认后才替换目标，保留用量�
   assert.equal(read().goal.objective, objective);
 });
 
+test('Codex 替换目标后重发相同文字，保持暂停或确认继续原目标', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  const objective = '按计划执行测试\n记录测试结果';
+  await send('/goal ' + objective);
+  const replacement = await h.matches(id, s => s.requests[0]);
+  await h.w.answer({ id, key: replacement.key, answer: 'apply' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停'));
+  const paused = read();
+  for (const answer of ['cancel', 'resume']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => (s.state === 'waiting' || s.state === 'idle') && s);
+    assert.equal(waiting.state, 'waiting', h.w.store.history(id).messages.at(-1)?.body);
+    const question = waiting.requests[0];
+    assert.deepEqual(question.options.map(o => o.label), ['保持暂停', '继续执行']);
+    assert.ok(question.details?.includes(objective) && question.details.includes('272588 / 300000'));
+    assert.deepEqual(read(), paused);
+    await h.w.answer({ id, key: question.key, answer });
+    const result = await h.matches(id, s => s.state === 'idle' && s);
+    if (answer === 'cancel') {
+      assert.equal(result.queueReason, 'paused');
+      assert.deepEqual(read(), paused);
+    } else {
+      assert.equal(result.outcome, 'completed');
+      assert.deepEqual(read().goal, { ...original.goal, objective, status: 'complete' });
+      assert.equal(read().turns.length, original.turns.length + 2);
+    }
+  }
+});
+
+test('Codex 确认继续期间目标被替换时不启动其他任务', async t => {
+  const { h, id, send, read, file } = await blockedCodexGoal(t);
+  await send('/goal edit 原任务');
+  await h.matches(id, s => s.state === 'idle');
+  writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
+  await send('/goal 原任务');
+  const question = await h.matches(id, s => s.requests[0]);
+  const updated = read();
+  updated.goal.createdAt++;
+  writeFileSync(file, JSON.stringify(updated));
+  await h.w.answer({ id, key: question.key, answer: 'resume' });
+  const note = await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body);
+  assert.match(note, /目标已变化/);
+  assert.deepEqual(read(), updated);
+});
+
+test('Codex 确认继续后其他客户端已完成目标，只补回最终回复', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  await send('/goal edit 原任务');
+  await h.matches(id, s => s.state === 'idle');
+  await send('/goal 原任务');
+  const question = await h.matches(id, s => s.requests[0]);
+  writeFileSync(join(h.project.cwd, '.complete-before-resume'), '');
+  await h.w.answer({ id, key: question.key, answer: 'resume' });
+  const messages = await h.matches(id, (s, ms) => s.state === 'idle' && s.outcome === 'completed' && ms);
+  assert.equal(messages.filter(m => m.body === '另一客户端的最终回复').length, 1);
+  assert.equal(read().turns.length, original.turns.length + 1);
+});
+
+test('Codex 有排队消息时只允许重发已暂停的原目标，继续后按序发送', async t => {
+  const { h, id, send, read } = await blockedCodexGoal(t);
+  await send('/goal edit 原任务');
+  await h.matches(id, s => s.state === 'idle');
+  const paused = read();
+  await send('/goal 原任务');
+  const waiting = await h.matches(id, s => s.state === 'waiting' && s);
+  await h.w.enqueue({ id, text: '等目标完成', expectedTurn: waiting.turn });
+  await h.w.answer({ id, key: waiting.requests[0].key, answer: 'cancel' });
+  await h.matches(id, s => s.state === 'idle' && s.queuePaused && s.queue?.length === 1);
+  await send('/goal 插队任务');
+  await h.matches(id, (s, ms) => s.state === 'idle' && s.queuePaused && ms.at(-1)?.body.includes('已排队'));
+  assert.deepEqual(read(), paused);
+  await send('/goal 原任务');
+  const retry = await h.matches(id, s => s.requests[0]);
+  assert.deepEqual(read(), paused);
+  await h.w.answer({ id, key: retry.key, answer: 'resume' });
+  await h.matches(id, (s, ms) => s.state === 'idle' && !s.queue?.length && ms.at(-1)?.body === '续聊完成');
+  assert.equal(read().goal.status, 'complete');
+  assert.deepEqual(h.w.store.history(id).messages.filter(m => m.kind === 'assistant').map(m => m.body),
+    ['首轮完成', '目标步骤 1', '目标步骤 2', '续聊完成']);
+});
+
+test('Codex 已暂停的目标可再次替换，确认前保留原文，确认后仍暂停', async t => {
+  const { h, id, send, read, original } = await blockedCodexGoal(t);
+  await send('/goal edit 第一次修改');
+  await h.matches(id, (s, ms) => s.state === 'idle' && ms.at(-1)?.body.includes('目标已暂停'));
+  const paused = read();
+  const objective = '第二次修改\n记录测试结果';
+  for (const answer of ['cancel', 'apply']) {
+    await send('/goal ' + objective);
+    const waiting = await h.matches(id, s => (s.state === 'waiting' || s.state === 'idle') && s);
+    assert.equal(waiting.state, 'waiting', h.w.store.history(id).messages.at(-1)?.body);
+    const request = waiting.requests[0];
+    assert.ok(request.details?.includes(paused.goal.objective) && request.details.includes(objective));
+    assert.deepEqual(read(), paused);
+    await h.w.answer({ id, key: request.key, answer });
+    const state = await h.matches(id, s => s.state === 'idle' && s);
+    assert.equal(state.queueReason, 'paused');
+    assert.deepEqual(read().goal, { ...paused.goal, objective: answer === 'apply' ? objective : paused.goal.objective });
+    assert.deepEqual(read().turns, original.turns);
+  }
+});
+
 test('Codex 受阻目标在替换确认期间发生变化时再次核对', async t => {
   const { h, id, send, read, file, original } = await blockedCodexGoal(t);
   writeFileSync(join(h.project.cwd, '.external-goal-edit'), '');
