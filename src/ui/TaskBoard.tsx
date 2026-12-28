@@ -27,6 +27,7 @@ export function TaskBoard({ project, sessions, trees, open, show, fix, close }: 
       <button className="btn primary" onClick={()=>show('session')}>新建会话</button>
       <button className="btn" onClick={()=>show('trees')}>管理工作树</button>
       <button className="btn" onClick={()=>show('routines')}>项目任务</button>
+      <button className="btn" onClick={()=>show('flows')}>工作流</button>
       <button className="btn" onClick={()=>fix('')}>缺陷修复</button>
     </div>
     <label>查找工作树或任务<input autoFocus type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="分支、目录、Agent 或任务名称"/></label>

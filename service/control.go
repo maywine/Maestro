@@ -53,6 +53,14 @@ func (j *journal) activities(root string) ([]activity, error) {
 
 func (sv *server) controlRequest(ctx context.Context, method string, p params) (any, error) {
 	switch method {
+	case "workflows":
+		p.Workflow = nil
+		return sv.workflows(p)
+	case "run":
+		if p.Workflow == nil {
+			return nil, errors.New("缺少工作流")
+		}
+		return sv.workflows(p)
 	case "list":
 		return sv.j.activities(p.Project.Cwd)
 	case "events":

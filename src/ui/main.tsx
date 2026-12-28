@@ -1,3 +1,4 @@
+import {Workflows} from './Workflows.tsx';
 import { TaskBoard } from './TaskBoard.tsx';
 import { Fixes, type MergeFix } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
@@ -249,6 +250,7 @@ function App() {
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
+    {modal==='flows' && project && <Workflows key={project.id} project={project} close={close} open={sessionCreated}/>}
     {modal==='board' && project && <TaskBoard key={project.id} project={project} sessions={projectSessions}
       trees={index?.worktrees.filter(t=>t.projectId===project.id)??[]} open={sessionCreated} show={setModal} fix={showFixes} close={close}/>}
     {modal==='hosts' && <Hosts hosts={index?.hosts || []} reconnects={index?.reconnects || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}

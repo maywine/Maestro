@@ -31,6 +31,7 @@ type modelPreference struct {
 }
 
 type params struct {
+	Workflow   *workflow           `json:"workflow,omitempty"`
 	Joint      *jointPlan          `json:"joint,omitempty"`
 	Lab        *labOperation       `json:"lab,omitempty"`
 	Permit     labPermit           `json:"permit,omitzero"`

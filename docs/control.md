@@ -18,3 +18,13 @@
 | answer | id、turn、operation、key、answer | 回答指定请求。选择题传选项 ID |
 
 每次写入生成独立的 operation UUID。重试同一操作时保持参数不变。用 list 返回的 turn 和请求 key 提交回答。轮次改变时重新读取状态。
+
+## 启动工作流
+
+用 `control.v1.run` 提交 project、operation、confirmed（设为 true）和 workflow。示例 workflow 如下。
+
+```json
+{"parallel":1,"steps":[{"agent":"codex","prompt":"分析问题"},{"agent":"agy","prompt":"复核分析","depends":[1]}]}
+```
+
+用 `control.v1.workflows` 和相同的 project 查看进度。步骤编号从 1 开始，依赖只能指向前面的步骤。

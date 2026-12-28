@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld('maestro', {
   fixList: call('fixList'),
   fixReport: call('fixReport'),
   fixDecision: call('fixDecision'),
+  workflows:call('workflows'),
+  startWorkflow:call('startWorkflow'),
   routineList: call('routineList'),
   routineSave: call('routineSave'),
   routineDelete: call('routineDelete'),

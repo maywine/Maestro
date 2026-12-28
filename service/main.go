@@ -277,6 +277,7 @@ func run() error {
 		return err
 	}
 	go sv.scheduleRoutines(schedulerCtx)
+	go sv.scheduleWorkflows(schedulerCtx)
 	go sv.scheduleShipping(schedulerCtx)
 	for {
 		c, err := listener.Accept()

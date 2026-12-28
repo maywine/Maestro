@@ -271,6 +271,8 @@ interface HistoryTitle {
   preview?: string;
 }
 export interface RpcResults {
+  'control.v1.workflows': import('./workflows.ts').Workflow[];
+  'control.v1.run': import('./workflows.ts').Workflow[];
   jointPreview:import('./types.ts').JointPlan;
   jointList:import('./types.ts').JointRun[];
   jointStart:string;

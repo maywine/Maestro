@@ -746,6 +746,14 @@ export class Workspace extends EventEmitter {
     return rpc.request('fixDecision', {project, id, revision, key, answer, plan, permit, policy, message:{text:command}, confirmed:true});
   }
 
+  async workflows(projectId:string){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('control.v1.workflows',{project});
+  }
+  async startWorkflow(projectId:string,operation:string,workflow:import('./workflows.ts').WorkflowInput){
+    const project=this.store.project(projectId),{rpc}=await this.remote(project);
+    return rpc.request('control.v1.run',{project,workflow,operation,confirmed:true});
+  }
   async routineList(projectId: string) {
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
     return rpc.request('routineList',{project});
