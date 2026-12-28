@@ -162,7 +162,7 @@ func (sv *server) startIntegration(p params, automatic bool) (string, error) {
 		if err != nil {
 			return err
 		}
-		if len(runs) < 2 || runs[0].integrationCommand() == "" || !automatic && (runs[0].Project.Cwd != p.Project.Cwd || runs[0].integrationCommand() != p.Message.Text) {
+		if len(runs) < 2 || runs[0].Candidate || runs[0].integrationCommand() == "" || !automatic && (runs[0].Project.Cwd != p.Project.Cwd || runs[0].integrationCommand() != p.Message.Text) {
 			return errors.New("请核对项目、批次和原始验收命令。")
 		}
 		head, command := runs[0].BaseHead, runs[0].integrationCommand()

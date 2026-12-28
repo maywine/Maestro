@@ -305,6 +305,7 @@ export interface RpcResults {
   replayCancel: boolean;
   fixBatchBase: FixBatchBase;
   fixBatches: FixBatch[];
+  solutionStart: string;
   fixBatchStart: string;
   fixBatchStartAI: string;
   fixBatchAutoStart: string;

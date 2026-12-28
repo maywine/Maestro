@@ -61,7 +61,7 @@ func (sv *server) dispatch(ctx context.Context, method string, p params) (any, e
 		return sv.shipRequest(ctx, method, p)
 	case "efficiency", "effortSave", "evaluationSave", "evaluationList", "preventionScan":
 		return sv.insightsRequest(ctx, method, p)
-	case "fixBatchStartAI", "fixBatchPlanStart", "fixBatchDeliveryStart", "fixBatchDeliver", "fixDeliveryVerify", "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
+	case "solutionStart", "fixBatchStartAI", "fixBatchPlanStart", "fixBatchDeliveryStart", "fixBatchDeliver", "fixDeliveryVerify", "fixBatchBase", "fixBatchStart", "fixBatchAutoStart", "fixBatchCheck", "fixBatchSkipCheck", "fixBatches", "fixBatchReport", "fixBatchChange":
 		return sv.fixBatchRequest(ctx, method, p)
 	case "causeHistory", "causeAnalyze":
 		return sv.causeRequest(ctx, method, p)

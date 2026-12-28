@@ -646,7 +646,7 @@ export class Workspace extends EventEmitter {
     if (!fixBatch.automatic || fixBatch.command) this.checkFixAcceptance(projectId,actionId,fixBatch);
     if (fixBatch.aiAcceptance && (fixBatch.autoCheck || fixBatch.autoDeliver)) throw new Error('集成验收需要固定的项目命令。');
     const project = this.store.project(projectId), {rpc} = await this.remote(project);
-    const method = fixBatch.aiAcceptance ? 'fixBatchStartAI' : fixBatch.automatic ? 'fixBatchPlanStart' : fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
+    const method = fixBatch.compare ? 'solutionStart' : fixBatch.aiAcceptance ? 'fixBatchStartAI' : fixBatch.automatic ? 'fixBatchPlanStart' : fixBatch.autoDeliver ? 'fixBatchDeliveryStart' : fixBatch.autoCheck ? 'fixBatchAutoStart' : 'fixBatchStart';
     return rpc.request(method,{project,id,fixBatch,confirmed:true},100000);
   }
 

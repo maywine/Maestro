@@ -37,6 +37,7 @@ type batchIssue struct {
 }
 
 type fixBatchPlan struct {
+	Compare      bool         `json:"compare,omitempty"`
 	AIAcceptance bool         `json:"aiAcceptance,omitempty"`
 	Automatic    bool         `json:"automatic,omitempty"`
 	AutoDeliver  bool         `json:"autoDeliver,omitempty"`
@@ -67,14 +68,17 @@ func (plan *fixBatchPlan) validate() error {
 	if plan.Automatic && (plan.AutoCheck && plan.Command == "" || plan.Command != "" && !validFixText(plan.Command, 16000) || plan.AutoDeliver && !plan.AutoCheck) {
 		return errors.New("自动集成验收需要单独选择批次命令。")
 	}
+	if plan.Compare && (plan.Parallel != 2 || len(plan.Items) != 2 || plan.Items[0] != plan.Items[1] || plan.Agent != "codex" || plan.Automatic || plan.AutoCheck || plan.AutoDeliver || plan.AIAcceptance) {
+		return errors.New("两个方案必须使用相同的需求、范围和固定验收命令。")
+	}
 	seen := map[string]int{}
 	for i, item := range plan.Items {
 		spec := plan.spec(item)
-		if plan.Automatic && !spec.canPlan() || !plan.Automatic && !spec.valid() || strings.ContainsAny(item.Issue, "\r\n") {
+		if plan.Automatic && !spec.canPlan() || !plan.Automatic && !spec.valid() || !plan.Compare && strings.ContainsAny(item.Issue, "\r\n") {
 			return fmt.Errorf("请检查第 %d 项的缺陷描述、验收条件、修改范围和运行设置。", i+1)
 		}
 		key := strings.ToLower(strings.TrimSpace(item.Issue))
-		if previous := seen[key]; previous != 0 {
+		if previous := seen[key]; previous != 0 && !plan.Compare {
 			return fmt.Errorf("第 %d 项和第 %d 项重复。", previous, i+1)
 		}
 		seen[key] = i + 1
@@ -104,6 +108,7 @@ type fixChanges struct {
 }
 
 type fixBatchItem struct {
+	Candidate string `json:"candidate,omitempty"`
 	fixSummary
 	fixChanges
 	Reworks int    `json:"reworks"`
@@ -148,6 +153,11 @@ func (sv *server) fixBatchRequest(ctx context.Context, method string, p params) 
 	case "fixBatchPlanStart":
 		if p.FixBatch == nil || !p.FixBatch.Automatic {
 			return nil, errors.New("请核对逐项规划方式。")
+		}
+		return sv.startFixBatch(ctx, p)
+	case "solutionStart":
+		if p.FixBatch == nil || !p.FixBatch.Compare {
+			return nil, errors.New("请核对双方案设置。")
 		}
 		return sv.startFixBatch(ctx, p)
 	case "fixBatchStartAI":
@@ -222,8 +232,11 @@ func (sv *server) startFixBatch(ctx context.Context, p params) (string, error) {
 			return err
 		}
 		var ids []string
-		for _, item := range plan.Items {
-			f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: plan.spec(item), Batch: p.ID, BaseHead: base.Head, BaseBranch: base.Branch}
+		for i, item := range plan.Items {
+			f := fixRun{ID: uuid.NewString(), Project: p.Project, fixSpec: plan.spec(item), Batch: p.ID, BaseHead: base.Head, BaseBranch: base.Branch, Candidate: plan.Compare}
+			if plan.Compare && i == 1 {
+				f.Agent = "agy"
+			}
 			f.rememberRequest()
 			if plan.Automatic {
 				f.BatchCommand = plan.Command
@@ -320,6 +333,9 @@ func (j *journal) batchReport(cwd, id string) (fixBatchReport, error) {
 			report.CheckCommand = f.integrationCommand()
 			report.Base = fixBatchBase{Head: f.BaseHead, Branch: f.BaseBranch}
 			item := fixBatchItem{fixSummary: f.summary(), Reworks: f.Reworks}
+			if f.Candidate {
+				item.Candidate = f.Agent
+			}
 			switch f.Phase {
 			case "passed":
 				item.fixChanges = f.fixChanges

@@ -70,6 +70,7 @@ type fixStep struct {
 }
 
 type fixRun struct {
+	Candidate       bool                 `json:"candidate,omitempty"`
 	Methods         []verificationMethod `json:"methods,omitempty"`
 	Coverage        []criterionResult    `json:"coverage,omitempty"`
 	AutoShip        *shipPolicy          `json:"autoShip,omitempty"`
@@ -592,15 +593,21 @@ func (f *fixRun) prompt(feedback string) string {
 				task += "这是只读核查任务。核对原始证据和分析结果，禁止修改代码。\n"
 			}
 		}
+		if f.Candidate {
+			return "独立审阅需求实现。只读核对验收条件、范围、测试和边界。给出依据，通过时末行输出 MAESTRO_PASS，否则末行输出 MAESTRO_REWORK。\n" + task + common + feedback
+		}
 		return "独立审阅缺陷修复。只读检查工作树相对基准的所有变更，包括未跟踪文件。核对复现证据、验收条件和修改范围，检查有无弱化测试。\n" + task + common +
 			"给出审阅依据和阻塞问题。全部条件满足且没有阻塞问题时，最后一行单独输出 MAESTRO_PASS。需要返修时给出文件、位置和修复要求，最后一行单独输出 MAESTRO_REWORK。\n实现与验收记录：\n" + feedback
 	}
-	if f.Replay.Batch == "" {
+	if !f.Candidate && f.Replay.Batch == "" {
 		task += "在总结中分行写出「根因：具体故障机制」「预防：消除同类问题的措施及回归测试」「关键词：模块名,触发条件」。同一原因使用一致的简短名称。不要包含凭据，依据不足时省略。\n"
 	}
 	check := "由 Maestro 独立运行验收命令。"
 	if f.AIAcceptance {
 		check = "请按本项验收方案实际运行验证。"
+	}
+	if f.Candidate {
+		return "独立实现以下需求并补充测试。由 Maestro 运行验收命令。说明方案与风险。准备好后最后一行单独输出 MAESTRO_READY。\n" + task + common + feedback
 	}
 	return "调查并修复缺陷。先复现，保留回归测试，再实施最小修复。" + check + "\n" + task + common +
 		"说明复现结果、根因、修改和验证证据。可以验收时，最后一行单独输出 MAESTRO_READY。\n本轮补充信息：\n" + feedback

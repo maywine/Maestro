@@ -7,7 +7,8 @@ import type { Agent, Project } from '../core/types.ts';
 import { agents, api, Dialog, ErrorLine, explain } from './shared.tsx';
 import { deliveryStates } from './Delivery.tsx';
 import { CheckStatus, IntegrationChecks } from './IntegrationChecks.tsx';
-import { phases } from './fixStatus.ts';
+import { Solutions } from './Solutions.tsx';
+import { elapsed, phases } from './fixStatus.ts';
 import { FixAcceptance, defaultAcceptance, type AcceptanceMode } from './FixAcceptance.tsx';
 
 function BatchBase({base}: {base: FixBatchBase}) {
@@ -155,6 +156,7 @@ function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
   const [confirm,setConfirm] = useState(false);
   const [filter,setFilter] = useState(false);
   const stats=summarizeBatch(report.items);
+  const compare=report.items.some(item=>item.candidate);
   const items=filter ? stats.attention : report.items;
   return <>
     <h3>{report.name}</h3>
@@ -179,10 +181,18 @@ function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
         <button className="btn danger" disabled={busy} onClick={()=>{setConfirm(false);change('cancel');}}>确认取消排队</button>
       </div>
     </section>}
-    <IntegrationChecks report={report} select={select} actions={{projectId,visit,refresh}}
+    {compare?<section><h3>选择方案查看变更和验收记录</h3>
+      <pre>{report.checkCommand}</pre>
+      <div className="fix-pair">{report.items.map(item=><button key={item.id} className="history-item" onClick={()=>select(item.id)}>
+        <strong>{agents[item.candidate!]} · {phases[item.phase]}</strong>
+        <small>{elapsed(item.started,item.ended)} · 返修 {item.reworks} 次 · 人工介入 {item.interventions} 次</small>
+        <small>{item.paths?.join('、')||item.reason}</small>
+      </button>)}</div>
+      <p>在选定方案的报告中单独授权提交。两个方案不会自动合并。</p>
+    </section>:<IntegrationChecks report={report} select={select} actions={{projectId,visit,refresh}}
       start={async(operation,ids,command)=>{await api.fixBatchCheck(projectId,report.id,operation,ids,command);refresh();}}
-      skip={async operation=>{await api.fixBatchSkipCheck(projectId,report.id,operation);refresh();}}/>
-    {(stats.overlaps.length>0 || stats.omitted>0) && <details className="batch-overlaps">
+      skip={async operation=>{await api.fixBatchSkipCheck(projectId,report.id,operation);refresh();}}/>}
+    {!compare && (stats.overlaps.length>0 || stats.omitted>0) && <details className="batch-overlaps">
       <summary>通过验收的修复中有 {stats.overlaps.length} 个文件被多项任务修改</summary>
       <p>以下路径相对仓库根目录。请在合并前核对改动，分别通过验收的结果仍需一起测试。</p>
       {stats.omitted>0 && <p>每项最多比对 200 个文件，另有 {stats.omitted} 条路径未比对。</p>}
@@ -198,7 +208,7 @@ function BatchDetails({report,change,busy,select,visit,projectId,refresh}: {
     {!items.length && <p role="status">目前没有需要处理的任务。</p>}
     {items.map(item=><div key={item.id} className="batch-task">
       <button className="history-item fix-item" onClick={()=>select(item.id)}>
-        <span><strong>{item.issue}</strong><small>返修 {item.reworks} 次 · 人工介入 {item.interventions} 次</small>
+        <span><strong>{item.candidate?agents[item.candidate]+' · ':''}{item.issue}</strong><small>返修 {item.reworks} 次 · 人工介入 {item.interventions} 次</small>
           {item.reason && <small className="batch-reason">{item.reason}</small>}</span>
         <span data-phase={item.waiting?'blocked':item.phase}>{item.waiting?'等待确认':item.stopping?'本阶段后暂停':phases[item.phase]}</span>
       </button>
@@ -215,6 +225,7 @@ export function FixBatches({project,id,show,back,select,visit,close}: {
   const [report,setReport]=useState<FixBatchReport>();
   const [actions,setActions]=useState<ProjectAction[]>([]);
   const [editing,edit]=useState(false);
+  const [comparing,compare]=useState(false);
   const [revision,reload]=useState(0);
   const [error,setError]=useState('');
   const [loadError,setLoadError]=useState('');
@@ -250,16 +261,17 @@ export function FixBatches({project,id,show,back,select,visit,close}: {
     finally {setBusy(false);reload(n=>n+1);}
   }
   function navigate(next:string) {
-    edit(false); setReport(undefined);setLoadError('');setError('');show(next);
+    compare(false);edit(false); setReport(undefined);setLoadError('');setError('');show(next);
   }
   function previous() {
-    if (editing) edit(false);
+    if(comparing)compare(false);
+    else if (editing) edit(false);
     else if (id) navigate('');
     else back();
   }
   return <Dialog title={'批量修复 · '+project.name} close={close} wide onEscape={previous}>
     <div className="fixes batches project-tools">
-      {editing ? <BatchEditor projectId={project.id} actions={actions} cancel={previous} started={navigate}/> : <>
+      {comparing?<Solutions projectId={project.id} actions={actions} back={previous} started={navigate}/>:editing ? <BatchEditor projectId={project.id} actions={actions} cancel={previous} started={navigate}/> : <>
         <div className="batch-nav">
           <button className="btn subtle" onClick={previous}><ArrowLeft aria-hidden="true"/>{id?'全部批次':'返回缺陷修复'}</button>
           <button className="btn small" disabled={busy} onClick={()=>reload(n=>n+1)}><RefreshCw aria-hidden="true"/>刷新</button>
@@ -270,6 +282,7 @@ export function FixBatches({project,id,show,back,select,visit,close}: {
           !loadError && <p role="status">正在读取批次…</p> : batches ? <>
           <div className="tool-buttons">
             <button className="btn primary" onClick={()=>edit(true)}><Plus aria-hidden="true"/>新建批次</button>
+            <button className="btn" onClick={()=>compare(true)}>双方案并行</button>
           </div>
           <p className="fix-note">{batches.length?'显示最近 30 个批次和更早的未结束批次。':'点击「新建批次」，粘贴 2 至 20 条独立缺陷。默认由 AI 逐项制定验证方案，无需预先设置测试命令。'}</p>
           {batches.map(batch=><button key={batch.id} className="history-item batch-entry" onClick={()=>navigate(batch.id)}>
