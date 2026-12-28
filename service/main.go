@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -39,6 +40,9 @@ func (sv *server) lockAgyOpening(ctx context.Context, id string) (func(), error)
 }
 
 func (sv *server) dispatch(ctx context.Context, method string, p params) (any, error) {
+	if name, ok := strings.CutPrefix(method, "control.v1."); ok {
+		return sv.controlRequest(ctx, name, p)
+	}
 	if p.Agent == "agy" && (method == "deleteSession" || method == "commands" || method == "agyGoal" || method == "send" || method == "clear" || method == "resumeQueue" || method == "enqueue" || method == "readAgyStatus") {
 		unlock, err := sv.lockAgyOpening(ctx, p.ID)
 		if err != nil {
