@@ -8,6 +8,9 @@ await build({
   jsx: 'automatic', minify: true, legalComments: 'eof', target: 'es2022',
   define: { 'process.env.NODE_ENV': '"production"' },
 });
+await build({entryPoints:['src/ui/Terminal.tsx'],outfile:'dist/terminal.js',bundle:true,jsx:'automatic',target:'es2022',minify:true});
+await build({entryPoints:['src/desktop/terminal-preload.cts'],outfile:'dist/desktop/terminal-preload.cjs',bundle:true,platform:'node',external:['electron']});
+await copyFile('src/ui/terminal.html','dist/terminal.html');
 await copyFile('src/ui/index.html', 'dist/index.html');
 await cp('assets', 'dist/assets', { recursive: true });
 await build({

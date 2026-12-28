@@ -1,3 +1,4 @@
+import {terminalWindow} from './terminal.ts';
 import type { Requests, RequestTarget } from './api.ts';
 import { workspaceMethods } from './api.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, shell, session as electronSession } from 'electron';
@@ -142,6 +143,7 @@ if (!app.requestSingleInstanceLock()) {
       if (selection.canceled) return { paths: [], errors: [] };
       return workspace!.uploadFiles(id, selection.filePaths);
     });
+    handle('terminalWindow', id=>terminalWindow(store.effectiveProject(id)));
     handle('image', id => store.image(id));
     workspace.on('change', ({ index, sessionId }) => {
       indexChanged ||= !!index;

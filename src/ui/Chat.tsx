@@ -537,6 +537,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
       <div className="chat-heading"><h1 title={session.title}>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
+      <button className="btn small" disabled={cleaned} onClick={()=>api.terminalWindow(id).catch(e=>setError(explain(e)))}>终端</button>
       <ConversationNavigator id={id} feed={scroll} jump={jumpTo}/>
       <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
       <button className="btn small chat-secondary" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
