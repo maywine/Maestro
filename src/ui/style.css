@@ -748,3 +748,9 @@ form input.mono,form select.mono { font-size:13px; }
 .team-progress ol { margin:0; padding:0; }
 .team-progress li { display:flex; gap:12px; justify-content:space-between; }
 .queue-open { margin-bottom:7px; max-width:100%; white-space:normal; text-align:left; }
+
+.board-group { margin-top:16px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.board-group header { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; background:var(--soft); padding:10px 14px; overflow-wrap:anywhere; }
+.board-group code,.board-group>small { color:var(--muted); font-size:13px; }
+.board-group>small { display:block; padding:12px; }
+.board-group .inbox-row { padding:2px 10px; }

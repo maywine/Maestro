@@ -1,3 +1,4 @@
+import { TaskBoard } from './TaskBoard.tsx';
 import { Fixes, type MergeFix } from './Fixes.tsx';
 import { Routines } from './Routines.tsx';
 import { Worktrees } from './Worktrees.tsx';
@@ -234,6 +235,7 @@ function App() {
         <span className="top-info">{project ? <Server size={14}/> : <HardDrive size={14}/>}<code>{project?.target || '本机'}</code></span>
         <span className="sr-only" role="status">{!sidebar && pendingCount > 0 ? '有 ' + pendingCount + ' 项待处理' : ''}</span>
         {!sidebar && pendingCount > 0 && <button className="btn small pending-inbox" onClick={() => setModal('inbox')}>待处理 {pendingCount}</button>}
+        {project && <button className="btn small" onClick={()=>setModal('board')}>任务中心</button>}
         {project && <button className="btn small" onClick={() => showFixes()}>缺陷修复</button>}
         {project && <button ref={settingsButton} className="btn small" onClick={() => setModal('settings')}>项目设置</button>}
         {!sidebar && session && <button className="btn small" onClick={addSession}><Plus size={14}/>新建会话</button>}
@@ -247,6 +249,8 @@ function App() {
           <SessionForm key={project.id} project={project} created={sessionCreated}/>
         </section></div>}
     </main>
+    {modal==='board' && project && <TaskBoard key={project.id} project={project} sessions={projectSessions}
+      trees={index?.worktrees.filter(t=>t.projectId===project.id)??[]} open={sessionCreated} show={setModal} fix={showFixes} close={close}/>}
     {modal==='hosts' && <Hosts hosts={index?.hosts || []} reconnects={index?.reconnects || []} initial={target || project?.target} close={close} open={(id,projectId)=>{const p=projectId || sessions.find(s=>s.id===id)?.projectId;if(p){select(p,id);close();}}} addProject={chooseHostDirectory}/>}
     {modal==='inbox' && <Dialog title="待处理" wide close={close}>
       {!index?.inbox?.length && <p>所有项目的请求均已处理。</p>}
