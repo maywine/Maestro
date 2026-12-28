@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maestro · 任务进度</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:44rem;padding:18px;background:#191c27;color:#eceef6;font:16px/1.5 system-ui,sans-serif}
+header,form{display:flex;align-items:center;gap:10px}h1{font-size:21px;flex:1}h2{font-size:17px;margin:4px 0}
+small{color:#b0b6c9}input,button{color:inherit;background:#303442;border:1px solid #747c90;border-radius:9px;padding:10px;font:inherit;min-height:46px}
+input{min-width:0;flex:1}button{cursor:pointer}form button,article button{background:#beafff;color:#261e47;font-weight:600}
+article{padding:16px;margin:14px 0;background:#282c39;border-radius:12px;overflow-wrap:anywhere}article button{margin:5px 8px 5px 0}
+.wait{border-left:4px solid #f5d292}pre{white-space:pre-wrap;font:14px/1.55 monospace;background:#191c27;padding:12px;border-radius:8px}
+#status{color:#f5d292}p{margin:10px 0}[hidden]{display:none}button:disabled{opacity:.5}
+</style>
+<header><h1>Maestro · 任务进度</h1><button id="logout" hidden>断开</button></header>
+<form><input type="password" aria-label="连接码" autocomplete="off" placeholder="输入终端显示的连接码" required><button>连接</button></form>
+<p id="status" role="status"></p><main></main>
+<script src="/mobile.js"></script>
+</html>
