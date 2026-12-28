@@ -219,6 +219,9 @@ func run() error {
 		return localUpgradeCommand(dir, os.Args[2])
 	}
 	socket := filepath.Join(dir, "service.sock")
+	if len(os.Args) > 1 && os.Args[1] == "ctl" {
+		return controlCLI(socket, os.Args[2:], os.Stdin, os.Stdout)
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "bridge" || os.Args[1] == "local-bridge") {
 		conn, err := dialService(socket, os.Args[1] == "local-bridge")
 		if err != nil {
@@ -230,7 +233,7 @@ func run() error {
 		return err
 	}
 	if len(os.Args) != 2 || os.Args[1] != "serve" {
-		return errors.New("用法: maestro serve | bridge")
+		return errors.New("用法: maestro serve | bridge | ctl")
 	}
 	syscall.Umask(0077)
 	if err := os.MkdirAll(dir, 0700); err != nil {
