@@ -8,6 +8,7 @@ import { localMac, usesDefaultMacCodex } from './types.ts';
 import { projectAction, pullRequest, jenkinsBuild, type ReviewQuery, type ProjectAction } from './projectTools.ts';
 import { createTree, reviewDiff, reviewFiles } from './git.ts';
 import { maintenanceStatus, serviceUpdates, type Release } from './maintenance.ts';
+import {readProjectConfig,parseProjectConfig,type ProjectConfig} from './projectConfig.ts';
 import { SessionDirectory } from './sessionDirectory.ts';
 import { uploadFile } from './upload.ts';
 import { basename } from 'node:path';
@@ -801,6 +802,19 @@ export class Workspace extends EventEmitter {
     } finally {
       this.cleaningTrees.delete(id);
     }
+  }
+  projectConfig(id:string){return readProjectConfig(this.store.project(id));}
+  importCommands(id:string,preview:ProjectConfig){
+    const config=parseProjectConfig(JSON.stringify(preview));
+    return this.store.transaction(()=>{
+      const actions=this.projectActions(id);
+      for(const item of config.commands){
+        const existing=actions.filter(a=>a.name===item.name);
+        if(existing.some(a=>a.command!==item.command))throw new Error('本机已有不同内容的同名命令，请先重命名：'+item.name);
+        if(!existing.length)this.saveAction(id,{...item,id:''});
+      }
+      return this.projectActions(id);
+    });
   }
   projectActions(projectId: string) {
     return this.store.db.prepare('SELECT id,name,command FROM project_actions WHERE projectId=? ORDER BY rowid').all(projectId) as unknown as ProjectAction[];

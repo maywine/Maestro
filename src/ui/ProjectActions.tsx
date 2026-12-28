@@ -8,6 +8,17 @@ import { quoteText } from './messageQuote.ts';
 const blank = { id: '', name: '', command: '' };
 
 export function ActionSettings({ projectId }: { projectId: string }) {
+  const [preview,show]=useState<import('../core/projectConfig.ts').ProjectConfig>();
+  async function configure(apply:boolean){
+    setBusy(true);setError('');
+    try{
+      if(apply&&preview){
+        setActions(await api.importCommands(projectId,preview));
+        localStorage.setItem('maestro.defaults.'+projectId,preview.agent+(preview.isolated?'@tree':''));
+        show(undefined);
+      }else show(await api.projectConfig(projectId));
+    }catch(e){setError(explain(e));}finally{setBusy(false);}
+  }
   const [actions, setActions] = useState<ProjectAction[]>([]);
   const [edit, setEdit] = useState<ProjectAction | null>(null);
   const [error, setError] = useState(''),
@@ -38,6 +49,11 @@ export function ActionSettings({ projectId }: { projectId: string }) {
   return (
     <details className="project-tools">
       <summary>项目命令</summary>
+      <button className="btn" disabled={busy||!!edit} onClick={()=>configure(false)}>读取 maestro.json</button>
+      {preview&&<section><p>请核对新会话默认设置和命令。导入时不会运行命令。</p>
+        <pre>{JSON.stringify(preview,null,2)}</pre>
+        <button className="btn" onClick={()=>show(undefined)}>取消</button>
+        <button className="btn primary" disabled={busy||!!edit} onClick={()=>configure(true)}>导入本机</button></section>}
       <div className="tool-buttons">
         {actions.map((action) => (
           <button className="btn" key={action.id} disabled={!!edit} onClick={() => setEdit(action)}>

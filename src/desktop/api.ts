@@ -10,7 +10,7 @@ export const workspaceMethods = [
   'jointList','jointFix','jointPreview','jointStart', 'manageLabs', 'projectCapabilities', 'fixStart', 'fixList', 'fixReport', 'fixDecision',
   'inspectTree', 'archiveTree', 'cleanTree', 'routineList', 'routineSave', 'routineDelete', 'routineHistory', 'routineRun', 'createCommitReview',
   'queuedText', 'editQueued', 'promoteQueued', 'createHandoff', 'handoffDraft',
-  'pullRequest', 'jenkinsBuild', 'projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
+  'pullRequest', 'jenkinsBuild', 'projectConfig','importCommands','projectActions', 'saveAction', 'deleteAction', 'runAction', 'actionResult',
   'acknowledge','distributions','hostStatus','viewHostSession','addHost','installHost','startHost','createTreeSession','reviewFiles','reviewDiff','enqueue','withdraw','resumeQueue','endChoice',
   'index', 'editProject', 'deleteProject', 'moveProject', 'openHistory', 'listHistory', 'readCodexStatus', 'readAgyStatus', 'agyQuota', 'readQuestionChoices',
   'dismissQuestion', 'setMessageBookmark', 'cachedCommands', 'refreshCommands', 'cachedModels', 'refreshModels', 'selectModel',

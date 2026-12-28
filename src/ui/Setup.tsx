@@ -156,10 +156,11 @@ export function Onboarding({ hosts, manage, choose }: {hosts: string[]; manage: 
   </section></div>;
 }
 export function SessionForm({ project, created }: {project: Project; created: (id: string) => void}) {
-  const [isolated,setIsolated] = useState(false);
+  const defaults=localStorage.getItem('maestro.defaults.'+project.id)?.split('@');
+  const [isolated,setIsolated] = useState(defaults?.[1]==='tree');
   const [operation] = useState(()=>crypto.randomUUID());
   const probe = lastProbe(project);
-  const [choice, setChoice] = useState<Agent | null>(null);
+  const [choice, setChoice] = useState<Agent | null>(agentIds.find(id=>id===defaults?.[0])??null);
   const [configuring, setConfiguring] = useState(false);
   const agent = choice ?? (probe ? agentIds.find(key => probe[key]) : 'codex');
   const [title, setTitle] = useState('');

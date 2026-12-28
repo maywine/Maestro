@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld('maestro', {
   handoffDraft: call('handoffDraft'),
   pullRequest: call('pullRequest'),
   jenkinsBuild: call('jenkinsBuild'),
+  projectConfig:call('projectConfig'),
+  importCommands:call('importCommands'),
   projectActions: call('projectActions'),
   saveAction: call('saveAction'),
   deleteAction: call('deleteAction'),
