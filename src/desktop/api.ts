@@ -36,6 +36,7 @@ type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, '
   desktopUpdateAction(): DesktopUpdateAction;
   checkDesktopUpdate(): Promise<void>;
   saveDesktopUpdateProxy(proxy: UpdateProxy): void;
+  preview(address:string):Promise<string>;
   terminalWindow(id:string):void;
   uploadFiles(id: string): ReturnType<Workspace['uploadFiles']>;
 };

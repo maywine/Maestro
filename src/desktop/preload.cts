@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('maestro', {
     ipcRenderer.on('maestro:desktop-update', listener);
     return () => { ipcRenderer.off('maestro:desktop-update', listener); };
   },
+  preview:call('preview'),
   terminalWindow:call('terminalWindow'),
   uploadFiles: call('uploadFiles'),
   supportsWsl: process.platform === 'win32',

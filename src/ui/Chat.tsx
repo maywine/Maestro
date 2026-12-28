@@ -35,6 +35,7 @@ import remarkGfm from 'remark-gfm';
 import { replyFilePaths } from './replyFilePaths.ts';
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Cpu, Ellipsis, FileUp, Folder, GitBranch, ImagePlus, LoaderCircle, MessageSquareText, PencilLine, ShieldQuestion, Square, SquareTerminal, X, Zap } from 'lucide-react';
 import { AgentIcon, agents, api, Dialog, ErrorLine, explain, messageTime, sessionStatus, states } from './shared.tsx';
+import {BrowserPreview} from './BrowserPreview.tsx';
 import { emptyDraft, useSessionDraft } from './sessionDraft.ts';
 
 const markdownParts: Components = {
@@ -296,6 +297,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const uploading = !!preparing;
   const [sending, setSending] = useState(false);
   const recallingPrompt = useRef(false);
+  const [browser,browse]=useState(false);
   const [review,setReview] = useState(false), [queueView,setQueueView] = useState(false);
   const [handoff,setHandoff] = useState(false);
   const [modifierRequired, setModifierRequired] = useState(() => {
@@ -545,6 +547,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
       <button ref={moreActions} className="icon" popoverTarget={actionsId} aria-label="更多会话操作" title="更多会话操作"><Ellipsis size={18}/></button>
       <ChatActions id={actionsId} feed={feedContent}>
         <button disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
+        <button disabled={!savedDraft} onClick={()=>runChatAction(()=>browse(true))}>浏览器预览</button>
         <button onClick={() => runChatAction(rename)}>重命名会话</button>
         <label title="适用于本机所有会话">
           <input type="checkbox" checked={modifierRequired} onChange={event => {
@@ -656,6 +659,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     </Dialog>}
     {share && <CrossAgentQuote session={session} sessions={sessions} selection={share} open={openSession} close={() => setShare(undefined)}/>}
     {handoff && <Handoff session={session} cwd={project.cwd} open={openSession} close={()=>setHandoff(false)}/>}
+    {browser&&<BrowserPreview close={()=>browse(false)} append={appendToDraft}/>}
     {review && <ReviewPanel fixMerge={fixMerge} contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel locate={anchor => jumpTo(anchor, 0)} session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
