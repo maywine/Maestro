@@ -1,3 +1,4 @@
+import type { TerminalMode, TerminalBounds } from '../core/terminalLayout.ts';
 import type { Workspace } from '../core/workspace.ts';
 import type { Store } from '../core/store.ts';
 import type { UpdateProxy } from '../core/updateProxy.ts';
@@ -37,7 +38,9 @@ type Handlers = Pick<Workspace, typeof workspaceMethods[number]> & Pick<Store, '
   checkDesktopUpdate(): Promise<void>;
   saveDesktopUpdateProxy(proxy: UpdateProxy): void;
   preview(address:string):Promise<string>;
-  terminalWindow(id:string):void;
+  terminalMode(id: string): TerminalMode;
+  toggleTerminal(id: string): void;
+  positionTerminal(id: string, bounds: TerminalBounds | null): void;
   uploadFiles(id: string): ReturnType<Workspace['uploadFiles']>;
 };
 export type Requests = {
@@ -47,6 +50,7 @@ export interface RequestTarget { projectId: string; sessionId: string; anchor: s
 export interface DesktopApi extends Requests {
   supportsWsl: boolean;
   supportsLocalMac: boolean;
+  onTerminalChange(callback: (id: string, error: string) => void): () => void;
   onDesktopUpdate(callback: () => void): () => void;
   onOpenRequest(callback: (target: RequestTarget) => void): () => void;
   onChange(callback: (change: {index: boolean; sessions: string[]}) => void): () => void;

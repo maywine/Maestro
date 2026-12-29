@@ -5,6 +5,7 @@ import type { Agent, AgentRequest, Message as ChatMessage, ModelPreference, Proj
 import { usesDefaultMacCodex } from '../core/types.ts';
 import { IMAGE_TYPES, MAX_IMAGES } from '../core/imageLimits.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { TerminalDock, useTerminalPanel } from './TerminalDock.tsx';
 import { TeamProgress } from './TeamProgress.tsx';
 import { progressText } from '../core/taskProgress.ts';
 import { CrossAgentQuote, type ShareSelection } from './CrossAgentQuote.tsx';
@@ -262,7 +263,7 @@ function SessionFooter({ session, project, speed }: {session: Session; project: 
   </footer>;
 }
 
-export function Chat({ session, sessions, showFix, project, rename, compact, openSession, focus, clearFocus, fixMerge }: {
+export function Chat({ session, sessions, showFix, project, rename, compact: narrow, openSession, focus, clearFocus, fixMerge }: {
   fixMerge: (seed: MergeFix) => void;
   focus?: RequestTarget; clearFocus: (target: RequestTarget) => void;
   sessions: Session[]; showFix: (id: string) => void;
@@ -339,6 +340,9 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const needsCheck = session.imported || state === 'unknown';
   const [confirmed, setConfirmed] = useState(false);
   const cleaned = session.worktree?.status === 'cleaned';
+  const terminal = useTerminalPanel(id, cleaned, setError);
+  const compact = narrow || terminal.visible;
+  const terminalTip = (terminal.visible ? '收起终端' : terminal.mode === 'window' ? '移回会话' : '打开终端') + '（Ctrl + `）';
   const unavailable = !!session.offline || session.pending || cleaned;
   const canStop = !unavailable && ['connecting', 'running', 'waiting'].includes(state) && !!session.turn;
   const canSend = !unavailable && (!needsCheck || confirmed);
@@ -535,20 +539,23 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
   const sourceId = session.handoff?.sourceId;
   const modelPicker = showModels && <ModelPicker catalog={catalog} session={selectedSession} canSwitchModel={canSwitchModel}
     onSave={selectModel} onCancel={closeModels} modelRef={modelRef}/>;
-  return <div className="chat">
+  return <div className="session-layout"><div className="chat">
     <header className="chat-head">
       <div className={'agent-mark big ' + agent}><AgentIcon agent={agent} size={22}/></div>
       <div className="chat-heading"><h1 title={session.title}>{session.title}</h1><span>{agents[agent]} <i>·</i> <code title={project.cwd}>{session.worktree?.branch || (agent === 'codex' ? project.name : project.cwd)}</code></span></div>
-      <button className="btn small" disabled={cleaned} onClick={()=>api.terminalWindow(id).catch(e=>setError(explain(e)))}>终端</button>
+      <button className="btn small terminal-toggle" disabled={cleaned} title={terminalTip} aria-label={terminalTip}
+        aria-expanded={terminal.visible} aria-keyshortcuts="Control+`" data-mode={terminal.mode} onClick={terminal.toggle}>
+        <SquareTerminal size={16}/><span>{terminal.mode === 'window' ? '收回终端' : '终端'}</span>
+      </button>
       <ConversationNavigator id={id} feed={scroll} jump={jumpTo}/>
       <button className="btn small" disabled={!savedDraft || cleaned} onClick={()=>setReview(true)}>审阅变更</button>
       <button className="btn small chat-secondary" disabled={cleaned} onClick={()=>setHandoff(true)}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
       <button className="icon chat-secondary" title="重命名会话" aria-label="重命名会话" onClick={rename}><PencilLine size={16}/></button>
       <button ref={moreActions} className="icon" popoverTarget={actionsId} aria-label="更多会话操作" title="更多会话操作"><Ellipsis size={18}/></button>
       <ChatActions id={actionsId} feed={feedContent}>
-        <button disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
+        <button className="chat-duplicate" disabled={cleaned} onClick={() => runChatAction(() => setHandoff(true))}>交接给 {agents[agent === 'codex' ? 'agy' : 'codex']}</button>
         <button disabled={!savedDraft} onClick={()=>runChatAction(()=>browse(true))}>浏览器预览</button>
-        <button onClick={() => runChatAction(rename)}>重命名会话</button>
+        <button className="chat-duplicate" onClick={() => runChatAction(rename)}>重命名会话</button>
         <label title="适用于本机所有会话">
           <input type="checkbox" checked={modifierRequired} onChange={event => {
             const checked = event.target.checked;
@@ -635,10 +642,10 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
             e.target.value = '';
             if (!locked.current && selected.length) { setError(''); void addImages(selected); }
           }}/>
-          <button type="button" className="attach" disabled={!savedDraft || uploading || sending || draft.images.length >= MAX_IMAGES}
+          <button type="button" className="attach" aria-label="添加图片" disabled={!savedDraft || uploading || sending || draft.images.length >= MAX_IMAGES}
             title={`可多选或分次添加，每条消息最多 ${MAX_IMAGES} 张图片`} onClick={() => files.current?.click()}><ImagePlus size={17}/>
             <span>{preparing === 'images' ? '读取中…' : draft.images.length ? `添加图片（${draft.images.length}/${MAX_IMAGES}）` : '添加图片（可多选）'}</span></button>
-          <button type="button" className="attach" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
+          <button type="button" className="attach" aria-label="上传文件" disabled={!savedDraft || uploading || sending || unavailable} onClick={uploadFiles}
             title={'上传到 ' + project.cwd + '/.maestro-uploads，发送时附上文件路径'}><FileUp size={17}/><span>{preparing === 'files' ? '上传中…' : '上传文件'}</span></button>
           <span id="send-hint" className="send-hint" role="status">{hint || <>{sendKey} 发送<span> · {modifierRequired ? 'Enter' : 'Shift + Enter'} 换行</span></>}</span>
           {active && !clearCommand && !modeCommand && <button className={pendingSwitch ? 'btn primary small' : 'btn small'} disabled={!savedDraft || unavailable || sending || uploading || (!draft.text.trim() && !hasAttachments) || modelCommand} onClick={()=>send(true)}>下一轮发送</button>}
@@ -663,5 +670,7 @@ export function Chat({ session, sessions, showFix, project, rename, compact, ope
     {review && <ReviewPanel fixMerge={fixMerge} contextStart={contextStart} open={openSession} reviewer={agents[agent === 'codex' ? 'agy' : 'codex']} id={id} projectId={project.id} cwd={project.cwd} close={()=>setReview(false)} attach={appendToDraft}/>}
     {queueView && <QueuePanel locate={anchor => jumpTo(anchor, 0)} session={session} canSteer={canSteer} close={()=>setQueueView(false)}/>}
     {compact && showModels && <Dialog title="选择模型" close={closeModels}>{modelPicker}<ErrorLine>{error}</ErrorLine></Dialog>}
+  </div>
+  {terminal.visible && <TerminalDock id={id} report={setError}/>}
   </div>;
 }

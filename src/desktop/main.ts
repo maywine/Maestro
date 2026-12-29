@@ -1,5 +1,5 @@
 import {preview} from './preview.ts';
-import {terminalWindow} from './terminal.ts';
+import { sessionTerminals } from './terminal.ts';
 import type { Requests, RequestTarget } from './api.ts';
 import { workspaceMethods } from './api.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, shell, session as electronSession } from 'electron';
@@ -17,6 +17,7 @@ app.setName('Maestro');
 const page = new URL('../index.html', import.meta.url);
 const appIcon = fileURLToPath(new URL('./assets/maestro.png', page));
 let workspace: Workspace | undefined, store: Store, win: BrowserWindow | null, quitting = false;
+let terminals: ReturnType<typeof sessionTerminals>;
 let updates: ReturnType<typeof desktopUpdates> | undefined;
 let notifyTimer: NodeJS.Timeout | null;
 let indexChanged = false;
@@ -77,6 +78,9 @@ function openWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.on('did-start-loading', terminals.unmount);
+  win.webContents.on('render-process-gone', terminals.unmount);
+  win.on('close', terminals.unmount);
   win.once('ready-to-show', () => win?.show());
   win.on('closed', () => { win = null; });
   win.loadFile(fileURLToPath(page));
@@ -145,14 +149,25 @@ if (!app.requestSingleInstanceLock()) {
       return workspace!.uploadFiles(id, selection.filePaths);
     });
     handle('preview',address=>preview(win!,address));
-    handle('terminalWindow', id=>terminalWindow(store.effectiveProject(id)));
+    terminals = sessionTerminals(store, () => win, id => {
+      if (!store.hasSession(id)) return;
+      openRequest = { projectId: store.session(id).projectId, sessionId: id, anchor: '' };
+      showWindow();
+      win?.webContents.send('maestro:request-ready');
+    });
+    handle('terminalMode', terminals.mode);
+    handle('toggleTerminal', terminals.toggle);
+    handle('positionTerminal', terminals.position);
     handle('image', id => store.image(id));
     workspace.on('change', ({ index, sessionId }) => {
       indexChanged ||= !!index;
       if (sessionId) changedSessions.add(sessionId);
       notifyTimer ??= setTimeout(() => {
         if (win && !win.isDestroyed()) win.webContents.send('maestro:change', { index: indexChanged, sessions: [...changedSessions] });
-        if (indexChanged) refreshNotifications();
+        if (indexChanged) {
+          terminals.prune();
+          refreshNotifications();
+        }
         changedSessions.clear();
         indexChanged = false;
         notifyTimer = null;
@@ -184,6 +199,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (workspace.shuttingDown) return;
     workspace.shuttingDown = true;
+    terminals.dispose();
     Promise.allSettled([workspace.shutdown(), updates?.close()]).then(() => {
       quitting = true;
       if (notifyTimer) clearTimeout(notifyTimer);

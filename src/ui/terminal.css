@@ -1,12 +1,55 @@
-body { background:#191c27; margin:0; color:#eceef6; }
-#root,section { display:flex; flex-direction:column; }
-#root { height:100vh; }
-main { flex:1; min-height:0; display:flex; }
-.vertical { flex-direction:column; }
-section { border:1px solid #404555; min-width:0; min-height:0; flex:1; padding:6px; }
-section:focus-within { border-color:#beafff; }
-button { background:#303442; color:inherit; padding:6px 10px; margin:4px; border:none; border-radius:5px; cursor:pointer; }
-button:disabled { opacity:.45; }
-button:hover,button:focus-visible { background:#554879; }
-section button { align-self:flex-end; }
-.screen { flex:1; min-height:0; overflow:hidden; }
+:root {
+  color-scheme:dark;
+  --terminal:#191c27; --header:#222632; --control:#353b4d; --panel:#282c39;
+  --ink:#eceef6; --muted:#b0b6c9; --border:#404555; --accent:#beafff;
+  font:13px/1.4 "Inter","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--terminal);
+}
+* { box-sizing:border-box; }
+body { margin:0; }
+#root { display:flex; flex-direction:column; height:100dvh; overflow:hidden; }
+button { display:inline-flex; align-items:center; justify-content:center; gap:6px; background:transparent;
+  color:inherit; font:inherit; padding:0; border:0; border-radius:5px; cursor:pointer; white-space:nowrap; }
+button:disabled { opacity:.4; cursor:default; }
+button:hover:not(:disabled) { color:var(--ink); background:var(--control); }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+button:active:not(:disabled) { filter:brightness(.85); }
+svg { width:16px; height:16px; flex:none; }
+.toolbar,nav,.tabs,.tab,.pane-head,.ended,footer { display:flex; align-items:center; }
+.toolbar { flex:none; height:44px; justify-content:space-between; border-bottom:1px solid var(--border); background:var(--header); }
+.toolbar,.pane-head,footer { user-select:none; color:var(--muted); }
+.tabs { overflow-x:auto; scrollbar-width:none; height:100%; }
+.tab { flex:none; height:100%; padding:0 4px; border-right:1px solid var(--border); }
+.tab.current { box-shadow:inset 0 2px var(--accent); background:var(--terminal); color:var(--ink); }
+.tab.current [role=tab] svg { color:var(--accent); }
+.tab [role=tab] { height:32px; font-weight:550; padding:0 5px; }
+nav { margin:0 5px; }
+nav i { height:17px; width:1px; margin:0 4px; background:var(--border); }
+.tool { width:30px; height:30px; color:var(--muted); flex:none; }
+.tab .tool,.pane-head .tool { width:24px; height:24px; }
+.tab .tool svg,.pane-head .tool svg { width:14px; height:14px; }
+main { display:flex; flex:1; min-height:0; overflow:auto; }
+main[hidden] { display:none; }
+main.rows { flex-direction:column; }
+.pane { display:flex; flex-direction:column; min-height:108px; min-width:174px; flex:1; }
+.pane-head { flex:none; font-size:12px; padding:2px 6px 2px 12px; background:var(--header); justify-content:space-between; }
+.selected .pane-head { color:var(--accent); background:#332f48; }
+.rows .pane + .pane { border-top:1px solid var(--border); }
+.columns .pane + .pane { border-left:1px solid var(--border); }
+.screen { flex:1; min-height:0; margin:9px 3px 5px 12px; overflow:hidden; }
+.ended { justify-content:center; gap:8px; padding:6px; background:var(--header); }
+.ended button,.buttons button { min-height:30px; padding:4px 10px; background:var(--control); }
+footer { gap:7px; font-size:12px; flex:none; background:var(--header); border-top:1px solid var(--border); padding:6px 12px; }
+footer svg { height:14px; width:14px; }
+footer span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+footer .rotate { flex:none; margin:-4px 0 -4px auto; min-height:24px; padding-inline:6px; }
+dialog { padding:17px; max-width:calc(100% - 20px); color:var(--ink); background:var(--panel); border:1px solid var(--border); border-radius:12px; }
+dialog::backdrop { background:#0a0b1175; }
+dialog p { color:var(--muted); }
+.buttons { display:flex; justify-content:flex-end; gap:8px; }
+.buttons .danger { color:#ffaeb6; background:#402b34; }
+@media (max-width:330px) {
+  .tool { width:26px; }
+  .tab [role=tab] svg { display:none; }
+  nav { margin:0 3px; }
+}

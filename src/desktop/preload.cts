@@ -13,7 +13,14 @@ contextBridge.exposeInMainWorld('maestro', {
     return () => { ipcRenderer.off('maestro:desktop-update', listener); };
   },
   preview:call('preview'),
-  terminalWindow:call('terminalWindow'),
+  terminalMode: call('terminalMode'),
+  toggleTerminal: call('toggleTerminal'),
+  positionTerminal: call('positionTerminal'),
+  onTerminalChange(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, id: string, error: string) => callback(id, error);
+    ipcRenderer.on('maestro:terminal-change', listener);
+    return () => ipcRenderer.off('maestro:terminal-change', listener);
+  },
   uploadFiles: call('uploadFiles'),
   supportsWsl: process.platform === 'win32',
   inspectTree: call('inspectTree'),
